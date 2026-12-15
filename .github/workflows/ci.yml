@@ -3,54 +3,397 @@ name: CI
 on:
   workflow_dispatch:
   pull_request:
+  merge_group:
   push:
     branches: [main]
+  # Weekly cache-warm run on main so GitHub Actions Rust/Nix cache entries
+  # remain warm across quiet weeks (GitHub evicts unused cache keys after 7 days).
+  schedule:
+    - cron: '23 10 * * 1'
 
-permissions:
-  contents: read
-
+# Only newer revisions of the same PR cancel in-flight runs; main pushes,
+# merge queue candidates, scheduled warms, and manual dispatches stay distinct.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
+# IMPORTANT: Never declare `env: ACT: ''` here.
+# Determinate nix-installer checks the presence of $ACT (not its value); leaving ACT
+# undefined on GitHub runners ensures normal systemd Nix daemon setup while nektos/act
+# sets ACT=true automatically for local container runs.
+
 jobs:
-  verify:
-    name: Full workspace verification
+  scope:
+    name: Select CI scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      CARGO_TERM_COLOR: always
-      HUNT_REQUIRE_WASM: "1"
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.select.outputs.rust }}
+      wasm: ${{ steps.select.outputs.wasm }}
+      ui: ${{ steps.select.outputs.ui }}
+      python: ${{ steps.select.outputs.python }}
+      deps: ${{ steps.select.outputs.deps }}
+      nix: ${{ steps.select.outputs.nix }}
+      docs: ${{ steps.select.outputs.docs }}
+      full: ${{ steps.select.outputs.full }}
+    steps:
+      - name: Check out repository (full history for merge-base diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths into CI DAG flags
+        id: select
+        run: python3 scripts/ci_scope.py select
+
+  fast-gates:
+    name: Format, Zero-PII & CI self-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Install fast Linux linker (clang + lld)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
-
-      - name: Install pinned Rust toolchain (host + wasm32)
+      - name: Install pinned rustfmt (GitHub runner)
+        if: env.ACT == ''
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.99.1"
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          components: rustfmt
 
-      - name: Cache Cargo registry and target directory
-        uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
 
-      - name: Run scripts/dev-check.sh --tier full
+      - name: Check shell script syntax
+        run: |
+          shopt -s nullglob
+          for s in scripts/*.sh; do
+            bash -n "$s"
+          done
+
+      - name: Run CI scope selector unit tests
+        run: PYTHONPATH="$PWD/scripts" python3 -m unittest scripts/test_ci_scope.py -v
+
+      - name: Run Zero-PII repository guard
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          patterns = [
+              ("email address", re.compile(r"\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|test|invalid)\b|(?:2x|3x)\.(?:png|jpg|jpeg|webp)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+              ("US phone number", re.compile(r"(?:\+?1[-.\s])?\((?!555\))\d{3}\)[-.\s]?\d{3}[-.\s]\d{4}|\b(?:\+1[-.\s])?(?!555[-.\s])\d{3}[-.\s]\d{3}[-.\s]\d{4}\b")),
+              ("street address", re.compile(r"\b\d{2,5}\s+(?:[NSEW]\.?\s+)?[A-Za-z0-9.\s]{2,32}\s+(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Way|Court|Ct\.?|Parkway|Pkwy\.?)\b", re.IGNORECASE)),
+              ("secret/token prefix", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,})\b")),
+          ]
+
+          raw = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+          files = [pathlib.Path(item.decode("utf-8", errors="replace")) for item in raw.split(b"\0") if item]
+          violations = []
+          scanned = 0
+          for path in files:
+              if not path.is_file():
+                  continue
+              if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".pdf", ".wasm", ".ico", ".lock"}:
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              scanned += 1
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  for label, pat in patterns:
+                      m = pat.search(line)
+                      if m:
+                          violations.append(f"{path}:{lineno}: {label} ({m.group(0)!r})")
+
+          if violations:
+              print("Zero-PII check FAILED:", file=sys.stderr)
+              for v in violations:
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Zero-PII check OK ({scanned} text file(s) scanned, 0 findings).")
+          PY
+
+  python-orchestrator:
+    name: Python orchestrator syntax & tests
+    needs: [scope]
+    if: needs.scope.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Compile-check orchestrator modules
+        run: |
+          python3 - <<'PY'
+          import pathlib, py_compile
+
+          root = pathlib.Path("orchestrator")
+          py_files = sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts and ".venv" not in p.parts)
+          for path in py_files:
+              py_compile.compile(str(path), doraise=True)
+          print(f"Python syntax check OK ({len(py_files)} file(s)).")
+          PY
+
+      - name: Run Python orchestrator unit test suite
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
-          RUSTFLAGS: -C link-arg=-fuse-ld=lld
-        run: bash scripts/dev-check.sh --tier full
+          PYTHONPATH: ${{ github.workspace }}/orchestrator
+        run: python3 -m unittest discover -s orchestrator/tests -v
 
-      - name: Run cargo-deny dependency audit
+  ui-static:
+    name: Static UI syntax, CSP & DOM integrity
+    needs: [scope]
+    if: needs.scope.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22 (GitHub runner)
+        if: env.ACT == ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run static UI verification gate
+        run: node scripts/check-ui-static.mjs
+
+  cargo-deny:
+    name: Dependency advisories, licenses & bans
+    needs: [scope]
+    if: needs.scope.outputs.deps == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run cargo-deny action (GitHub runner)
+        if: env.ACT == ''
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
           arguments: --all-features
           command-arguments: advisories bans licenses sources
+
+      - name: Run local cargo-deny (act)
+        if: env.ACT != ''
+        run: cargo deny --all-features check advisories bans licenses sources
+
+  rust-clippy-host:
+    name: Rust Clippy (host workspace)
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install fast Linux linker (GitHub runner)
+        if: env.ACT == ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install pinned Rust toolchain (GitHub runner)
+        if: env.ACT == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+
+      - name: Restore split Cargo cache (clippy-host)
+        if: env.ACT == ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "clippy-host"
+          cache-on-failure: true
+
+      - name: Run host Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-clippy-wasm:
+    name: Rust Clippy (wasm32 target)
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.wasm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain + wasm32 (GitHub runner)
+        if: env.ACT == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Restore split Cargo cache (clippy-wasm)
+        if: env.ACT == ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "clippy-wasm"
+          cache-on-failure: true
+
+      - name: Run wasm32 Clippy (-D warnings)
+        run: cargo clippy -p hunt-domain -p hunt-search -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+
+  rust-test-core:
+    name: Rust tests (core library crates)
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install fast Linux linker (GitHub runner)
+        if: env.ACT == ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install pinned Rust toolchain (GitHub runner)
+        if: env.ACT == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - name: Restore split Cargo cache (test-core)
+        if: env.ACT == ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "test-core"
+          cache-on-failure: true
+
+      - name: Run core workspace crate tests
+        run: cargo test -p hunt-domain -p hunt-search -p hunt-store -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
+
+  rust-test-cli-desktop:
+    name: Rust tests (CLI E2E & desktop IPC)
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install fast Linux linker & poppler-utils (GitHub runner)
+        if: env.ACT == ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld poppler-utils
+
+      - name: Install pinned Rust toolchain (GitHub runner)
+        if: env.ACT == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - name: Restore split Cargo cache (test-cli-desktop)
+        if: env.ACT == ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "test-cli-desktop"
+          cache-on-failure: true
+
+      - name: Run CLI E2E and desktop IPC tests
+        run: cargo test -p hunt-cli -p hunt-desktop
+
+  nix-devshell:
+    name: Nix flake & devShell verification
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.nix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        if: env.ACT == ''
+        uses: DeterminateSystems/nix-installer-action@v22
+
+      - name: Enable Magic Nix Cache
+        if: env.ACT == ''
+        uses: DeterminateSystems/magic-nix-cache-action@v15
+        with:
+          use-flakehub: false
+
+      - name: Wait for Nix store readiness
+        run: timeout 120 bash -c 'until nix store info 2>/dev/null; do sleep 1; done'
+
+      - name: Evaluate flake and verify devShell toolchain
+        run: |
+          nix flake check --no-build
+          nix develop --command rustc --version
+
+  result:
+    name: CI result
+    if: always()
+    needs:
+      - scope
+      - fast-gates
+      - python-orchestrator
+      - ui-static
+      - cargo-deny
+      - rust-clippy-host
+      - rust-clippy-wasm
+      - rust-test-core
+      - rust-test-cli-desktop
+      - nix-devshell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require every selected CI DAG job to pass
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_scope.py result
