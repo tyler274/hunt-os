@@ -3,6 +3,22 @@
 
   const PAGE_SIZE = 30;
   const THEME_KEY = 'huntos-theme';
+  const UI_STATE_KEY = 'huntos_ui_state_v1';
+  const LIVE_SYNC_INTERVAL_MS = 15000;
+  const VALID_TABS = [
+    'overview',
+    'ledger',
+    'discover',
+    'resumes',
+    'contracts',
+    'threads',
+    'prep',
+    'practice',
+    'swarm',
+    'browser',
+    'vault',
+  ];
+  const VALID_TAB_SET = new Set(VALID_TABS);
 
   // Apply persisted theme immediately without inline scripts (CSP script-src 'self' safe).
   try {
@@ -71,6 +87,12 @@
     selectedThreadId: '',
     selectedPrepOpportunityId: '',
     editingAppId: '',
+    liveSyncEnabled: true,
+    liveSyncTimer: null,
+    liveSyncInFlight: false,
+    pendingRestoreScrollY: 0,
+    saveStateDebounceTimer: null,
+    swarmStatus: null,
     stats: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
@@ -101,6 +123,380 @@
     if (typeof url !== 'string') return '';
     const trimmed = url.trim();
     return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+  }
+
+  function safeConversationUrl(id) {
+    if (typeof id !== 'string') return '';
+    const trimmed = id.trim();
+    return /^[A-Za-z0-9._-]{1,128}$/.test(trimmed) ? `conversation://${trimmed}` : '';
+  }
+
+  // --- Stateful Navigation, Persistent Drafts & Non-Destructive Live Sync ---
+  function parseTabFromHash() {
+    try {
+      const raw = String(window.location.hash || '').replace(/^#/, '').trim();
+      if (!raw) return '';
+      if (raw.startsWith('tab=')) {
+        const name = decodeURIComponent(raw.slice(4).split('&')[0] || '').trim();
+        return VALID_TAB_SET.has(name) ? name : '';
+      }
+      return VALID_TAB_SET.has(raw) ? raw : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncUrlHash(tab, pushHistory) {
+    if (!VALID_TAB_SET.has(tab)) return;
+    try {
+      const targetHash = `#tab=${tab}`;
+      if (window.location.hash === targetHash) return;
+      const nextUrl = `${window.location.pathname}${window.location.search}${targetHash}`;
+      if (pushHistory && window.history && typeof window.history.pushState === 'function') {
+        window.history.pushState({ tab }, '', nextUrl);
+      } else if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState({ tab }, '', nextUrl);
+      }
+    } catch (_) {}
+  }
+
+  function saveUiState() {
+    try {
+      const drafts = {};
+      for (const key of state.practiceDirty) {
+        const val = state.practiceDrafts.get(key);
+        if (typeof val === 'string') drafts[key] = val;
+      }
+      const snapshot = {
+        activeTab: state.activeTab,
+        filters: {
+          search: state.filters.search || '',
+          status: state.filters.status || 'all',
+          track: state.filters.track || '',
+          ats: state.filters.ats || '',
+          company: state.filters.company || '',
+        },
+        sortCol: state.sort.key || 'appliedDate',
+        sortDir: state.sort.dir || 'desc',
+        practiceProblemId: state.selectedPracticeId || '',
+        practiceFilter: state.practiceFilter || 'all',
+        practiceLang: state.practiceLang || 'python',
+        practiceDrafts: drafts,
+        selectedThreadId: state.selectedThreadId || '',
+        selectedPrepOppId: state.selectedPrepOpportunityId || '',
+        liveSyncEnabled: Boolean(state.liveSyncEnabled),
+        scrollY: Math.max(0, Math.round(window.scrollY || 0)),
+      };
+      localStorage.setItem(UI_STATE_KEY, JSON.stringify(snapshot));
+    } catch (_) {}
+  }
+
+  function scheduleSaveUiState(delayMs) {
+    if (state.saveStateDebounceTimer) {
+      clearTimeout(state.saveStateDebounceTimer);
+    }
+    state.saveStateDebounceTimer = setTimeout(() => {
+      state.saveStateDebounceTimer = null;
+      saveUiState();
+    }, Number(delayMs || 180));
+  }
+
+  function restoreUiState() {
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(UI_STATE_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch (_) {
+      saved = null;
+    }
+
+    if (saved && typeof saved === 'object') {
+      if (saved.filters && typeof saved.filters === 'object') {
+        state.filters.search = typeof saved.filters.search === 'string' ? saved.filters.search : '';
+        state.filters.status = typeof saved.filters.status === 'string' ? saved.filters.status : 'all';
+        state.filters.track = typeof saved.filters.track === 'string' ? saved.filters.track : '';
+        state.filters.ats = typeof saved.filters.ats === 'string' ? saved.filters.ats : '';
+        state.filters.company = typeof saved.filters.company === 'string' ? saved.filters.company : '';
+        const searchEl = $('search-input');
+        if (searchEl) searchEl.value = state.filters.search;
+      }
+      if (typeof saved.sortCol === 'string' && saved.sortCol) state.sort.key = saved.sortCol;
+      if (saved.sortDir === 'asc' || saved.sortDir === 'desc') state.sort.dir = saved.sortDir;
+      if (typeof saved.practiceProblemId === 'string') state.selectedPracticeId = saved.practiceProblemId;
+      if (['all', 'easy', 'medium', 'hard', 'custom'].includes(saved.practiceFilter)) {
+        state.practiceFilter = saved.practiceFilter;
+      }
+      if (['python', 'rust', 'cpp'].includes(saved.practiceLang)) {
+        state.practiceLang = saved.practiceLang;
+      }
+      if (saved.practiceDrafts && typeof saved.practiceDrafts === 'object') {
+        for (const [k, v] of Object.entries(saved.practiceDrafts)) {
+          if (typeof v === 'string') {
+            state.practiceDrafts.set(k, v);
+            state.practiceDirty.add(k);
+          }
+        }
+      }
+      if (typeof saved.selectedThreadId === 'string') state.selectedThreadId = saved.selectedThreadId;
+      if (typeof saved.selectedPrepOppId === 'string') state.selectedPrepOpportunityId = saved.selectedPrepOppId;
+      if (typeof saved.liveSyncEnabled === 'boolean') state.liveSyncEnabled = saved.liveSyncEnabled;
+      if (typeof saved.scrollY === 'number' && Number.isFinite(saved.scrollY) && saved.scrollY > 0) {
+        state.pendingRestoreScrollY = Math.round(saved.scrollY);
+      }
+    }
+
+    const hashTab = parseTabFromHash();
+    const savedTab = saved && VALID_TAB_SET.has(saved.activeTab) ? saved.activeTab : '';
+    const initialTab = hashTab || savedTab || 'overview';
+    switchTab(initialTab, { skipHistory: true, skipSave: true });
+    syncUrlHash(initialTab, false);
+    updateLiveSyncUi();
+  }
+
+  function applyPendingScrollRestore() {
+    const targetY = state.pendingRestoreScrollY;
+    if (!targetY || targetY <= 0) return;
+    state.pendingRestoreScrollY = 0;
+    requestAnimationFrame(() => {
+      window.scrollTo(0, targetY);
+    });
+  }
+
+  function updateLiveSyncUi() {
+    const btn = $('live-sync-toggle');
+    if (!btn) return;
+    const isLive = state.mode === 'local_live';
+    btn.classList.toggle('hidden', !isLive);
+    if (!isLive) return;
+    btn.textContent = state.liveSyncEnabled ? 'Live Sync: ON' : 'Live Sync: OFF';
+    btn.classList.toggle('is-on', state.liveSyncEnabled);
+    btn.setAttribute('aria-pressed', state.liveSyncEnabled ? 'true' : 'false');
+  }
+
+  function stopLiveAutoSync() {
+    if (state.liveSyncTimer) {
+      clearInterval(state.liveSyncTimer);
+      state.liveSyncTimer = null;
+    }
+  }
+
+  function startLiveAutoSync() {
+    stopLiveAutoSync();
+    if (state.mode !== 'local_live' || !state.liveSyncEnabled) return;
+    state.liveSyncTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        runBackgroundLiveSync();
+      }
+    }, LIVE_SYNC_INTERVAL_MS);
+  }
+
+  function toggleLiveSync() {
+    state.liveSyncEnabled = !state.liveSyncEnabled;
+    updateLiveSyncUi();
+    saveUiState();
+    if (state.liveSyncEnabled) {
+      startLiveAutoSync();
+      runBackgroundLiveSync();
+    } else {
+      stopLiveAutoSync();
+    }
+  }
+
+  async function runBackgroundLiveSync() {
+    if (state.mode !== 'local_live' || !state.liveSyncEnabled || state.liveSyncInFlight) return;
+    if (document.visibilityState !== 'visible') return;
+    state.liveSyncInFlight = true;
+    const savedScrollY = window.scrollY;
+    try {
+      const [appsRes, statsRes, contractsRes, threadsRes] = await Promise.allSettled([
+        fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      ]);
+
+      if (appsRes.status === 'fulfilled' && appsRes.value) {
+        const ledger = appsRes.value;
+        const preStats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+        state.meta = {
+          campaignName: ledger.campaignName || preStats?.campaignName || state.meta.campaignName,
+          updatedAt: ledger.updatedAt || preStats?.updatedAt || state.meta.updatedAt,
+          dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
+        };
+        state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
+        state.stats = computeStats(state.applications, state.meta, preStats);
+      }
+      if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
+        state.liveContracts = contractsRes.value;
+      }
+      if (threadsRes.status === 'fulfilled' && Array.isArray(threadsRes.value)) {
+        state.liveThreads = threadsRes.value;
+      }
+
+      // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
+      populateDropdowns();
+      populatePrepOpportunitySelect();
+      renderHeaderAndKpis();
+      renderCharts();
+      renderLedger();
+      renderContracts();
+      renderThreadsView();
+
+      if (Math.abs(window.scrollY - savedScrollY) > 4) {
+        window.scrollTo(0, savedScrollY);
+      }
+    } catch (_) {
+    } finally {
+      state.liveSyncInFlight = false;
+    }
+  }
+
+  // --- Antigravity Gemini Swarm & Chat Hub ---------------------------------
+  function showSwarmFeedback(message, isError) {
+    const feedback = $('swarm-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  async function fetchSwarmStatus() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/swarm/status', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.swarmStatus = data;
+      renderSwarmView();
+    } catch (_) {}
+  }
+
+  async function sendSwarmChat(action, overrideMessage) {
+    if (state.mode !== 'local_live') return;
+    const inputEl = $('swarm-chat-input');
+    const sendBtn = $('swarm-chat-send');
+    const dispatchBtn = $('swarm-dispatch-btn');
+    const message = typeof overrideMessage === 'string'
+      ? overrideMessage.trim()
+      : (inputEl ? inputEl.value.trim() : '');
+
+    if (!message) {
+      showSwarmFeedback('Enter a prompt before sending to the HuntOS Swarm Co-Pilot.', true);
+      if (inputEl) inputEl.focus();
+      return;
+    }
+
+    if (sendBtn) sendBtn.disabled = true;
+    if (dispatchBtn) dispatchBtn.disabled = true;
+    if (action === 'spawn_antigravity' && dispatchBtn) {
+      dispatchBtn.textContent = 'Dispatching…';
+    } else if (sendBtn) {
+      sendBtn.textContent = 'Sending…';
+    }
+
+    try {
+      const resp = await fetch('/api/swarm/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, action: action || 'chat' }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      if (inputEl && typeof overrideMessage !== 'string') {
+        inputEl.value = '';
+      }
+      if (body.spawned_conversation_id) {
+        showSwarmFeedback(
+          `Dispatched to Antigravity Swarm (conversation://${body.spawned_conversation_id}).`,
+          false
+        );
+      } else {
+        showSwarmFeedback('Co-Pilot response persisted to SQLite.', false);
+      }
+      await fetchSwarmStatus();
+      const chatLog = $('swarm-chat-log');
+      if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
+    } catch (err) {
+      showSwarmFeedback(`Swarm chat failed: ${err.message || err}`, true);
+    } finally {
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = 'Send to Co-Pilot';
+      }
+      if (dispatchBtn) {
+        dispatchBtn.disabled = false;
+        dispatchBtn.textContent = 'Dispatch to Antigravity Swarm';
+      }
+    }
+  }
+
+  async function submitSwarmProposal() {
+    if (state.mode !== 'local_live') return;
+    const titleEl = $('swarm-improve-title');
+    const areaEl = $('swarm-improve-area');
+    const rationaleEl = $('swarm-improve-rationale');
+    const dispatchEl = $('swarm-improve-dispatch');
+    const submitBtn = $('swarm-improve-submit');
+
+    const title = titleEl ? titleEl.value.trim() : '';
+    const targetArea = areaEl ? areaEl.value.trim() : 'ui';
+    const rationale = rationaleEl ? rationaleEl.value.trim() : '';
+    const dispatchToAg = Boolean(dispatchEl && dispatchEl.checked);
+
+    if (!title) {
+      showSwarmFeedback('Proposal title is required.', true);
+      if (titleEl) titleEl.focus();
+      return;
+    }
+    if (!rationale) {
+      showSwarmFeedback('Proposal rationale is required.', true);
+      if (rationaleEl) rationaleEl.focus();
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Queueing…';
+    }
+
+    try {
+      const resp = await fetch('/api/swarm/self-improve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          rationale,
+          target_area: targetArea,
+          dispatch_to_antigravity: dispatchToAg,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      if (titleEl) titleEl.value = '';
+      if (rationaleEl) rationaleEl.value = '';
+      if (dispatchEl) dispatchEl.checked = false;
+      const cid = body.dispatched_conversation_id;
+      showSwarmFeedback(
+        cid
+          ? `Queued PR-gated proposal "${title}" and dispatched to conversation://${cid}.`
+          : `Queued PR-gated proposal "${title}" (branch + CI + PR review required).`,
+        false
+      );
+      await fetchSwarmStatus();
+    } catch (err) {
+      showSwarmFeedback(`Self-improvement queue error: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Queue PR-Gated Improvement';
+      }
+    }
   }
 
   function truncate(text, max) {
@@ -1508,13 +1904,14 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, practiceRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/resumes', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
       fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
     ]);
@@ -1536,12 +1933,13 @@
     }
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
-      if (!state.selectedPracticeId && state.practiceProblems.length) {
-        state.selectedPracticeId = state.practiceProblems[0].id || '';
+      if (!state.selectedPracticeId || !state.practiceProblems.some((p) => p && p.id === state.selectedPracticeId)) {
+        state.selectedPracticeId = state.practiceProblems[0]?.id || '';
       }
     } else {
       state.practiceProblems = [];
     }
+    state.swarmStatus = swarmRes.status === 'fulfilled' && swarmRes.value ? swarmRes.value : null;
     state.demoInfo = demoRes.status === 'fulfilled' ? demoRes.value : null;
     if (vaultRes.status === 'fulfilled' && vaultRes.value) {
       state.vaultEnvelope = vaultRes.value;
@@ -1558,8 +1956,11 @@
 
     renderDemoBar();
     updateVaultAvailabilityUi();
+    updateLiveSyncUi();
     populateDropdowns();
     renderAll();
+    applyPendingScrollRestore();
+    startLiveAutoSync();
     if (state.selectedPracticeId) {
       fetchPracticeAttempts(state.selectedPracticeId);
     }
@@ -1609,6 +2010,8 @@
       renderThreadsView();
       renderPrepView();
       renderPracticeView();
+      renderSwarmView();
+      updateLiveSyncUi();
       return;
     }
 
@@ -1622,8 +2025,10 @@
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
     state.stats = computeStats(state.applications, state.meta, preStats);
 
+    updateLiveSyncUi();
     populateDropdowns();
     renderAll();
+    applyPendingScrollRestore();
   }
 
   // --- WebCrypto AES-256-GCM Client-Side Vault Decrypt ---------------------
@@ -1822,6 +2227,225 @@
     renderThreadsView();
     renderPrepView();
     renderPracticeView();
+    renderSwarmView();
+  }
+
+  function renderSwarmView() {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('swarm-static-notice');
+    const liveWrap = $('swarm-live-wrap');
+    const refreshBtn = $('swarm-refresh-btn');
+    const countPill = $('swarm-count-pill');
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+    if (refreshBtn) refreshBtn.classList.toggle('hidden', !isLive);
+
+    const status = state.swarmStatus || {};
+    const messages = Array.isArray(status.messages) ? status.messages : [];
+    const proposals = Array.isArray(status.proposals) ? status.proposals : [];
+    if (countPill) {
+      const count = messages.length + proposals.length;
+      countPill.textContent = String(count);
+      countPill.classList.toggle('hidden', !isLive || count === 0);
+    }
+
+    if (!isLive) return;
+    renderSwarmStatusStrip(status);
+    renderSwarmChatLog(messages);
+    renderSwarmConversations(Array.isArray(status.conversations) ? status.conversations : []);
+    renderSwarmProposals(proposals);
+  }
+
+  function renderSwarmStatusStrip(status) {
+    const strip = $('swarm-status-strip');
+    if (!strip) return;
+    strip.replaceChildren();
+
+    const lsOn = Boolean(status.antigravity_ls_connected);
+    strip.appendChild(
+      createEl(
+        'span',
+        `pill ${lsOn ? 'swarm-pill-connected' : 'swarm-pill-warn'}`,
+        `Antigravity LS: ${lsOn ? 'Connected' : 'Local Standalone'}`
+      )
+    );
+
+    const gemOn = Boolean(status.gemini_api_configured);
+    strip.appendChild(
+      createEl(
+        'span',
+        `pill ${gemOn ? 'pill-vault-unlocked' : 'swarm-pill-warn'}`,
+        `Gemini Co-Pilot: ${gemOn ? 'Ready' : 'Set GEMINI_API_KEY'}`
+      )
+    );
+
+    if (status.active_conversation_id) {
+      const cid = String(status.active_conversation_id);
+      const href = safeConversationUrl(cid);
+      if (href) {
+        const link = createEl('a', 'pill swarm-pill-connected tabular', `Active: ${truncate(cid, 18)}`);
+        link.href = href;
+        link.title = `conversation://${cid}`;
+        strip.appendChild(link);
+      } else {
+        strip.appendChild(createEl('span', 'pill tabular', `Active: ${truncate(cid, 18)}`));
+      }
+    }
+
+    const db = status.db_summary || {};
+    const submitted = Number(db.submitted_total ?? state.stats?.totals?.submitted ?? 0);
+    const interviews = Number(db.interviews ?? state.stats?.totals?.interviews ?? 0);
+    const queued = Number(db.queued ?? state.stats?.totals?.queued ?? 0);
+    strip.appendChild(
+      createEl(
+        'span',
+        'pill tabular',
+        `Pipeline Pulse: ${submitted} submitted · ${interviews} interviews · ${queued} queued`
+      )
+    );
+  }
+
+  function renderSwarmChatLog(messages) {
+    const logEl = $('swarm-chat-log');
+    if (!logEl) return;
+    logEl.replaceChildren();
+
+    if (!messages.length) {
+      logEl.appendChild(
+        createEl(
+          'div',
+          'vault-item',
+          'No Swarm Co-Pilot messages yet. Click a quick prompt above or ask a question about your live pipeline.'
+        )
+      );
+      return;
+    }
+
+    for (const msg of messages) {
+      const role = String(msg?.role || 'assistant').toLowerCase();
+      const roleCls = role === 'user' ? 'swarm-msg-user' : role === 'assistant' ? 'swarm-msg-assistant' : '';
+      const card = createEl('article', `swarm-msg ${roleCls}`);
+      const head = createEl('div', 'vault-item-head');
+
+      const left = createEl('div', 'role-meta');
+      left.appendChild(createEl('strong', '', role.toUpperCase()));
+      if (msg.mode) left.appendChild(createEl('span', 'chip', msg.mode));
+      if (msg.conversation_id) {
+        const href = safeConversationUrl(String(msg.conversation_id));
+        if (href) {
+          const link = createEl('a', 'link-a tabular', `conversation://${truncate(msg.conversation_id, 16)}`);
+          link.href = href;
+          left.appendChild(link);
+        }
+      }
+      head.appendChild(left);
+
+      if (msg.created_at) {
+        head.appendChild(
+          createEl('span', 'card-desc tabular', String(msg.created_at).slice(0, 19).replace('T', ' '))
+        );
+      }
+      card.appendChild(head);
+      card.appendChild(createEl('div', 'swarm-msg-body', msg.content || ''));
+      logEl.appendChild(card);
+    }
+  }
+
+  function renderSwarmConversations(conversations) {
+    const listEl = $('swarm-conversations-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    if (!conversations.length) {
+      listEl.appendChild(
+        createEl(
+          'div',
+          'vault-item',
+          'No linked Antigravity conversations detected. Launch `hunt serve` inside an Antigravity session or click "Dispatch to Antigravity Swarm" to spawn one.'
+        )
+      );
+      return;
+    }
+
+    for (const conv of conversations) {
+      if (!conv || typeof conv !== 'object') continue;
+      const cid = String(conv.id || conv.conversation_id || conv.conversationId || '');
+      const title = String(conv.title || cid || 'Antigravity Conversation');
+      const runRaw = String(conv.run_state || conv.runState || 'IDLE').toUpperCase();
+      const isRunning = runRaw.includes('RUN') || runRaw.includes('WORK');
+
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', title));
+      head.appendChild(
+        createEl('span', `policy-badge ${isRunning ? 'swarm-run-running' : 'swarm-run-idle'}`, runRaw)
+      );
+      card.appendChild(head);
+
+      const meta = createEl('div', 'role-meta');
+      const href = safeConversationUrl(cid);
+      if (href) {
+        const link = createEl('a', 'link-a tabular', `conversation://${cid}`);
+        link.href = href;
+        meta.appendChild(link);
+      } else if (cid) {
+        meta.appendChild(createEl('span', 'chip tabular', cid));
+      }
+      const tags = Array.isArray(conv.tags) ? conv.tags : [];
+      for (const tag of tags) {
+        meta.appendChild(createEl('span', 'chip', tag));
+      }
+      card.appendChild(meta);
+      listEl.appendChild(card);
+    }
+  }
+
+  function renderSwarmProposals(proposals) {
+    const listEl = $('swarm-proposals-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    if (!proposals.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No self-improvement proposals queued yet. Submit one above to queue a PR-gated branch task.')
+      );
+      return;
+    }
+
+    for (const p of proposals) {
+      if (!p || typeof p !== 'object') continue;
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', p.title || 'Proposal'));
+
+      const badges = createEl('div', 'role-meta');
+      if (p.target_area) badges.appendChild(createEl('span', 'chip', p.target_area));
+      badges.appendChild(createEl('span', 'policy-badge policy-allowed', p.status || 'queued_for_pr'));
+      head.appendChild(badges);
+      card.appendChild(head);
+
+      if (p.rationale) {
+        card.appendChild(createEl('div', 'swarm-msg-body', p.rationale));
+      }
+
+      const footer = createEl('div', 'vault-msg role-meta');
+      if (p.conversation_id) {
+        const href = safeConversationUrl(String(p.conversation_id));
+        if (href) {
+          const link = createEl('a', 'link-a tabular', `conversation://${p.conversation_id}`);
+          link.href = href;
+          footer.appendChild(link);
+        }
+      }
+      if (p.created_at) {
+        footer.appendChild(
+          createEl('span', 'card-desc tabular', String(p.created_at).slice(0, 19).replace('T', ' '))
+        );
+      }
+      if (footer.childNodes.length) card.appendChild(footer);
+      listEl.appendChild(card);
+    }
   }
 
   function filteredPracticeProblems() {
@@ -1893,6 +2517,7 @@
       btn.appendChild(createEl('span', 'tabular', String(d.count)));
       btn.addEventListener('click', () => {
         state.practiceFilter = d.key;
+        saveUiState();
         renderPracticeView();
       });
       pillsEl.appendChild(btn);
@@ -1922,6 +2547,7 @@
         if (state.selectedPracticeId !== p.id) {
           state.selectedPracticeId = p.id;
           state.practiceHintsOpen = false;
+          saveUiState();
           renderPracticeProblemList();
           renderPracticeDetail();
           renderPracticeResults();
@@ -2237,6 +2863,7 @@
         const key = practiceDraftKey(state.selectedPracticeId, lang);
         state.practiceDrafts.set(key, sol.solution_code);
         state.practiceDirty.add(key);
+        saveUiState();
         if (codeEl) {
           codeEl.value = sol.solution_code;
           codeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2656,6 +3283,7 @@
         card.addEventListener('click', () => {
           if (state.selectedThreadId !== threadId) {
             state.selectedThreadId = threadId;
+            saveUiState();
             renderThreadsView();
           }
         });
@@ -2676,6 +3304,7 @@
         selectBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           state.selectedThreadId = threadId;
+          saveUiState();
           renderThreadsView();
           const bodyInput = $('draft-body');
           if (bodyInput) bodyInput.focus();
@@ -3257,6 +3886,7 @@
       btn.addEventListener('click', () => {
         state.filters.status = p.k;
         state.page = 1;
+        saveUiState();
         renderAll();
       });
       pillsEl.appendChild(btn);
@@ -3516,21 +4146,29 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function switchTab(tab) {
-    state.activeTab = tab;
+  function switchTab(tab, opts) {
+    const nextTab = VALID_TAB_SET.has(tab) ? tab : 'overview';
+    state.activeTab = nextTab;
     document.querySelectorAll('.nav-tab').forEach((btn) => {
-      const on = btn.getAttribute('data-tab') === tab;
+      const on = btn.getAttribute('data-tab') === nextTab;
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'practice', 'browser', 'vault']) {
-      $(`panel-${key}`).classList.toggle('hidden', key !== tab);
+    for (const key of VALID_TABS) {
+      const panel = $(`panel-${key}`);
+      if (panel) panel.classList.toggle('hidden', key !== nextTab);
     }
-    if (tab === 'browser') {
+    if (nextTab === 'browser') {
       loadBrowserScripts();
       scheduleBrowserViewport();
     } else {
       postBrowserViewport(false);
+    }
+    if (!opts || !opts.skipHistory) {
+      syncUrlHash(nextTab, true);
+    }
+    if (!opts || !opts.skipSave) {
+      saveUiState();
     }
   }
 
@@ -3538,6 +4176,7 @@
     state.filters = { search: '', status: 'all', track: '', ats: '', company: '' };
     $('search-input').value = '';
     state.page = 1;
+    saveUiState();
     renderAll();
   }
 
@@ -3571,11 +4210,12 @@
     $('search-input').addEventListener('input', (e) => {
       state.filters.search = e.target.value;
       state.page = 1;
+      scheduleSaveUiState();
       renderLedger();
     });
-    $('filter-track').addEventListener('change', (e) => { state.filters.track = e.target.value; state.page = 1; renderAll(); });
-    $('filter-ats').addEventListener('change', (e) => { state.filters.ats = e.target.value; state.page = 1; renderAll(); });
-    $('filter-company').addEventListener('change', (e) => { state.filters.company = e.target.value; state.page = 1; renderAll(); });
+    $('filter-track').addEventListener('change', (e) => { state.filters.track = e.target.value; state.page = 1; saveUiState(); renderAll(); });
+    $('filter-ats').addEventListener('change', (e) => { state.filters.ats = e.target.value; state.page = 1; saveUiState(); renderAll(); });
+    $('filter-company').addEventListener('change', (e) => { state.filters.company = e.target.value; state.page = 1; saveUiState(); renderAll(); });
 
     $('page-prev').addEventListener('click', () => { if (state.page > 1) { state.page -= 1; renderLedger(); } });
     $('page-next').addEventListener('click', () => { state.page += 1; renderLedger(); });
@@ -3586,6 +4226,7 @@
         const k = th.getAttribute('data-sort');
         if (state.sort.key === k) state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
         else { state.sort.key = k; state.sort.dir = k === 'appliedDate' ? 'desc' : 'asc'; }
+        saveUiState();
         renderLedger();
       });
     });
@@ -3669,6 +4310,7 @@
 
     $('prep-opportunity-select').addEventListener('change', (e) => {
       state.selectedPrepOpportunityId = e.target.value || '';
+      saveUiState();
       const exportBtn = $('prep-export-md-btn');
       if (exportBtn) {
         exportBtn.disabled = !findActivePrepEntry(getPrepPacksList());
@@ -3716,6 +4358,7 @@
 
     $('practice-lang').addEventListener('change', (e) => {
       state.practiceLang = e.target.value || 'python';
+      saveUiState();
       renderPracticeDetail();
     });
 
@@ -3723,6 +4366,7 @@
       const key = practiceDraftKey(state.selectedPracticeId, state.practiceLang);
       state.practiceDrafts.set(key, e.target.value);
       state.practiceDirty.add(key);
+      scheduleSaveUiState();
     });
 
     $('practice-code').addEventListener('keydown', (e) => {
@@ -3738,6 +4382,7 @@
         const key = practiceDraftKey(state.selectedPracticeId, state.practiceLang);
         state.practiceDrafts.set(key, ta.value);
         state.practiceDirty.add(key);
+        scheduleSaveUiState();
       }
     });
 
@@ -3747,6 +4392,7 @@
       const key = practiceDraftKey(prob.id, state.practiceLang);
       state.practiceDrafts.delete(key);
       state.practiceDirty.delete(key);
+      saveUiState();
       renderPracticeDetail();
     });
 
@@ -3794,6 +4440,58 @@
     });
 
     $('practice-solve-btn').addEventListener('click', analyzePracticeScreenshot);
+
+    // Live Sync Toggle + Stateful History/Scroll Listeners
+    $('live-sync-toggle').addEventListener('click', toggleLiveSync);
+
+    window.addEventListener('hashchange', () => {
+      const tab = parseTabFromHash();
+      if (tab && tab !== state.activeTab) {
+        switchTab(tab, { skipHistory: true });
+      }
+    });
+
+    window.addEventListener('popstate', () => {
+      const tab = parseTabFromHash();
+      if (tab && tab !== state.activeTab) {
+        switchTab(tab, { skipHistory: true });
+      }
+    });
+
+    window.addEventListener('scroll', () => {
+      scheduleSaveUiState(220);
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.mode === 'local_live' && state.liveSyncEnabled) {
+        runBackgroundLiveSync();
+      }
+    });
+
+    // Antigravity Gemini Swarm & Chat Hub controls
+    $('swarm-refresh-btn').addEventListener('click', fetchSwarmStatus);
+
+    $('swarm-chat-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendSwarmChat('chat');
+    });
+
+    $('swarm-dispatch-btn').addEventListener('click', () => {
+      sendSwarmChat('spawn_antigravity');
+    });
+
+    document.querySelectorAll('#swarm-quick-actions .swarm-quick-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const prompt = btn.getAttribute('data-swarm-prompt') || '';
+        const action = btn.getAttribute('data-swarm-action') || 'chat';
+        if (prompt) sendSwarmChat(action, prompt);
+      });
+    });
+
+    $('swarm-improve-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitSwarmProposal();
+    });
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {
@@ -4077,5 +4775,6 @@
   }
 
   bindEvents();
+  restoreUiState();
   loadData();
 })();

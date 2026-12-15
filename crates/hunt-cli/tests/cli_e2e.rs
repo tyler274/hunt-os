@@ -2823,3 +2823,163 @@ fn hunt_practice_solve_screenshot_supports_demo_walkthrough_and_validates_inputs
 
     handle.shutdown();
 }
+
+#[test]
+fn hunt_swarm_hub_status_chat_persistence_and_pr_gated_self_improve_enforce_safety() {
+    let tmp = TempDirGuard::new("hunt-cli-swarm-hub");
+    let ui_dir = tmp.path.join("ui");
+    let demo_db = tmp.path.join("demo.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(demo_db),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = handle.addr();
+
+    // 1. GET /api/swarm/status returns live DB summary, demo conversations, persisted messages &
+    // proposals, and NEVER exposes any secret/CSRF/API key fields or values.
+    let (s_status, b_status) = tcp_http_request(
+        addr,
+        "GET /api/swarm/status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_status, 200);
+    assert!(!b_status.contains("csrf_token"));
+    assert!(!b_status.contains("api_key"));
+    let status: serde_json::Value = serde_json::from_str(&b_status).expect("swarm status json");
+    assert_eq!(status["mode"], serde_json::json!("demo"));
+    assert_eq!(status["db_summary"]["total_records"], serde_json::json!(18));
+    assert_eq!(status["db_summary"]["interviews"], serde_json::json!(2));
+    assert_eq!(
+        status["db_summary"]["practice_problems_count"],
+        serde_json::json!(8)
+    );
+    assert_eq!(status["conversations"].as_array().expect("convs").len(), 2);
+    let initial_msg_count = status["messages"].as_array().expect("msgs").len();
+    assert!(initial_msg_count >= 1);
+
+    // 2a. POST /api/swarm/chat rejects blank message and invalid action with 400
+    let (s_blank, _) = post_json_http(
+        addr,
+        "/api/swarm/chat",
+        &serde_json::json!({ "message": "   ", "action": "chat" }),
+    );
+    assert_eq!(s_blank, 400);
+
+    let (s_bad_act, _) = post_json_http(
+        addr,
+        "/api/swarm/chat",
+        &serde_json::json!({ "message": "Hello", "action": "drop_table" }),
+    );
+    assert_eq!(s_bad_act, 400);
+
+    // 2b. POST /api/swarm/chat persists user + assistant messages across calls
+    let (s_chat, chat_res) = post_json_http(
+        addr,
+        "/api/swarm/chat",
+        &serde_json::json!({
+            "message": "Summarize my active interviews and top priorities",
+            "action": "chat"
+        }),
+    );
+    assert_eq!(s_chat, 201);
+    assert_eq!(chat_res["user_message"]["role"], serde_json::json!("user"));
+    assert_eq!(
+        chat_res["assistant_message"]["role"],
+        serde_json::json!("assistant")
+    );
+    assert!(chat_res["assistant_message"]["content"]
+        .as_str()
+        .expect("reply")
+        .contains("Helios Silicon"));
+
+    let (s_spawn, spawn_res) = post_json_http(
+        addr,
+        "/api/swarm/chat",
+        &serde_json::json!({
+            "message": "Scout 10 remote Rust roles",
+            "action": "spawn_antigravity"
+        }),
+    );
+    assert_eq!(s_spawn, 201);
+    assert!(spawn_res["spawned_conversation_id"]
+        .as_str()
+        .expect("conv id")
+        .starts_with("conv-demo-spawn-"));
+
+    // 3a. POST /api/swarm/self-improve rejects blank fields & PII with 400
+    let (s_imp_blank, _) = post_json_http(
+        addr,
+        "/api/swarm/self-improve",
+        &serde_json::json!({
+            "title": "",
+            "rationale": "Missing title",
+            "target_area": "ui",
+            "dispatch_to_antigravity": false
+        }),
+    );
+    assert_eq!(s_imp_blank, 400);
+
+    let (s_imp_pii, _) = post_json_http(
+        addr,
+        "/api/swarm/self-improve",
+        &serde_json::json!({
+            "title": "Add digest filter",
+            "rationale": format!("Filter mail sent to {}@example.test", "candidate"),
+            "target_area": "comms",
+            "dispatch_to_antigravity": false
+        }),
+    );
+    assert_eq!(s_imp_pii, 400);
+
+    // 3b. POST /api/swarm/self-improve persists strictly with status="queued_for_pr"
+    let (s_imp_ok, imp_res) = post_json_http(
+        addr,
+        "/api/swarm/self-improve",
+        &serde_json::json!({
+            "title": "Add keyboard shortcut palette for Practice Lab",
+            "rationale": "Allows running tests with Ctrl+Enter without leaving the code editor.",
+            "target_area": "practice",
+            "dispatch_to_antigravity": true
+        }),
+    );
+    assert_eq!(s_imp_ok, 201);
+    assert_eq!(
+        imp_res["proposal"]["status"],
+        serde_json::json!("queued_for_pr")
+    );
+    assert_eq!(
+        imp_res["proposal"]["target_area"],
+        serde_json::json!("practice")
+    );
+    assert!(imp_res["dispatched_conversation_id"]
+        .as_str()
+        .expect("dispatched id")
+        .starts_with("conv-demo-improve-"));
+
+    // 4. Reload GET /api/swarm/status confirms chat continuity & proposal persistence
+    let (s_status2, b_status2) = tcp_http_request(
+        addr,
+        "GET /api/swarm/status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_status2, 200);
+    let status2: serde_json::Value = serde_json::from_str(&b_status2).expect("status2");
+    assert_eq!(
+        status2["messages"].as_array().expect("msgs").len(),
+        initial_msg_count + 4
+    );
+    assert!(
+        status2["proposals"]
+            .as_array()
+            .expect("proposals")
+            .iter()
+            .any(|p| p["title"]
+                == serde_json::json!("Add keyboard shortcut palette for Practice Lab"))
+    );
+
+    handle.shutdown();
+}

@@ -1709,6 +1709,168 @@ td.col-action { text-align: right; white-space: nowrap; }
   color: var(--muted);
 }
 
+.live-sync-btn {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.live-sync-btn.is-on {
+  border-color: rgba(56, 232, 255, 0.5);
+  background: linear-gradient(135deg, var(--c-submitted-soft), var(--c-cyan-soft));
+  color: var(--c-cyan);
+}
+
+/* Antigravity Gemini Swarm & Chat Hub */
+.swarm-card { display: flex; flex-direction: column; gap: 12px; }
+.swarm-live-wrap { display: flex; flex-direction: column; gap: 12px; }
+
+.swarm-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  background: linear-gradient(135deg, rgba(56, 232, 255, 0.06), rgba(245, 196, 81, 0.05));
+}
+
+.swarm-pill-connected {
+  background: linear-gradient(135deg, var(--c-submitted-soft), var(--c-cyan-soft));
+  border-color: rgba(56, 232, 255, 0.48);
+  color: var(--c-cyan);
+  font-weight: 700;
+}
+
+.swarm-pill-warn {
+  background: var(--c-gold-soft);
+  border-color: rgba(245, 196, 81, 0.45);
+  color: var(--c-gold);
+  font-weight: 650;
+}
+
+.swarm-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.swarm-side-column {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.swarm-pane {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.swarm-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swarm-pane-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.swarm-quick-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.swarm-quick-btn {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  border-color: rgba(245, 196, 81, 0.3);
+}
+
+.swarm-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.swarm-msg {
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.swarm-msg-user {
+  border-color: rgba(245, 196, 81, 0.35);
+  background: linear-gradient(180deg, rgba(245, 196, 81, 0.08), var(--surface));
+}
+
+.swarm-msg-assistant {
+  border-color: rgba(56, 232, 255, 0.32);
+  background: linear-gradient(180deg, rgba(56, 232, 255, 0.06), var(--surface));
+}
+
+.swarm-msg-body {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.swarm-run-running {
+  background: var(--c-cyan-soft);
+  color: var(--c-cyan);
+  border: 1px solid rgba(56, 232, 255, 0.45);
+}
+
+.swarm-run-idle {
+  background: var(--c-queued-soft);
+  color: var(--muted);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+}
+
+.swarm-improve-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 8px;
+}
+
+.swarm-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 /* B2B Contracts */
 .contracts-strip { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .contracts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
@@ -1835,4 +1997,6 @@ td.col-action { text-align: right; white-space: nowrap; }
 .browser-enabled { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 @media (max-width: 1100px) {
   .browser-layout { grid-template-columns: 1fr; }
+  .swarm-workspace { grid-template-columns: 1fr; }
+  .swarm-improve-grid { grid-template-columns: 1fr; }
 }

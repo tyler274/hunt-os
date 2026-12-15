@@ -3,7 +3,7 @@
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,22 +24,26 @@ use hunt_domain::{
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, BrowserScriptFilter, NewBrowserScript, NewPracticeProblem,
-    PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase, SqliteStore,
-    StoreError, TrackerApplicationRow, TrackerLedgerFile,
+    today_iso_utc, validate_no_pii, BrowserScriptFilter, ImprovementTargetArea, NewBrowserScript,
+    NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage, SwarmMessageRole,
+    TrackerApplicationRow, TrackerLedgerFile,
 };
 use serde_json::{json, Value};
 
 use crate::demo::{
-    demo_discovery_catalog, demo_fact_graph, demo_resume_catalog,
+    demo_discovery_catalog, demo_fact_graph, demo_resume_catalog, demo_swarm_conversations,
     seed_default_practice_problems_if_empty,
 };
 use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED_AT};
 
 static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static PRACTICE_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static SWARM_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const PRACTICE_CASE_TIMEOUT: Duration = Duration::from_secs(5);
 const PRACTICE_COMPILE_TIMEOUT: Duration = Duration::from_secs(15);
+const SWARM_LS_TIMEOUT: Duration = Duration::from_secs(3);
+const SWARM_CHAT_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_PRACTICE_OUTPUT_BYTES: usize = 64 * 1024;
 
 pub const DEFAULT_SERVE_PORT: u16 = 8787;
@@ -435,6 +439,18 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/practice/solve-screenshot" && req.method == "POST" {
         return api_solve_practice_screenshot(config, &req.body);
+    }
+
+    if raw_path == "/api/swarm/status" && req.method == "GET" {
+        return api_swarm_status(config);
+    }
+
+    if raw_path == "/api/swarm/chat" && req.method == "POST" {
+        return api_swarm_chat(config, &req.body);
+    }
+
+    if raw_path == "/api/swarm/self-improve" && req.method == "POST" {
+        return api_swarm_self_improve(config, &req.body);
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/practice/problems/") {
@@ -3103,6 +3119,787 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+struct SwarmEnvState {
+    ls_address: Option<String>,
+    csrf_token: Option<String>,
+    active_conversation_id: Option<String>,
+    project_id: Option<String>,
+    gemini_api_configured: bool,
+}
+
+impl SwarmEnvState {
+    fn from_env() -> Self {
+        let non_empty = |key: &str| {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            ls_address: non_empty("ANTIGRAVITY_LS_ADDRESS"),
+            csrf_token: non_empty("ANTIGRAVITY_CSRF_TOKEN"),
+            active_conversation_id: non_empty("ANTIGRAVITY_CONVERSATION_ID"),
+            project_id: non_empty("ANTIGRAVITY_PROJECT_ID"),
+            gemini_api_configured: non_empty("GEMINI_API_KEY").is_some(),
+        }
+    }
+
+    fn antigravity_ls_connected(&self) -> bool {
+        self.ls_address.is_some() && self.csrf_token.is_some()
+    }
+}
+
+fn compute_swarm_db_summary(store: &SqliteStore) -> Result<Value, StoreError> {
+    let opps = store.list_opportunities()?;
+    let total_records = opps.len();
+    let submitted_total = opps
+        .iter()
+        .filter(|o| o.status.counts_toward_rolling_cap())
+        .count();
+    let interviews = opps
+        .iter()
+        .filter(|o| o.status == ApplicationStatus::Interview)
+        .count();
+    let queued = opps
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.status,
+                ApplicationStatus::Queued | ApplicationStatus::ReadyToSubmit
+            )
+        })
+        .count();
+    let threads_count = store.list_recruiter_threads()?.len();
+    let practice_problems_count = store.count_practice_problems()?;
+    Ok(json!({
+        "total_records": total_records,
+        "submitted_total": submitted_total,
+        "interviews": interviews,
+        "queued": queued,
+        "threads_count": threads_count,
+        "practice_problems_count": practice_problems_count
+    }))
+}
+
+fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
+    let env_state = SwarmEnvState::from_env();
+    let is_demo = config.demo_info.is_some();
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let _ = seed_default_practice_problems_if_empty(&mut store);
+
+    let db_summary = match compute_swarm_db_summary(&store) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let messages = match store.list_swarm_messages(100) {
+        Ok(m) => m,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let proposals = match store.list_self_improvement_proposals() {
+        Ok(p) => p,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let antigravity_ls_connected = if is_demo {
+        false
+    } else {
+        env_state.antigravity_ls_connected()
+    };
+
+    let mode = if is_demo {
+        "demo"
+    } else if antigravity_ls_connected {
+        "live_connected"
+    } else {
+        "live_local_only"
+    };
+
+    let conversations = if is_demo {
+        demo_swarm_conversations()
+    } else if let (Some(addr), Some(token)) = (
+        env_state.ls_address.as_deref(),
+        env_state.csrf_token.as_deref(),
+    ) {
+        fetch_antigravity_conversations(addr, token)
+    } else {
+        Vec::new()
+    };
+
+    // Never return raw secret values (CSRF token, Gemini API key, or LS address).
+    HttpResponse::json_ok(&json!({
+        "antigravity_ls_connected": antigravity_ls_connected,
+        "active_conversation_id": env_state.active_conversation_id,
+        "gemini_api_configured": env_state.gemini_api_configured,
+        "mode": mode,
+        "db_summary": db_summary,
+        "conversations": conversations,
+        "messages": messages,
+        "proposals": proposals
+    }))
+}
+
+fn api_swarm_chat(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let message = match required_non_empty_str(&parsed, "message") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let action = parsed
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("chat");
+    if !matches!(action, "chat" | "spawn_antigravity" | "sync_pipeline") {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!(
+                "invalid action '{action}'; expected chat, spawn_antigravity, or sync_pipeline"
+            ),
+        );
+    }
+
+    let env_state = SwarmEnvState::from_env();
+    let is_demo = config.demo_info.is_some();
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let _ = seed_default_practice_problems_if_empty(&mut store);
+
+    let db_summary = match compute_swarm_db_summary(&store) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let created_at = format!("{}T00:00:00Z", today_iso_utc());
+    let user_seq = SWARM_EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let user_msg = SwarmMessage {
+        id: format!("swarm-user-{user_seq}-{nanos}"),
+        role: SwarmMessageRole::User,
+        content: message.to_owned(),
+        mode: action.to_owned(),
+        conversation_id: env_state.active_conversation_id.clone(),
+        created_at: created_at.clone(),
+    };
+    if let Err(err) = store.append_swarm_message(&user_msg) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    let (reply_mode, reply_text, spawned_conversation_id) = match action {
+        "spawn_antigravity" => {
+            if is_demo {
+                let conv_id = format!("conv-demo-spawn-{user_seq}");
+                (
+                    "demo_fallback".to_owned(),
+                    format!(
+                        "Demo Swarm Dispatch: queued synthetic Antigravity conversation `{conv_id}` (run_state=RUNNING) for prompt: \"{}\". Launch `hunt serve` inside an Antigravity session to spawn live conversations.",
+                        truncate_label(message, 90)
+                    ),
+                    Some(conv_id),
+                )
+            } else if let (Some(addr), Some(token)) = (
+                env_state.ls_address.as_deref(),
+                env_state.csrf_token.as_deref(),
+            ) {
+                let title = format!("HuntOS: {}", truncate_label(message, 60));
+                match create_antigravity_conversation(
+                    addr,
+                    token,
+                    env_state.project_id.as_deref(),
+                    &title,
+                    &["huntos", "swarm"],
+                    message,
+                ) {
+                    Ok((conv_id, run_state)) => (
+                        "antigravity_live".to_owned(),
+                        format!(
+                            "Dispatched to Antigravity Swarm conversation `{conv_id}` (run_state={run_state}). Open `conversation://{conv_id}` to follow execution."
+                        ),
+                        Some(conv_id),
+                    ),
+                    Err(err) => (
+                        "local_context_fallback".to_owned(),
+                        format!(
+                            "Could not reach local Antigravity Language Server ({err}). Launch `hunt serve` inside an active Antigravity session or set `GEMINI_API_KEY` for direct Co-Pilot chat."
+                        ),
+                        None,
+                    ),
+                }
+            } else {
+                (
+                    "local_context_fallback".to_owned(),
+                    "Antigravity Language Server is not attached to this `hunt serve` process. Launch `hunt serve` from inside an Antigravity terminal session (so `ANTIGRAVITY_LS_ADDRESS` is inherited) or set `GEMINI_API_KEY` for standalone Gemini Co-Pilot replies.".to_owned(),
+                    None,
+                )
+            }
+        }
+        "sync_pipeline" => {
+            let mode_label = if is_demo {
+                "demo_fallback"
+            } else {
+                "local_context_fallback"
+            };
+            let text = format!(
+                "Live Pipeline Pulse — {} total tracked opportunities ({} submitted, {} active interviews, {} queued/ready), {} recruiter threads, {} offline coding drills. Run `hunt sync-gmail --db <db>` or `hunt import <json> --db <db>` for non-destructive inbox/ledger refresh.",
+                db_summary["total_records"],
+                db_summary["submitted_total"],
+                db_summary["interviews"],
+                db_summary["queued"],
+                db_summary["threads_count"],
+                db_summary["practice_problems_count"]
+            );
+            (mode_label.to_owned(), text, None)
+        }
+        _ => {
+            let recent_interviews = collect_recent_interviews_json(&store);
+            let recent_threads = collect_recent_threads_json(&store);
+            if is_demo {
+                (
+                    "demo_fallback".to_owned(),
+                    build_local_context_reply(message, &db_summary, &recent_interviews, true),
+                    None,
+                )
+            } else {
+                let chat_payload = json!({
+                    "message": message,
+                    "db_summary": db_summary,
+                    "recent_interviews": recent_interviews,
+                    "recent_threads": recent_threads,
+                    "demo_mode": false
+                });
+                match invoke_swarm_chat_subprocess(&chat_payload) {
+                    Some((mode_str, reply_str)) => (mode_str, reply_str, None),
+                    None => (
+                        "local_context_fallback".to_owned(),
+                        build_local_context_reply(message, &db_summary, &recent_interviews, false),
+                        None,
+                    ),
+                }
+            }
+        }
+    };
+
+    let asst_seq = SWARM_EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let asst_msg = SwarmMessage {
+        id: format!("swarm-asst-{asst_seq}-{nanos}"),
+        role: SwarmMessageRole::Assistant,
+        content: reply_text,
+        mode: reply_mode,
+        conversation_id: spawned_conversation_id
+            .clone()
+            .or(env_state.active_conversation_id),
+        created_at,
+    };
+    if let Err(err) = store.append_swarm_message(&asst_msg) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    HttpResponse::json(
+        201,
+        "Created",
+        &json!({
+            "user_message": user_msg,
+            "assistant_message": asst_msg,
+            "spawned_conversation_id": spawned_conversation_id
+        }),
+    )
+}
+
+fn api_swarm_self_improve(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let title = match required_non_empty_str(&parsed, "title") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let rationale = match required_non_empty_str(&parsed, "rationale") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let area_raw = parsed
+        .get("target_area")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("swarm");
+    let target_area = match ImprovementTargetArea::parse(area_raw) {
+        Ok(a) => a,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+    let dispatch_to_antigravity = parsed
+        .get("dispatch_to_antigravity")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if let Err(violation) = validate_no_pii("title", title) {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!("proposal title rejected by zero-PII guard: {violation}"),
+        );
+    }
+    if let Err(violation) = validate_no_pii("rationale", rationale) {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!("proposal rationale rejected by zero-PII guard: {violation}"),
+        );
+    }
+
+    let env_state = SwarmEnvState::from_env();
+    let is_demo = config.demo_info.is_some();
+    let seq = SWARM_EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let dispatched_conversation_id = if dispatch_to_antigravity {
+        if is_demo {
+            Some(format!("conv-demo-improve-{seq}"))
+        } else if let (Some(addr), Some(token)) = (
+            env_state.ls_address.as_deref(),
+            env_state.csrf_token.as_deref(),
+        ) {
+            let scoped_prompt = format!(
+                "HuntOS PR-Gated Self-Improvement Proposal (target_area={}): {title}\n\nRationale: {rationale}\n\nSafety rule: Implement strictly on a new feature branch, run full dev-check CI, and open a PR for human review. NEVER commit or push directly to main.",
+                target_area.as_str()
+            );
+            let conv_title = format!(
+                "HuntOS Improve [{}]: {}",
+                target_area.as_str(),
+                truncate_label(title, 52)
+            );
+            create_antigravity_conversation(
+                addr,
+                token,
+                env_state.project_id.as_deref(),
+                &conv_title,
+                &["huntos", "self-improve"],
+                &scoped_prompt,
+            )
+            .ok()
+            .map(|(cid, _)| cid)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let proposal = SelfImprovementProposal {
+        id: format!("proposal-{seq}-{nanos}"),
+        title: title.to_owned(),
+        rationale: rationale.to_owned(),
+        target_area,
+        status: "queued_for_pr".to_owned(),
+        conversation_id: dispatched_conversation_id.clone(),
+        created_at: format!("{}T00:00:00Z", today_iso_utc()),
+    };
+
+    match store.create_self_improvement_proposal(&proposal) {
+        Ok(saved) => HttpResponse::json(
+            201,
+            "Created",
+            &json!({
+                "proposal": saved,
+                "dispatched_conversation_id": dispatched_conversation_id
+            }),
+        ),
+        Err(StoreError::PiiDetected(violation)) => HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!("proposal rejected by zero-PII guard: {violation}"),
+        ),
+        Err(StoreError::Backend(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn collect_recent_interviews_json(store: &SqliteStore) -> Vec<Value> {
+    store
+        .list_opportunities()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| o.status == ApplicationStatus::Interview)
+        .take(5)
+        .map(|o| {
+            json!({
+                "id": o.id,
+                "company": o.company_name,
+                "role": o.role,
+                "track": o.track.as_str(),
+                "applied_date": o.applied_date
+            })
+        })
+        .collect()
+}
+
+fn collect_recent_threads_json(store: &SqliteStore) -> Vec<Value> {
+    store
+        .list_recruiter_threads()
+        .unwrap_or_default()
+        .into_iter()
+        .take(5)
+        .map(|t| {
+            json!({
+                "thread_id": t.thread_id,
+                "company_slug": t.company_slug,
+                "channel": t.channel.as_str(),
+                "counterpart_label": t.counterpart_label,
+                "has_unapproved_drafts": t.has_unapproved_drafts()
+            })
+        })
+        .collect()
+}
+
+fn build_local_context_reply(
+    user_message: &str,
+    db_summary: &Value,
+    recent_interviews: &[Value],
+    is_demo: bool,
+) -> String {
+    let prefix = if is_demo {
+        "HuntOS Demo Co-Pilot"
+    } else {
+        "HuntOS Local Co-Pilot"
+    };
+    let interview_list = if recent_interviews.is_empty() {
+        "none currently active".to_owned()
+    } else {
+        recent_interviews
+            .iter()
+            .filter_map(|v| {
+                let c = v["company"].as_str()?;
+                let r = v["role"].as_str()?;
+                Some(format!("{c} ({r})"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "{prefix} — Live SQLite state: {} opportunities tracked ({} submitted, {} active interviews: {}, {} queued/ready), {} recruiter threads, {} practice drills. Regarding \"{}\": prioritize active interview prep packs first, review any unapproved recruiter reply drafts (never auto-sent), and queue policy-cleared roles via Discover.",
+        db_summary["total_records"],
+        db_summary["submitted_total"],
+        db_summary["interviews"],
+        interview_list,
+        db_summary["queued"],
+        db_summary["threads_count"],
+        db_summary["practice_problems_count"],
+        truncate_label(user_message, 80)
+    )
+}
+
+fn invoke_swarm_chat_subprocess(payload: &Value) -> Option<(String, String)> {
+    let orch_dir = [Path::new("orchestrator"), Path::new("../../orchestrator")]
+        .into_iter()
+        .find(|p| p.join("hunt_orchestrator/swarm_chat.py").is_file())
+        .and_then(|p| fs::canonicalize(p).ok())?;
+
+    let stdin_json = serde_json::to_string(payload).ok()?;
+    let start = Instant::now();
+    let mut child = ProcessCommand::new("python3")
+        .args(["-m", "hunt_orchestrator.swarm_chat"])
+        .env("PYTHONPATH", &orch_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    if let Some(mut stdin_pipe) = child.stdin.take() {
+        let _ = stdin_pipe.write_all(stdin_json.as_bytes());
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stdout_thread =
+        thread::spawn(move || stdout_pipe.map(read_capped_stream).unwrap_or_default());
+
+    let deadline = start + SWARM_CHAT_TIMEOUT;
+    let mut ok = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                ok = status.success();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    if !ok {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let reply = parsed.get("reply")?.as_str()?.trim().to_owned();
+    if reply.is_empty() {
+        return None;
+    }
+    let mode = parsed
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("local_context_fallback")
+        .to_owned();
+    Some((mode, reply))
+}
+
+fn fetch_antigravity_conversations(ls_address: &str, csrf_token: &str) -> Vec<Value> {
+    let req_body = json!({
+        "pageSize": 10,
+        "includeArchived": false
+    });
+    let Ok(resp) = post_antigravity_connect_json(
+        ls_address,
+        "/product.v1.ConversationService/ListConversations",
+        csrf_token,
+        &req_body,
+        SWARM_LS_TIMEOUT,
+    ) else {
+        return Vec::new();
+    };
+    resp.get("conversations")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(normalize_antigravity_conversation)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn create_antigravity_conversation(
+    ls_address: &str,
+    csrf_token: &str,
+    project_id: Option<&str>,
+    title: &str,
+    tags: &[&str],
+    prompt_text: &str,
+) -> Result<(String, String), String> {
+    let mut body = json!({
+        "title": title,
+        "tags": tags,
+        "model": "flash",
+        "prompt": [{ "text": prompt_text }]
+    });
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("projectId".to_owned(), json!(pid));
+        }
+    }
+    let resp = post_antigravity_connect_json(
+        ls_address,
+        "/product.v1.ConversationService/CreateConversation",
+        csrf_token,
+        &body,
+        SWARM_LS_TIMEOUT,
+    )?;
+    let conv = resp.get("conversation").unwrap_or(&resp);
+    let id = conv
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "CreateConversation response missing conversation.id".to_owned())?
+        .to_owned();
+    let run_state = conv
+        .get("state")
+        .and_then(|s| s.get("runState"))
+        .and_then(Value::as_str)
+        .unwrap_or("RUN_STATE_RUNNING")
+        .to_owned();
+    Ok((id, run_state))
+}
+
+fn normalize_antigravity_conversation(raw: &Value) -> Value {
+    let id = raw.get("id").and_then(Value::as_str).unwrap_or("");
+    let title = raw
+        .get("annotations")
+        .and_then(|a| a.get("title"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            raw.get("state")
+                .and_then(|s| s.get("summary"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or("Antigravity Conversation");
+    let raw_state = raw
+        .get("state")
+        .and_then(|s| s.get("runState"))
+        .and_then(Value::as_str)
+        .unwrap_or("RUN_STATE_IDLE");
+    let short_state = raw_state.strip_prefix("RUN_STATE_").unwrap_or(raw_state);
+    let updated_at = raw
+        .get("state")
+        .and_then(|s| s.get("updateTime"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tags = raw
+        .get("metadata")
+        .and_then(|m| m.get("tags"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    json!({
+        "id": id,
+        "title": title,
+        "run_state": short_state,
+        "runState": raw_state,
+        "tags": tags,
+        "updated_at": updated_at
+    })
+}
+
+/// Sends a strict loopback-only HTTP/1.1 Connect JSON POST request to `ANTIGRAVITY_LS_ADDRESS`.
+/// Never sends the CSRF token to any non-loopback address.
+fn post_antigravity_connect_json(
+    ls_address: &str,
+    path: &str,
+    csrf_token: &str,
+    payload: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let trimmed_addr = ls_address
+        .trim()
+        .strip_prefix("http://")
+        .unwrap_or(ls_address.trim());
+    let addrs: Vec<SocketAddr> = trimmed_addr
+        .to_socket_addrs()
+        .map_err(|err| format!("invalid loopback address: {err}"))?
+        .collect();
+    let target = addrs
+        .into_iter()
+        .find(|a| a.ip().is_loopback())
+        .ok_or_else(|| {
+            "refusing to send Antigravity CSRF token to non-loopback address".to_owned()
+        })?;
+
+    let mut stream = TcpStream::connect_timeout(&target, timeout)
+        .map_err(|err| format!("connect failed: {err}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let body_bytes =
+        serde_json::to_vec(payload).map_err(|err| format!("JSON encode error: {err}"))?;
+    let req_head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {trimmed_addr}\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nx-antigravity-csrf-token: {csrf_token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body_bytes.len()
+    );
+    stream
+        .write_all(req_head.as_bytes())
+        .map_err(|err| format!("write headers failed: {err}"))?;
+    stream
+        .write_all(&body_bytes)
+        .map_err(|err| format!("write body failed: {err}"))?;
+    let _ = stream.flush();
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response from Antigravity LS".to_owned())?;
+    let head_str = std::str::from_utf8(&raw[..split])
+        .map_err(|err| format!("invalid UTF-8 headers: {err}"))?;
+    let status_code = head_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let is_chunked = head_str.lines().any(|l| {
+        l.to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+    });
+    let body_slice = &raw[split + 4..];
+    let decoded = if is_chunked {
+        decode_http_chunked(body_slice)
+    } else {
+        body_slice.to_vec()
+    };
+    if !(200..300).contains(&status_code) {
+        return Err(format!("Antigravity LS returned HTTP {status_code}"));
+    }
+    serde_json::from_slice(&decoded)
+        .map_err(|err| format!("invalid JSON from Antigravity LS: {err}"))
+}
+
+fn decode_http_chunked(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < input.len() {
+        let Some(rel_end) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = std::str::from_utf8(&input[pos..pos + rel_end]).unwrap_or("0");
+        let size_hex = size_line.split(';').next().unwrap_or("0").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        pos += rel_end + 2;
+        if chunk_len == 0 || pos + chunk_len > input.len() {
+            break;
+        }
+        out.extend_from_slice(&input[pos..pos + chunk_len]);
+        pos += chunk_len + 2;
+    }
+    out
+}
+
+fn truncate_label(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.chars().count() <= max_chars {
+        cleaned
+    } else {
+        let mut s: String = cleaned.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
     }
 }
 

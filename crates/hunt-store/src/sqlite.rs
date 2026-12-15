@@ -146,6 +146,127 @@ CREATE INDEX IF NOT EXISTS idx_practice_attempts_problem_seq
     ON practice_attempts (problem_id, seq DESC);
 "#;
 
+const SWARM_HUB_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS swarm_messages (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    conversation_id TEXT,
+    created_at TEXT NOT NULL,
+    seq INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_swarm_messages_seq
+    ON swarm_messages (seq ASC);
+
+CREATE TABLE IF NOT EXISTS self_improvement_proposals (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    target_area TEXT NOT NULL,
+    status TEXT NOT NULL,
+    conversation_id TEXT,
+    created_at TEXT NOT NULL,
+    seq INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_self_improvement_proposals_seq
+    ON self_improvement_proposals (seq DESC);
+"#;
+
+/// Speaker role for persisted Swarm Co-Pilot chat transcript rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SwarmMessageRole {
+    User,
+    Assistant,
+    System,
+}
+
+impl SwarmMessageRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Ok(Self::User),
+            "assistant" => Ok(Self::Assistant),
+            "system" => Ok(Self::System),
+            other => Err(StoreError::Backend(format!(
+                "invalid swarm message role '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Persisted chat message in the HuntOS Swarm Co-Pilot transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmMessage {
+    pub id: String,
+    pub role: SwarmMessageRole,
+    pub content: String,
+    pub mode: String,
+    pub conversation_id: Option<String>,
+    pub created_at: String,
+}
+
+/// Scoped HuntOS subsystem targeted by a PR-gated self-improvement proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImprovementTargetArea {
+    Ui,
+    Ats,
+    Comms,
+    Practice,
+    Desktop,
+    Swarm,
+}
+
+impl ImprovementTargetArea {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::Ats => "ats",
+            Self::Comms => "comms",
+            Self::Practice => "practice",
+            Self::Desktop => "desktop",
+            Self::Swarm => "swarm",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ui" => Ok(Self::Ui),
+            "ats" => Ok(Self::Ats),
+            "comms" => Ok(Self::Comms),
+            "practice" => Ok(Self::Practice),
+            "desktop" => Ok(Self::Desktop),
+            "swarm" => Ok(Self::Swarm),
+            other => Err(StoreError::Backend(format!(
+                "invalid target_area '{other}'; expected ui, ats, comms, practice, desktop, or swarm"
+            ))),
+        }
+    }
+}
+
+/// PR-gated self-improvement proposal persisted in SQLite (`status = "queued_for_pr"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfImprovementProposal {
+    pub id: String,
+    pub title: String,
+    pub rationale: String,
+    pub target_area: ImprovementTargetArea,
+    pub status: String,
+    pub conversation_id: Option<String>,
+    pub created_at: String,
+}
+
 const BROWSER_SCRIPT_TABLES: &str = r#"
 CREATE TABLE IF NOT EXISTS browser_scripts (
     id TEXT PRIMARY KEY,
@@ -455,6 +576,9 @@ impl SqliteStore {
             .map_err(StoreError::Sqlite)?;
         self.conn
             .execute_batch(BROWSER_SCRIPT_TABLES)
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute_batch(SWARM_HUB_TABLES)
             .map_err(StoreError::Sqlite)?;
         Ok(())
     }
@@ -1273,6 +1397,205 @@ impl SqliteStore {
             .optional()
             .map_err(StoreError::Sqlite)?;
         Ok(found.is_some())
+    }
+
+    /// Appends a message to the local-only `swarm_messages` transcript.
+    pub fn append_swarm_message(&mut self, msg: &SwarmMessage) -> Result<(), StoreError> {
+        let content = msg.content.trim();
+        if content.is_empty() {
+            return Err(StoreError::Backend(
+                "swarm message content must be non-empty".to_owned(),
+            ));
+        }
+        let next_seq: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM swarm_messages",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO swarm_messages (id, role, content, mode, conversation_id, created_at, seq)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![
+                    &msg.id,
+                    msg.role.as_str(),
+                    content,
+                    msg.mode.trim(),
+                    msg.conversation_id.as_deref(),
+                    &msg.created_at,
+                    next_seq,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+        Ok(())
+    }
+
+    /// Lists up to `limit` most recent persisted `swarm_messages` in chronological order.
+    pub fn list_swarm_messages(&self, limit: usize) -> Result<Vec<SwarmMessage>, StoreError> {
+        let lim = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, role, content, mode, conversation_id, created_at
+                FROM (
+                    SELECT id, role, content, mode, conversation_id, created_at, seq
+                    FROM swarm_messages
+                    ORDER BY seq DESC
+                    LIMIT ?1
+                )
+                ORDER BY seq ASC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map(params![lim], |row| {
+                let id: String = row.get(0)?;
+                let role_raw: String = row.get(1)?;
+                let content: String = row.get(2)?;
+                let mode: String = row.get(3)?;
+                let conversation_id: Option<String> = row.get(4)?;
+                let created_at: String = row.get(5)?;
+                Ok((id, role_raw, content, mode, conversation_id, created_at))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, role_raw, content, mode, conversation_id, created_at) =
+                item.map_err(StoreError::Sqlite)?;
+            out.push(SwarmMessage {
+                id,
+                role: SwarmMessageRole::parse(&role_raw)?,
+                content,
+                mode,
+                conversation_id,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Validates Zero-PII and persists a PR-gated self-improvement proposal in SQLite.
+    pub fn create_self_improvement_proposal(
+        &mut self,
+        proposal: &SelfImprovementProposal,
+    ) -> Result<SelfImprovementProposal, StoreError> {
+        let title = proposal.title.trim();
+        let rationale = proposal.rationale.trim();
+        if title.is_empty() {
+            return Err(StoreError::Backend(
+                "proposal title must be non-empty".to_owned(),
+            ));
+        }
+        if rationale.is_empty() {
+            return Err(StoreError::Backend(
+                "proposal rationale must be non-empty".to_owned(),
+            ));
+        }
+        validate_public_text("title", title)?;
+        validate_public_text("rationale", rationale)?;
+
+        let status = if proposal.status.trim().is_empty() {
+            "queued_for_pr"
+        } else {
+            proposal.status.trim()
+        };
+        let next_seq: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM self_improvement_proposals",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO self_improvement_proposals (
+                    id, title, rationale, target_area, status, conversation_id, created_at, seq
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+                params![
+                    &proposal.id,
+                    title,
+                    rationale,
+                    proposal.target_area.as_str(),
+                    status,
+                    proposal.conversation_id.as_deref(),
+                    &proposal.created_at,
+                    next_seq,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(SelfImprovementProposal {
+            id: proposal.id.clone(),
+            title: title.to_owned(),
+            rationale: rationale.to_owned(),
+            target_area: proposal.target_area,
+            status: status.to_owned(),
+            conversation_id: proposal.conversation_id.clone(),
+            created_at: proposal.created_at.clone(),
+        })
+    }
+
+    /// Lists all persisted self-improvement proposals newest-first.
+    pub fn list_self_improvement_proposals(
+        &self,
+    ) -> Result<Vec<SelfImprovementProposal>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, title, rationale, target_area, status, conversation_id, created_at
+                FROM self_improvement_proposals
+                ORDER BY seq DESC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let rationale: String = row.get(2)?;
+                let area_raw: String = row.get(3)?;
+                let status: String = row.get(4)?;
+                let conversation_id: Option<String> = row.get(5)?;
+                let created_at: String = row.get(6)?;
+                Ok((
+                    id,
+                    title,
+                    rationale,
+                    area_raw,
+                    status,
+                    conversation_id,
+                    created_at,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, title, rationale, area_raw, status, conversation_id, created_at) =
+                item.map_err(StoreError::Sqlite)?;
+            out.push(SelfImprovementProposal {
+                id,
+                title,
+                rationale,
+                target_area: ImprovementTargetArea::parse(&area_raw)?,
+                status,
+                conversation_id,
+                created_at,
+            });
+        }
+        Ok(out)
     }
 
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
