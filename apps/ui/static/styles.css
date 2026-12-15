@@ -972,6 +972,153 @@ td.col-action { text-align: right; white-space: nowrap; }
   flex-wrap: wrap;
 }
 
+/* Resumes & 1-Page Hard Gate */
+.resumes-card { display: flex; flex-direction: column; gap: 12px; }
+
+.resumes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+.resume-card {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.resume-card.is-pass {
+  border-color: rgba(16, 185, 129, 0.42);
+  box-shadow: inset 3px 0 0 0 var(--c-submitted);
+}
+
+.resume-card.is-fail {
+  border-color: rgba(244, 63, 94, 0.5);
+  box-shadow: inset 3px 0 0 0 var(--c-declined);
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.06), var(--surface-alt));
+}
+
+.resume-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.resume-filename {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.gate-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.gate-pass {
+  background: linear-gradient(135deg, var(--c-submitted-soft), var(--c-cyan-soft));
+  color: var(--c-submitted);
+  border: 1px solid rgba(16, 185, 129, 0.48);
+}
+
+.gate-fail {
+  background: var(--c-declined-soft);
+  color: var(--c-declined);
+  border: 1px solid rgba(244, 63, 94, 0.52);
+}
+
+.gate-static {
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+  border: 1px solid rgba(245, 196, 81, 0.4);
+}
+
+.resume-meta-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.resume-defects {
+  margin: 0;
+  padding: 8px 10px 8px 24px;
+  border-radius: var(--r-sm);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: var(--c-declined-soft);
+  color: var(--text);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.resume-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Interactive Prep Pack Generator */
+.prep-generator-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(245, 196, 81, 0.25);
+  background: var(--surface-alt);
+}
+
+.prep-select-wrap {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.prep-select {
+  width: 100%;
+  max-width: none;
+}
+
+.prep-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prep-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* B2B Contracts */
 .contracts-strip { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .contracts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
@@ -1030,6 +1177,7 @@ td.col-action { text-align: right; white-space: nowrap; }
 @media (max-width: 680px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .discover-form { grid-template-columns: 1fr; }
+  .resumes-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 440px) {

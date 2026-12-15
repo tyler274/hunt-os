@@ -48,6 +48,10 @@
         <span>Discover</span>
         <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
       </button>
+      <button id="tab-resumes" type="button" role="tab" class="nav-tab" data-tab="resumes" aria-selected="false">
+        <span>Resumes &amp; Gate</span>
+        <span id="resumes-count-pill" class="tab-count tabular hidden">0</span>
+      </button>
       <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
       <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
         <span>Recruiter Threads</span>
@@ -329,6 +333,34 @@
       </div>
     </section>
 
+    <!-- Tab 2c: Resumes & 1-Page Hard Gate -->
+    <section id="panel-resumes" class="tab-panel hidden">
+      <div class="card resumes-card">
+        <div class="card-head">
+          <div>
+            <h2>Resumes &amp; 1-Page Hard Gate</h2>
+            <p id="resumes-subtitle" class="card-desc">Every tailored PDF must pass strict 1-page Letter geometry, SHA-256 provenance, and grounded-claims verification before submission</p>
+          </div>
+          <div class="inline-actions">
+            <span id="resumes-mode-pill" class="pill tabular">Static Mode</span>
+            <button id="resumes-refresh-btn" class="btn btn-sm hidden" type="button">Refresh Gate</button>
+          </div>
+        </div>
+
+        <div id="resumes-summary" class="contracts-strip"></div>
+        <div id="resumes-feedback" class="vault-feedback hidden" role="status"></div>
+
+        <div id="resumes-static-note" class="info-callout hidden" role="note">
+          <div class="info-callout-title">Static Resume Variant Summary</div>
+          <p class="card-desc">
+            Showing unique tailored resume variants referenced across loaded <code>applications.json</code>. Start <code>hunt serve</code> or <code>hunt demo</code> (<code>./scripts/run-demo.sh</code>) locally to run live PDF binary page-count and SHA-256 hard-gate verification.
+          </p>
+        </div>
+
+        <div id="resumes-list" class="resumes-grid"></div>
+      </div>
+    </section>
+
     <!-- Tab 3: W-2 vs B2B Contracting View -->
     <section id="panel-contracts" class="tab-panel hidden">
       <div class="card">
@@ -391,6 +423,25 @@
             <p id="prep-subtitle" class="card-desc">Exact submitted resume artifacts, JD requirements, and talking points for interviewing opportunities</p>
           </div>
         </div>
+
+        <div id="prep-generator-bar" class="prep-generator-bar">
+          <div class="prep-select-wrap">
+            <label class="field-label" for="prep-opportunity-select">Target Opportunity</label>
+            <select id="prep-opportunity-select" class="discover-select prep-select" aria-label="Select opportunity for prep pack">
+              <option value="">Loading opportunities…</option>
+            </select>
+          </div>
+          <div class="prep-btn-group">
+            <button id="prep-generate-btn" class="btn btn-primary" type="button">Generate Fact-Checked Prep Pack</button>
+            <button id="prep-export-md-btn" class="btn" type="button" disabled>Download Markdown (.md)</button>
+          </div>
+        </div>
+
+        <div id="prep-static-note" class="readonly-note hidden" role="note">
+          Read-only static mode: live fact-checked prep pack generation requires <code>hunt serve</code> or <code>hunt demo</code> locally. Unlock your Encrypted Vault to view or download stored prep packs as Markdown.
+        </div>
+
+        <div id="prep-feedback" class="vault-feedback hidden" role="status"></div>
         <div id="live-prep-list" class="stack-list"></div>
       </div>
     </section>
