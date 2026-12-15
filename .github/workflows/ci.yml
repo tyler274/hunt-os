@@ -35,6 +35,7 @@ jobs:
       - name: Install pinned Rust toolchain (host + wasm32)
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.99.1"
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
