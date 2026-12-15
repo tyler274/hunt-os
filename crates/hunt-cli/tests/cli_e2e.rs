@@ -6,7 +6,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 
-use hunt_cli::{start_local_server, LocalServerConfig};
+use hunt_cli::{
+    start_demo_server, start_local_server, DemoOptions, LocalServerConfig, DEMO_VAULT_PASSPHRASE,
+};
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug,
     EngagementModel, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
@@ -1113,6 +1115,199 @@ fn hunt_serve_loopback_serves_ui_and_all_live_json_apis() {
         approved["message"]["approval_state"]["state"],
         serde_json::json!("approved")
     );
+
+    handle.shutdown();
+}
+
+#[test]
+fn hunt_demo_export_only_produces_zero_pii_bundle_and_decryptable_vault() {
+    let tmp = TempDirGuard::new("hunt-demo-export");
+    let ui_dir = tmp.path.join("ui");
+    let out_dir = tmp.path.join("demo-dist");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><h1>HuntOS Demo</h1>",
+    )
+    .expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('demo');").expect("js");
+
+    let out = hunt_bin()
+        .args([
+            "demo",
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+            "--export-only",
+            out_dir.to_str().expect("utf8 out"),
+        ])
+        .output()
+        .expect("run hunt demo --export-only");
+    assert!(
+        out.status.success(),
+        "hunt demo --export-only failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("DEMO EXPORT OK:")
+            && stdout.contains("records=18")
+            && stdout.contains("contracts=5")
+            && stdout.contains("threads=3")
+            && stdout.contains("packs=2")
+            && stdout.contains("vault_passphrase=huntos-demo-2026"),
+        "stdout: {stdout}"
+    );
+
+    assert!(out_dir.join("index.html").is_file());
+    assert!(out_dir.join("data/applications.json").is_file());
+    assert!(out_dir.join("data/stats.json").is_file());
+    let vault_path = out_dir.join("data/encrypted-vault.json");
+    assert!(vault_path.is_file());
+
+    let vault_raw = fs::read_to_string(&vault_path).expect("read demo vault");
+    let envelope: EncryptedVaultEnvelope =
+        serde_json::from_str(&vault_raw).expect("parse demo vault envelope");
+    let plaintext =
+        decrypt_vault_json(&envelope, DEMO_VAULT_PASSPHRASE).expect("decrypt demo vault");
+    let snapshot: VaultSnapshotPayload =
+        serde_json::from_str(&plaintext).expect("parse decrypted demo snapshot");
+    assert_eq!(snapshot.opportunities.len(), 18);
+    assert_eq!(snapshot.threads.len(), 3);
+    assert_eq!(snapshot.interview_packs.len(), 2);
+}
+
+#[test]
+fn hunt_demo_live_server_serves_demo_endpoints_vault_and_live_policy_blocks() {
+    let tmp = TempDirGuard::new("hunt-demo-live");
+    let ui_dir = tmp.path.join("ui");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><h1>HuntOS Live Demo</h1>",
+    )
+    .expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('demo-live');").expect("js");
+
+    let handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = handle.addr();
+    assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+    // 1. Static UI root
+    let (s_root, b_root) = tcp_http_request(addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_root, 200);
+    assert!(b_root.contains("HuntOS Live Demo"));
+
+    // 2. /api/health
+    let (s_health, b_health) =
+        tcp_http_request(addr, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_health, 200);
+    let health: serde_json::Value = serde_json::from_str(&b_health).expect("health");
+    assert_eq!(health["ok"], serde_json::json!(true));
+    assert_eq!(health["mode"], serde_json::json!("local_live"));
+
+    // 3. /api/demo/info
+    let (s_info, b_info) = tcp_http_request(
+        addr,
+        "GET /api/demo/info HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_info, 200);
+    let info: serde_json::Value = serde_json::from_str(&b_info).expect("demo info");
+    assert_eq!(info["demo"], serde_json::json!(true));
+    assert_eq!(
+        info["vaultPassphrase"],
+        serde_json::json!("huntos-demo-2026")
+    );
+    assert_eq!(
+        info["recruiterLockCompany"],
+        serde_json::json!("apex-quant-labs")
+    );
+    assert_eq!(info["capCompany"], serde_json::json!("nimbus-cloud"));
+    assert_eq!(
+        info["interviewOpportunityId"],
+        serde_json::json!("helios-silicon-gpu-01")
+    );
+
+    // 4. /api/stats (18 opportunities, 13 W-2 + 5 B2B)
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200);
+    let stats: serde_json::Value = serde_json::from_str(&b_stats).expect("stats");
+    assert_eq!(stats["totals"]["all"], serde_json::json!(18));
+    assert_eq!(stats["byKind"]["fullTimeTotal"], serde_json::json!(13));
+    assert_eq!(stats["byKind"]["contractB2bTotal"], serde_json::json!(5));
+
+    // 5. /api/contracts (5 B2B contracts)
+    let (s_contracts, b_contracts) = tcp_http_request(
+        addr,
+        "GET /api/contracts HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_contracts, 200);
+    let contracts: serde_json::Value = serde_json::from_str(&b_contracts).expect("contracts");
+    assert_eq!(contracts.as_array().expect("arr").len(), 5);
+
+    // 6. /api/threads (3 unified threads)
+    let (s_threads, b_threads) =
+        tcp_http_request(addr, "GET /api/threads HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_threads, 200);
+    let threads: serde_json::Value = serde_json::from_str(&b_threads).expect("threads");
+    assert_eq!(threads.as_array().expect("arr").len(), 3);
+
+    // 7. /api/prep/helios-silicon-gpu-01
+    let (s_prep, b_prep) = tcp_http_request(
+        addr,
+        "GET /api/prep/helios-silicon-gpu-01 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_prep, 200);
+    let prep: serde_json::Value = serde_json::from_str(&b_prep).expect("prep");
+    assert!(prep["markdown"]
+        .as_str()
+        .expect("md")
+        .contains("Helios Silicon"));
+
+    // 8. /data/encrypted-vault.json decrypts with "huntos-demo-2026"
+    let (s_vault, b_vault) = tcp_http_request(
+        addr,
+        "GET /data/encrypted-vault.json HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_vault, 200);
+    let env_obj: EncryptedVaultEnvelope = serde_json::from_str(&b_vault).expect("vault env");
+    let decrypted = decrypt_vault_json(&env_obj, DEMO_VAULT_PASSPHRASE).expect("decrypt");
+    let snap: VaultSnapshotPayload = serde_json::from_str(&decrypted).expect("snap");
+    assert_eq!(snap.opportunities.len(), 18);
+
+    // 9a. Live /api/policy-check -> RecruiterLock block on apex-quant-labs
+    let (s_lock, b_lock) = tcp_http_request(
+        addr,
+        "GET /api/policy-check?company=apex-quant-labs&opportunity=apex-quant-labs-direct-01 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_lock, 200);
+    let lock_json: serde_json::Value = serde_json::from_str(&b_lock).expect("lock json");
+    assert_eq!(lock_json["allowed"], serde_json::json!(false));
+    assert!(lock_json["violation"]
+        .as_str()
+        .expect("violation")
+        .contains("recruiter lock"));
+
+    // 9b. Live /api/policy-check -> RollingCap block on nimbus-cloud (3/3 in 30d)
+    let (s_cap, b_cap) = tcp_http_request(
+        addr,
+        "GET /api/policy-check?company=nimbus-cloud&opportunity=nimbus-cloud-4th-role HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_cap, 200);
+    let cap_json: serde_json::Value = serde_json::from_str(&b_cap).expect("cap json");
+    assert_eq!(cap_json["allowed"], serde_json::json!(false));
+    assert!(cap_json["violation"]
+        .as_str()
+        .expect("violation")
+        .contains("rolling cap"));
 
     handle.shutdown();
 }

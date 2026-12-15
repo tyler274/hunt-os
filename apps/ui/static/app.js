@@ -34,6 +34,8 @@
 
   const state = {
     mode: 'static', // 'static' | 'local_live'
+    demoInfo: null,
+    demoCommsStep: 0,
     activeTab: 'overview',
     meta: {
       campaignName: 'Local-First Job Search Operating System',
@@ -301,13 +303,124 @@
     }
   }
 
+  async function probeDemoInfo() {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 1200) : null;
+    try {
+      const resp = await fetch('/api/demo/info', {
+        cache: 'no-cache',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (!resp.ok) return null;
+      const body = await resp.json();
+      return body && body.demo === true ? body : null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function hasDemoQueryParam() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('demo') === '1' || params.get('demo') === 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderDemoBar() {
+    const bar = $('demo-bar');
+    if (!bar) return;
+    if (!state.demoInfo || !state.demoInfo.demo) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const pass = state.demoInfo.vaultPassphrase || 'huntos-demo-2026';
+    $('demo-btn-vault').textContent = `4. Unlock Demo Vault (${pass})`;
+    bar.classList.remove('hidden');
+  }
+
+  function showDemoResult(html, variant) {
+    const box = $('demo-result');
+    if (!box) return;
+    box.className = `demo-result ${variant === 'blocked' ? 'is-blocked' : variant === 'ok' ? 'is-ok' : ''}`;
+    box.innerHTML = html;
+    box.classList.remove('hidden');
+  }
+
+  async function runDemoPolicyCheck(company, opportunity, label) {
+    if (state.mode !== 'local_live') {
+      showDemoResult(
+        `<span>Static demo mode: run <code>./scripts/run-demo.sh</code> to execute live <code>GET /api/policy-check?company=${esc(company)}&amp;opportunity=${esc(opportunity)}</code> against Rust <code>hunt-domain</code>.</span>`,
+        'ok'
+      );
+      return;
+    }
+    try {
+      const url = `/api/policy-check?company=${encodeURIComponent(company)}&opportunity=${encodeURIComponent(opportunity)}`;
+      const resp = await fetch(url, { cache: 'no-cache' });
+      const data = await resp.json();
+      if (data && data.allowed === false) {
+        const detail = data.violation || 'Submission blocked by domain policy';
+        showDemoResult(
+          `<span><strong>BLOCKED (${esc(label)}):</strong> ${esc(detail)}</span><span class="chip">${esc(company)}</span>`,
+          'blocked'
+        );
+      } else {
+        showDemoResult(
+          `<span><strong>ALLOW (${esc(label)}):</strong> ${esc(company)} / ${esc(opportunity)}</span>`,
+          'ok'
+        );
+      }
+    } catch (err) {
+      showDemoResult(`<span>Policy check request failed: ${esc(err.message || err)}</span>`, 'blocked');
+    }
+  }
+
+  async function runDemoVaultUnlock() {
+    switchTab('vault');
+    const pass = state.demoInfo?.vaultPassphrase || 'huntos-demo-2026';
+    $('vault-passphrase').value = pass;
+
+    if (!state.vaultEnvelope) {
+      try {
+        const resp = await fetch('./data/encrypted-vault.json', { cache: 'no-cache' });
+        if (resp.ok) state.vaultEnvelope = await resp.json();
+      } catch (_) {}
+    }
+
+    const errEl = $('vault-error');
+    errEl.classList.add('hidden');
+    try {
+      const decrypted = await decryptVaultEnvelope(state.vaultEnvelope, pass);
+      $('vault-passphrase').value = '';
+      state.vaultUnlockedData = decrypted;
+      updateVaultAvailabilityUi();
+      const opps = (decrypted.opportunities || decrypted.applications || []).length;
+      const threads = (decrypted.recruiter_threads || decrypted.recruiterThreads || decrypted.threads || []).length;
+      const packs = (decrypted.interview_packs || decrypted.interviewPacks || []).length;
+      showDemoResult(
+        `<span><strong>WebCrypto AES-256-GCM Decrypted In-Browser:</strong> ${opps} opportunities, ${threads} recruiter threads, ${packs} interview prep packs (passphrase verified via PBKDF2-SHA256).</span>`,
+        'ok'
+      );
+    } catch (err) {
+      errEl.textContent = err.message || 'Demo vault decrypt failed.';
+      errEl.classList.remove('hidden');
+      showDemoResult(`<span>Vault unlock error: ${esc(err.message || err)}</span>`, 'blocked');
+    }
+  }
+
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      probeDemoInfo(),
+      fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
     ]);
 
     const ledger = appsRes.status === 'fulfilled' && appsRes.value ? appsRes.value : {};
@@ -318,6 +431,10 @@
     state.liveThreads = threadsRes.status === 'fulfilled' && Array.isArray(threadsRes.value)
       ? threadsRes.value
       : [];
+    state.demoInfo = demoRes.status === 'fulfilled' ? demoRes.value : null;
+    if (vaultRes.status === 'fulfilled' && vaultRes.value) {
+      state.vaultEnvelope = vaultRes.value;
+    }
 
     state.meta = {
       campaignName: ledger.campaignName || preStats?.campaignName || state.meta.campaignName,
@@ -328,6 +445,7 @@
     state.stats = computeStats(state.applications, state.meta, preStats);
     state.livePrepPacks = await fetchLivePrepPacks(state.applications);
 
+    renderDemoBar();
     updateVaultAvailabilityUi();
     populateDropdowns();
     renderAll();
@@ -337,6 +455,17 @@
     if (await probeLocalLiveApi()) {
       await loadLocalLiveData();
       return;
+    }
+
+    if (hasDemoQueryParam()) {
+      state.demoInfo = {
+        demo: true,
+        vaultPassphrase: 'huntos-demo-2026',
+        recruiterLockCompany: 'apex-quant-labs',
+        capCompany: 'nimbus-cloud',
+        interviewOpportunityId: 'helios-silicon-gpu-01',
+      };
+      renderDemoBar();
     }
 
     const [appsRes, statsRes, vaultRes] = await Promise.allSettled([
@@ -446,16 +575,11 @@
     const avail = $('vault-availability');
 
     if (state.mode === 'local_live') {
-      pill.textContent = 'Live Local SQLite';
-      pill.className = 'pill pill-vault-unlocked';
-      dot.classList.add('hidden');
       $('threads-refresh-btn').classList.remove('hidden');
-      avail.textContent = 'Connected to live local HuntOS SQLite server (`hunt serve`). Recruiter threads and interview prep packs are available directly in their tabs.';
-      return;
     }
 
     if (state.vaultUnlockedData) {
-      pill.textContent = 'Vault Unlocked';
+      pill.textContent = state.mode === 'local_live' ? 'Live SQLite · Vault Unlocked' : 'Vault Unlocked';
       pill.className = 'pill pill-vault-unlocked';
       dot.classList.remove('hidden');
       $('vault-locked-view').classList.add('hidden');
@@ -470,6 +594,16 @@
     $('vault-locked-view').classList.remove('hidden');
     $('vault-unlocked-view').classList.add('hidden');
     $('vault-lock-btn').classList.add('hidden');
+
+    if (state.mode === 'local_live') {
+      pill.textContent = 'Live Local SQLite';
+      pill.className = 'pill pill-vault-unlocked';
+      dot.classList.toggle('hidden', !state.vaultEnvelope);
+      avail.textContent = state.vaultEnvelope
+        ? `Connected to live local SQLite (\`hunt serve\`) with encrypted vault available (v${state.vaultEnvelope.version}, ${state.vaultEnvelope.kdf}, ${state.vaultEnvelope.cipher}). Enter passphrase to test WebCrypto decryption in-browser.`
+        : 'Connected to live local HuntOS SQLite server (`hunt serve`). Recruiter threads and interview prep packs are available directly in their tabs.';
+      return;
+    }
 
     if (state.vaultEnvelope) {
       pill.textContent = 'Vault Detected (Locked)';
@@ -1281,6 +1415,41 @@
     });
 
     $('threads-refresh-btn').addEventListener('click', refreshLiveThreads);
+
+    // Interactive Demo Tour Bar controls
+    $('demo-dismiss-btn').addEventListener('click', () => {
+      $('demo-bar').classList.add('hidden');
+    });
+
+    $('demo-btn-lock').addEventListener('click', () => {
+      const company = state.demoInfo?.recruiterLockCompany || 'apex-quant-labs';
+      runDemoPolicyCheck(company, `${company}-direct-01`, 'RecruiterLock');
+    });
+
+    $('demo-btn-cap').addEventListener('click', () => {
+      const company = state.demoInfo?.capCompany || 'nimbus-cloud';
+      runDemoPolicyCheck(company, `${company}-4th-role`, 'RollingCap');
+    });
+
+    $('demo-btn-comms').addEventListener('click', () => {
+      const oppId = state.demoInfo?.interviewOpportunityId || 'helios-silicon-gpu-01';
+      if (state.demoCommsStep % 2 === 0) {
+        switchTab('threads');
+        showDemoResult(
+          `<span>Showing <strong>Recruiter Threads</strong> — inspect the LinkedIn InMail draft and click <em>Approve Draft Reply</em> (never auto-sent). Click button #3 again to inspect <strong>Interview Prep</strong> (${esc(oppId)}).</span>`,
+          'ok'
+        );
+      } else {
+        switchTab('prep');
+        showDemoResult(
+          `<span>Showing <strong>Interview Prep Packs</strong> — exact SHA-256 submitted resume &amp; technical drills bound to <code>${esc(oppId)}</code>.</span>`,
+          'ok'
+        );
+      }
+      state.demoCommsStep += 1;
+    });
+
+    $('demo-btn-vault').addEventListener('click', runDemoVaultUnlock);
 
     document.addEventListener('keydown', (e) => {
       if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {

@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>HuntOS — Seed Investor Presentation</title>
+  <link rel="stylesheet" href="deck.css">
+</head>
+<body>
+  <div class="progress-track" aria-hidden="true">
+    <div id="progress-fill" class="progress-fill"></div>
+  </div>
+
+  <div class="deck-shell">
+    <header class="deck-header">
+      <div class="brand-mark">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>HUNTOS</span>
+        <span class="brand-sub">Seed Pitch Deck · Local-First Career &amp; B2B Consulting OS</span>
+      </div>
+      <div class="toolbar">
+        <button id="btn-prev" class="btn" type="button" aria-label="Previous slide">&larr; Prev</button>
+        <span id="slide-counter" class="slide-counter">01 / 14</span>
+        <button id="btn-next" class="btn" type="button" aria-label="Next slide">Next &rarr;</button>
+        <button id="btn-notes" class="btn" type="button" aria-expanded="false">Notes (N)</button>
+        <button id="btn-print" class="btn" type="button">Print / PDF</button>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <div class="deck-stage" role="region" aria-label="HuntOS Investor Slide Deck">
+        <div id="live-announcer" class="sr-only" aria-live="polite"></div>
+
+        <!-- SLIDE 1: TITLE -->
+        <section class="slide hero-slide is-active" data-title="HuntOS — Title" data-notes="HuntOS is not another Chrome autofill wrapper or blind spam bot. It is a local-first operating system in Rust and Google Antigravity SDK that turns high-stakes technical job searches and independent B2B engineering consulting into a verifiable, high-velocity, fail-closed pipeline.">
+          <span class="slide-kicker">01 · Seed Presentation · Open-Core Systems + Agentic SDK</span>
+          <h1 class="hero-title">HuntOS</h1>
+          <p class="hero-tagline">The Local-First Autonomous Operating System for Full-Time Job Hunts &amp; Independent B2B Engineering Consulting.</p>
+          <div class="pill-row">
+            <span class="pill pill-cyan">#![forbid(unsafe_code)] Rust + WASM</span>
+            <span class="pill pill-emerald">Google Antigravity SDK · LiteRT + Gemini</span>
+            <span class="pill pill-violet">7 Fail-Closed Safety Gates</span>
+            <span class="pill pill-amber">W-2 + $120–$250/hr B2B SOW Engine</span>
+          </div>
+          <div class="grid-4">
+            <div class="card card-accent-cyan">
+              <span class="stat-value cyan">181</span>
+              <span class="stat-label">Verified Apps / 48h</span>
+            </div>
+            <div class="card card-accent-emerald">
+              <span class="stat-value emerald">124</span>
+              <span class="stat-label">Peak Daily Velocity</span>
+            </div>
+            <div class="card card-accent-violet">
+              <span class="stat-value violet">2 in 24h</span>
+              <span class="stat-label">Recruiter Interviews</span>
+            </div>
+            <div class="card card-accent-amber">
+              <span class="stat-value amber">0 PII</span>
+              <span class="stat-label">Cloud Leaks · 8 Crates</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 2: THE PROBLEM -->
+        <section class="slide" data-title="The Problem" data-notes="High-agency engineers face a lose-lose choice: spend 20+ hours a week manually pasting into Workday forms, or pay $40–$99/mo for a cloud bot that fabricates resume bullets, burns warm recruiter intros, and gets them blacklisted from top employers.">
+          <span class="slide-kicker">02 · The Problem</span>
+          <h2 class="slide-title">Trapped Between Manual ATS Toil and Reckless Spam Bots</h2>
+          <p class="slide-subtitle">Modern technical hiring spans incompatible portals while commercial AI tools optimize for blind volume over candidate trust, privacy, and independent consulting revenue.</p>
+          <div class="grid-2">
+            <div class="card card-accent-rose">
+              <h3>1. Severe Multi-ATS Fragmentation</h3>
+              <p>Engineers juggle Workday, Greenhouse, Ashby, Lever, SmartRecruiters, Amazon, Google, and USAJOBS—each with distinct forms, email 2FA verification codes, and zero cross-portal deduplication.</p>
+            </div>
+            <div class="card card-accent-rose">
+              <h3>2. Blind "Spray-and-Pray" Bots Burn Top Targets</h3>
+              <p>Unsupervised auto-apply extensions hallucinate unverified skills, break company rolling caps (e.g., 3 apps per 30 days), collide with warm recruiter intros, and trigger LinkedIn account bans.</p>
+            </div>
+            <div class="card card-accent-amber">
+              <h3>3. Cloud SaaS Privacy &amp; Rent Trap</h3>
+              <p>Job seekers pay $24–$99/month to hand full career histories, compensation targets, EEO answers, and Gmail OAuth tokens to fragile third-party cloud databases.</p>
+            </div>
+            <div class="card card-accent-amber">
+              <h3>4. Zero B2B / Fractional Consulting Support</h3>
+              <p>Senior engineers increasingly run C2C contracts, retainers, and SBIR bids alongside W-2 searches—yet consumer job trackers drop out the moment an engagement becomes B2B.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 3: WHY NOW -->
+        <section class="slide" data-title="Why Now" data-notes="The first wave of AI job tools optimized for spam volume and triggered an arms race with recruiters. The second wave—HuntOS—optimizes for verified accuracy, policy compliance, on-device inference, and candidate data ownership.">
+          <span class="slide-kicker">03 · Why Now</span>
+          <h2 class="slide-title">Three Macro Inflections Make a Local-First Career OS Inevitable</h2>
+          <p class="slide-subtitle">Hybrid agentic SDKs, surging technical mobility, and employer anti-bot filters converge to reward fail-closed truth engines.</p>
+          <div class="grid-3">
+            <div class="card card-accent-cyan">
+              <span class="stat-value cyan">Hybrid AI</span>
+              <h3>Google Antigravity SDK + On-Device LiteRT</h3>
+              <p>One typed MCP boundary unifies hosted Gemini / Vertex AI, on-device <strong>LiteRT / Gemma</strong> checkpoints, and local OpenAI-compatible servers—eliminating mandatory cloud inference COGS.</p>
+            </div>
+            <div class="card card-accent-emerald">
+              <span class="stat-value emerald">$1.5T+</span>
+              <h3>Tech Mobility &amp; Fractional Engineering Boom</h3>
+              <p>U.S. tech turnover runs <strong>13%–18% annually</strong> across 4.5M+ computer roles while <strong>20M+ U.S. skilled knowledge freelancers</strong> (5.8M+ earning $100K+/yr) power enterprise fractional AI demand.</p>
+            </div>
+            <div class="card card-accent-violet">
+              <span class="stat-value violet">Trust Reset</span>
+              <h3>Recruiter Backlash Against Generic AI Spam</h3>
+              <p>ATS teams now actively penalize hallucinated CVs and blind bots. The winning workflow combines <strong>10&times; execution velocity</strong> with <strong>human-in-the-loop, fact-verified rigor</strong>.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 4: SOLUTION -->
+        <section class="slide" data-title="Solution — HuntOS" data-notes="Every stage feeds the next through one local SQLite database. Nothing is lost between discovering a requisition, compiling the exact PDF sent, reconciling the confirmation receipt, and walking into the technical screen.">
+          <span class="slide-kicker">04 · Solution</span>
+          <h2 class="slide-title">One End-to-End Local-First Operating System</h2>
+          <p class="slide-subtitle">Rust domain invariants + Google Antigravity multi-agent workflows automate every repeatable step while keeping the candidate in command.</p>
+          <div class="grid-3">
+            <div class="card card-accent-cyan">
+              <h3>1. Native Multi-ATS Discovery</h3>
+              <p>Queries public read-only ATS endpoints (Workday CXS, Greenhouse, Ashby, Lever, SmartRecruiters, Gem, Amazon) with live HTTP-200 checks and req-ID deduplication.</p>
+            </div>
+            <div class="card card-accent-cyan">
+              <h3>2. Fact-Graph 1-Page Tailoring</h3>
+              <p>Compiles role-targeted LaTeX/Typst resumes strictly from an immutable <code>FactGraph</code>, enforced by an automated 1-page US Letter and clean <code>pdftotext</code> ATS gate.</p>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>3. Policy-Guarded Drafting</h3>
+              <p>Checks <code>RecruiterLock</code>, <code>RollingCap</code>, and Candidate Home history before drafting—pausing cleanly at mandatory Stop-Before-Submit and CAPTCHA gates.</p>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>4. Closed-Loop Email + LinkedIn</h3>
+              <p>Reconciles Gmail/IMAP receipts, 2FA verification codes, interview invites, and rejections while holding every LinkedIn or email reply behind human approval.</p>
+            </div>
+            <div class="card card-accent-violet">
+              <h3>5. Resume-Bound Interview Prep</h3>
+              <p>Binds the exact submitted PDF SHA-256 hash, JD technical stack, company brief, and prep drills into a cross-platform Desktop, Web, iOS, and Android dossier.</p>
+            </div>
+            <div class="card card-accent-amber">
+              <h3>6. Zero-PII &amp; WebCrypto Sync</h3>
+              <p>Publishes anonymized telemetry to GitHub Pages or syncs private cross-device vaults with client-side PBKDF2-SHA256 + AES-256-GCM encryption.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 5: TECHNICAL MOAT & ARCHITECTURE -->
+        <section class="slide" data-title="Technical Moat &amp; Architecture" data-notes="Competitors store prompts in Node.js CRUD apps. HuntOS encodes career invariants into Rust's type system and enforces them at the stdio MCP tool boundary so an autonomous agent literally cannot violate a recruiter lock or leak PII.">
+          <span class="slide-kicker">05 · Technical Moat &amp; Architecture</span>
+          <h2 class="slide-title">Compiler-Enforced Safety &amp; Zero Cloud PII Custody</h2>
+          <div class="grid-2">
+            <div class="card card-accent-cyan">
+              <h3>8-Crate <code>#![forbid(unsafe_code)]</code> Rust Workspace</h3>
+              <ul class="bullet-list">
+                <li><strong><code>hunt-domain</code></strong>: Pure native + <code>wasm32</code> domain models, W-2/B2B state machines, policy evaluator, and <code>FactGraph</code> verifier.</li>
+                <li><strong><code>hunt-store</code></strong>: Authoritative local SQLite + deterministic zero-PII exporter + PBKDF2-SHA256 / AES-256-GCM vault codec.</li>
+                <li><strong><code>hunt-ats</code> &amp; <code>hunt-comms</code></strong>: Typed ATS connectors, 1-page PDF gate, Gmail/IMAP receipt parser, and approval-gated messaging.</li>
+                <li><strong><code>hunt-mcp</code>, <code>hunt-cli</code>, <code>apps/ui</code>, <code>apps/tauri</code></strong>: Typed stdio MCP boundary for the Python Antigravity SDK sidecar + Leptos/Tauri v2 cross-platform UI.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>Why Cloud SaaS Wrappers Cannot Copy This Easily</h3>
+              <ul class="bullet-list">
+                <li><strong>Zero Cloud PII Liability</strong>: Credentials live in OS Keychain / Keystore; cross-device sync is end-to-end encrypted in-browser via WebCrypto.</li>
+                <li><strong>Deterministic Enforcement</strong>: Every agent action routes through typed MCP tools—eliminating prompt-injection bypasses of company caps or recruiter holds.</li>
+                <li><strong>Model Agnosticism</strong>: Seamless switching between hosted Gemini/Vertex, on-device LiteRT/Gemma, and local Ollama without rewriting workflows.</li>
+                <li><strong>Verified Quality</strong>: 45 Rust + 22 Python automated tests, <code>cargo-deny</code> supply-chain checks, and sub-2-minute CI.</li>
+              </ul>
+            </div>
+          </div>
+          <div>
+            <div class="svg-caption">Seven Fail-Closed Safety Gates Enforced Across Runtime &amp; MCP Boundaries</div>
+            <div class="gate-grid">
+              <div class="gate-chip"><span class="gate-num">GATE 01</span><span class="gate-name">RecruiterLock</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 02</span><span class="gate-name">RollingCap</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 03</span><span class="gate-name">FactGraph</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 04</span><span class="gate-name">1-Page PDF</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 05</span><span class="gate-name">ReplyApproval</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 06</span><span class="gate-name">No-CAPTCHA</span></div>
+              <div class="gate-chip"><span class="gate-num">GATE 07</span><span class="gate-name">Zero-PII Gate</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 6: LIVE TRACTION & DOGFOODING PROOF (WITH SVG #1) -->
+        <section class="slide" data-title="Live Traction &amp; Dogfooding Proof" data-notes="This is not slideware. We ran HuntOS live on a real technical campaign—shipping 181 verified applications across 99 companies in 48 hours, peaking at 124 in a single day, generating 2 real technical recruiter interview invites inside 24 hours, and tracking 11 B2B leads with zero PII findings.">
+          <span class="slide-kicker">06 · Live Traction &amp; Dogfooding Proof</span>
+          <h2 class="slide-title">Battle-Tested in Live 48-Hour Production Combat</h2>
+          <div class="grid-split">
+            <div class="svg-panel">
+              <span class="svg-caption">SVG 1 · Verified 48-Hour Real Campaign Velocity &amp; Pipeline Funnel</span>
+              <svg viewBox="0 0 600 320" role="img" aria-label="48-Hour Real Campaign Velocity Funnel: 181 Verified Applications across 99 Companies, 124 Peak Daily Velocity vs 100 per day target, 11 B2B Leads, 2 Recruiter Interviews in 24 hours, 0 PII Leaks">
+                <rect x="0" y="0" width="600" height="320" rx="10" fill="#091020"/>
+                <!-- Grid lines -->
+                <line x1="165" y1="28" x2="165" y2="275" stroke="#1e2d4d" stroke-width="1"/>
+                <line x1="270" y1="28" x2="270" y2="275" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <line x1="375" y1="28" x2="375" y2="275" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <line x1="480" y1="28" x2="480" y2="275" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <!-- Target 100/day reference line at x = 165 + (100/181)*360 = 364 -->
+                <line x1="364" y1="22" x2="364" y2="275" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+                <text x="368" y="18" fill="#f59e0b" font-size="10" font-family="monospace">100/day Goal</text>
+
+                <!-- Row 1: 181 Verified Apps -->
+                <text x="155" y="57" text-anchor="end" fill="#cbd5e1" font-size="12" font-family="sans-serif" font-weight="600">48h Applications</text>
+                <rect x="165" y="40" width="360" height="26" rx="5" fill="#38bdf8"/>
+                <text x="533" y="57" fill="#f8fafc" font-size="13" font-family="monospace" font-weight="700">181</text>
+
+                <!-- Row 2: 124 Peak Day -->
+                <text x="155" y="103" text-anchor="end" fill="#cbd5e1" font-size="12" font-family="sans-serif" font-weight="600">Peak Single Day</text>
+                <rect x="165" y="86" width="247" height="26" rx="5" fill="#10b981"/>
+                <text x="420" y="103" fill="#10b981" font-size="13" font-family="monospace" font-weight="700">124 (124%)</text>
+
+                <!-- Row 3: 99 Unique Companies -->
+                <text x="155" y="149" text-anchor="end" fill="#cbd5e1" font-size="12" font-family="sans-serif" font-weight="600">Unique Companies</text>
+                <rect x="165" y="132" width="197" height="26" rx="5" fill="#a78bfa"/>
+                <text x="370" y="149" fill="#e2e8f0" font-size="13" font-family="monospace" font-weight="700">99</text>
+
+                <!-- Row 4: 11 Active B2B Leads -->
+                <text x="155" y="195" text-anchor="end" fill="#cbd5e1" font-size="12" font-family="sans-serif" font-weight="600">B2B SOW Leads</text>
+                <rect x="165" y="178" width="66" height="26" rx="5" fill="#f59e0b"/>
+                <text x="239" y="195" fill="#f59e0b" font-size="13" font-family="monospace" font-weight="700">11 active</text>
+
+                <!-- Row 5: 2 Recruiter Interviews in 24h -->
+                <text x="155" y="241" text-anchor="end" fill="#cbd5e1" font-size="12" font-family="sans-serif" font-weight="600">Interviews (&lt;24h)</text>
+                <rect x="165" y="224" width="38" height="26" rx="5" fill="#34d399"/>
+                <text x="211" y="241" fill="#34d399" font-size="13" font-family="monospace" font-weight="700">2 technical screens</text>
+
+                <!-- Footer badge -->
+                <rect x="20" y="284" width="560" height="24" rx="5" fill="#111a2e" stroke="#223152"/>
+                <text x="300" y="300" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">0 PII FINDINGS  ·  8 RUST CRATES  ·  45 RUST + 22 PYTHON TESTS  ·  &lt;2 MIN CI</text>
+              </svg>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>Production Proof Points</h3>
+              <ul class="bullet-list">
+                <li><strong>181 real applications across 99 companies in 48 hours</strong>—spanning Workday, Greenhouse, Ashby, Lever, Amazon, and Google.</li>
+                <li><strong>124 peak single-day submissions</strong> (124% of 100/day campaign target) with zero blind auto-submit hallucinations.</li>
+                <li><strong>2 real technical recruiter interview invites within 24 hours</strong>, proving high-signal resume tailoring converts immediately.</li>
+                <li><strong>11 active B2B / fractional engineering leads</strong> tracked in parallel through the same typed domain store.</li>
+                <li><strong>Hardened on real failure modes</strong>: Workday Candidate Home deduplication, rolling employer caps, warm recruiter exclusivity locks, and verified 1-page PDF compilation.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 7: DUAL-ENGINE REVENUE SURFACE -->
+        <section class="slide" data-title="Dual-Engine Revenue Surface" data-notes="Every consumer job-search startup hits the same wall: high CAC and 2-month LTV because successful users cancel. HuntOS turns a one-off job search into a permanent Career and Independent Consulting OS for senior builders.">
+          <span class="slide-kicker">07 · Retention &amp; ARPU Expansion</span>
+          <h2 class="slide-title">Dual-Engine Revenue: W-2 Career OS + B2B Consulting Studio</h2>
+          <p class="slide-subtitle">Consumer job trackers suffer from structural "success churn." HuntOS retains senior engineers year-round by powering both W-2 searches and high-rate independent consulting.</p>
+          <div class="grid-2">
+            <div class="card card-accent-cyan">
+              <span class="stat-label">Engine 01 · Acquisition &amp; Pro Tier ($29/mo)</span>
+              <h3>Full-Time W-2 Career OS</h3>
+              <ul class="bullet-list">
+                <li><strong>Multi-ATS Discovery &amp; Deduplication</strong> across 7+ native public endpoints.</li>
+                <li><strong>Fact-Verified 1-Page LaTeX/Typst Resumes</strong> bound by SHA-256 hash to every req.</li>
+                <li><strong>Policy-Guarded Drafting</strong> (<code>RecruiterLock</code>, rolling caps, Candidate Home checks).</li>
+                <li><strong>Closed-Loop Inbox &amp; Mobile Prep</strong> uniting email receipts, 2FA codes, and interview dossiers.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-amber">
+              <span class="stat-label">Engine 02 · High-LTV Retention &amp; Studio Tier ($79/mo)</span>
+              <h3>Independent B2B Engineering Consulting</h3>
+              <ul class="bullet-list">
+                <li><strong>Native <code>ContractB2B</code> Domain Model</strong>: tracks billing entity, rate range ($120–$250+/hr), and engagement type (<code>Hourly | Retainer | FixedScope | Fractional</code>).</li>
+                <li><strong>Full SOW Pipeline</strong>: <code>Lead &rarr; DiscoveryCall &rarr; ProposalSent &rarr; SowNegotiation &rarr; Active &rarr; Closed</code>.</li>
+                <li><strong>C2C, Fractional &amp; SBIR Lead Radar</strong>: surfaces live B2B contracts and non-dilutive federal R&amp;D opportunities.</li>
+                <li><strong>Zero Success Churn</strong>: engineers stay subscribed across fractional retainers, advisory work, and future role transitions.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 8: COMPETITIVE LANDSCAPE (WITH SVG #2) -->
+        <section class="slide" data-title="Competitive Landscape &amp; Positioning" data-notes="Simplify and Teal proved massive demand (2M+ users each at $29–$40/mo), while LazyApply and Sonara showed that blind cloud bots destroy trust. HuntOS owns the uncontested upper-right quadrant: maximum multi-channel depth with local-first privacy and compiler-enforced safety.">
+          <span class="slide-kicker">08 · Competitive Landscape</span>
+          <h2 class="slide-title">Uncontested Upper-Right Quadrant: Depth Without Recklessness</h2>
+          <div class="grid-split-rev">
+            <div class="svg-panel">
+              <span class="svg-caption">SVG 2 · Competitive Positioning Matrix (2025–2026)</span>
+              <svg viewBox="0 0 460 330" role="img" aria-label="2x2 Competitive Quadrant plotting HuntOS alone in top-right (High Privacy/Safety and High Workflow Depth) vs Simplify, Teal, Huntr, Jobright, Careerflow, LazyApply, and Sonara">
+                <rect x="0" y="0" width="460" height="330" rx="10" fill="#091020"/>
+                <!-- Highlight top-right moat quadrant -->
+                <rect x="235" y="26" width="205" height="134" rx="6" fill="rgba(16,185,129,0.09)" stroke="rgba(16,185,129,0.35)" stroke-dasharray="4 3"/>
+                <!-- Axes -->
+                <line x1="45" y1="160" x2="440" y2="160" stroke="#334a7a" stroke-width="1.5"/>
+                <line x1="235" y1="22" x2="235" y2="294" stroke="#334a7a" stroke-width="1.5"/>
+                <!-- Axis Labels -->
+                <text x="235" y="15" text-anchor="middle" fill="#38bdf8" font-size="10" font-family="monospace">HIGH MULTI-CHANNEL &amp; AGENT DEPTH</text>
+                <text x="235" y="314" text-anchor="middle" fill="#64748b" font-size="10" font-family="monospace">PASSIVE TRACKER / CLIPPER ONLY</text>
+                <text x="45" y="152" text-anchor="start" fill="#fb7185" font-size="9.5" font-family="monospace">CLOUD / BLIND BOT RISK</text>
+                <text x="438" y="152" text-anchor="end" fill="#10b981" font-size="9.5" font-family="monospace">LOCAL-FIRST &amp; FAIL-CLOSED</text>
+
+                <!-- Competitors: Blind Bots (Top-Left) -->
+                <circle cx="88" cy="76" r="7" fill="#fb7185"/>
+                <text x="100" y="80" fill="#cbd5e1" font-size="11" font-family="sans-serif">LazyApply</text>
+                <circle cx="110" cy="112" r="7" fill="#fb7185"/>
+                <text x="122" y="116" fill="#cbd5e1" font-size="11" font-family="sans-serif">Sonara (BOLD)</text>
+
+                <!-- Competitors: Copilots (Mid-Left) -->
+                <circle cx="176" cy="118" r="8" fill="#f59e0b"/>
+                <text x="176" y="104" text-anchor="middle" fill="#cbd5e1" font-size="11" font-family="sans-serif">Simplify</text>
+                <circle cx="164" cy="144" r="7" fill="#f59e0b"/>
+                <text x="150" y="148" text-anchor="end" fill="#cbd5e1" font-size="11" font-family="sans-serif">Jobright</text>
+
+                <!-- Competitors: Manual Trackers (Bottom-Left/Mid) -->
+                <circle cx="195" cy="212" r="8" fill="#94a3b8"/>
+                <text x="208" y="216" fill="#cbd5e1" font-size="11" font-family="sans-serif">Teal</text>
+                <circle cx="152" cy="240" r="7" fill="#94a3b8"/>
+                <text x="164" y="244" fill="#cbd5e1" font-size="11" font-family="sans-serif">Huntr</text>
+                <circle cx="182" cy="268" r="7" fill="#94a3b8"/>
+                <text x="194" y="272" fill="#cbd5e1" font-size="11" font-family="sans-serif">Careerflow</text>
+
+                <!-- HuntOS: Uncontested Top-Right -->
+                <circle cx="378" cy="64" r="18" fill="rgba(56,189,248,0.18)"/>
+                <circle cx="378" cy="64" r="10" fill="#10b981" stroke="#38bdf8" stroke-width="2.5"/>
+                <text x="378" y="96" text-anchor="middle" fill="#f8fafc" font-size="13" font-family="sans-serif" font-weight="800">HuntOS</text>
+                <text x="378" y="111" text-anchor="middle" fill="#10b981" font-size="9.5" font-family="monospace">Rust · 7 Gates · W-2+B2B</text>
+              </svg>
+            </div>
+            <div>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Platform (2025–26)</th>
+                    <th>Pricing</th>
+                    <th>Local Privacy</th>
+                    <th>Truth / Policy</th>
+                    <th>Email+LI</th>
+                    <th>B2B SOW</th>
+                    <th>On-Device</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Simplify</strong> ($4.35M; 2M+)</td>
+                    <td>$39.99/mo</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="part-badge">Basic</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Teal</strong> ($19M; 2M+)</td>
+                    <td>~$29/mo</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Huntr</strong> (Bootstrapped)</td>
+                    <td>$40/mo</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">Manual</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Jobright</strong> ($7.7M; 520K+)</td>
+                    <td>Paid Turbo</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">Min</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Careerflow</strong> (Indep.)</td>
+                    <td>$24–$45/mo</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">Manual</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>LazyApply</strong> (PEVE)</td>
+                    <td>$99–$999/yr</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">Ban risk</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Sonara</strong> (Acq. BOLD)</td>
+                    <td>~$24/4wk</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">Generic</td>
+                    <td class="no-badge">Min</td>
+                    <td class="no-badge">No</td>
+                    <td class="no-badge">No</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td>HuntOS (Open-Core)</td>
+                    <td>$0 / $29 / $79</td>
+                    <td class="yes-badge">Yes</td>
+                    <td class="yes-badge">7 Gates</td>
+                    <td class="yes-badge">Yes</td>
+                    <td class="yes-badge">Yes</td>
+                    <td class="yes-badge">LiteRT</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 9: MARKET OPPORTUNITY (WITH SVG #3) -->
+        <section class="slide" data-title="Market Opportunity (TAM / SAM / SOM)" data-notes="Even capturing under 6% of the U.S. and English-speaking technical SAM yields a $64M+ ARR venture-scale business—before expanding beyond engineering into broader high-skilled white-collar roles.">
+          <span class="slide-kicker">09 · Market Opportunity</span>
+          <h2 class="slide-title">Bottom-Up $4.8B TAM · $1.1B Tech SAM · $64M Beachhead SOM</h2>
+          <div class="grid-split">
+            <div class="svg-panel">
+              <span class="svg-caption">SVG 3 · Bottom-Up Market Sizing (Annual Recurring Revenue Opportunity)</span>
+              <svg viewBox="0 0 560 315" role="img" aria-label="Bottom-up TAM $4.8B, SAM $1.1B, and 5-Year SOM $64M ARR across Technical Job Seekers, Independent Engineering Studios, and Universities/Coaching">
+                <rect x="0" y="0" width="560" height="315" rx="10" fill="#091020"/>
+                <!-- Concentric left graphic -->
+                <circle cx="150" cy="158" r="126" fill="rgba(56,189,248,0.10)" stroke="#38bdf8" stroke-width="1.8"/>
+                <circle cx="150" cy="186" r="84" fill="rgba(167,139,250,0.16)" stroke="#a78bfa" stroke-width="1.8"/>
+                <circle cx="150" cy="222" r="42" fill="rgba(16,185,129,0.28)" stroke="#10b981" stroke-width="2"/>
+                <text x="150" y="66" text-anchor="middle" fill="#38bdf8" font-size="14" font-family="sans-serif" font-weight="800">TAM $4.8B</text>
+                <text x="150" y="82" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="monospace">Global Tech + Indep. CRM</text>
+                <text x="150" y="138" text-anchor="middle" fill="#a78bfa" font-size="13" font-family="sans-serif" font-weight="800">SAM $1.1B</text>
+                <text x="150" y="153" text-anchor="middle" fill="#cbd5e1" font-size="9" font-family="monospace">US/EN Tech + Studios</text>
+                <text x="150" y="218" text-anchor="middle" fill="#f8fafc" font-size="12" font-family="sans-serif" font-weight="800">SOM</text>
+                <text x="150" y="234" text-anchor="middle" fill="#10b981" font-size="12" font-family="monospace" font-weight="700">$64M</text>
+
+                <!-- Right breakdown bars for $64M SOM -->
+                <text x="305" y="44" fill="#f8fafc" font-size="12" font-family="sans-serif" font-weight="700">5-Year SOM Mix ($64.3M ARR)</text>
+
+                <text x="305" y="84" fill="#cbd5e1" font-size="11" font-family="sans-serif">Studio B2B (35K &times; $79/mo)</text>
+                <rect x="305" y="92" width="215" height="22" rx="5" fill="#f59e0b"/>
+                <text x="313" y="107" fill="#060913" font-size="11" font-family="monospace" font-weight="800">$33.2M ARR (52%)</text>
+
+                <text x="305" y="144" fill="#cbd5e1" font-size="11" font-family="sans-serif">Pro W-2 (75K &times; $29/mo)</text>
+                <rect x="305" y="152" width="169" height="22" rx="5" fill="#38bdf8"/>
+                <text x="313" y="167" fill="#060913" font-size="11" font-family="monospace" font-weight="800">$26.1M ARR (40%)</text>
+
+                <text x="305" y="204" fill="#cbd5e1" font-size="11" font-family="sans-serif">Campuses / Coaching (12K seats)</text>
+                <rect x="305" y="212" width="76" height="22" rx="5" fill="#a78bfa"/>
+                <text x="389" y="227" fill="#a78bfa" font-size="11" font-family="monospace" font-weight="700">$5.0M (8%)</text>
+
+                <rect x="305" y="254" width="232" height="42" rx="6" fill="#111a2e" stroke="#223152"/>
+                <text x="316" y="272" fill="#10b981" font-size="10.5" font-family="monospace" font-weight="700">&lt;6% SAM PENETRATION</text>
+                <text x="316" y="287" fill="#94a3b8" font-size="10" font-family="sans-serif">Anchored in 4.5M US tech + 5.8M $100K+ ind.</text>
+              </svg>
+            </div>
+            <div class="card card-accent-violet">
+              <h3>Bottom-Up Sizing Drivers</h3>
+              <ul class="bullet-list">
+                <li><strong>TAM ($4.8B/yr)</strong>: 28M global software/IT workers (~15% annual switching = 4.2M &times; $348 = $1.46B) + 3.2M global independent tech consultants (&times; $948 = $3.03B) + 10K campuses/bootcamps ($300M).</li>
+                <li><strong>SAM ($1.1B/yr)</strong>: 4.5M+ U.S. computer roles (~675K switchers/yr &rarr; $235M) + ~800K U.S. independent engineering studios (subset of 5.8M $100K+ independents &rarr; $758M) + 3,500 U.S. technical colleges &amp; coaches ($105M).</li>
+                <li><strong>SOM ($64M ARR)</strong>: High-LTV Studio B2B accounts for over half of 5-year revenue, insulating ARR from cyclical hiring slowdowns.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 10: BUSINESS MODEL & UNIT ECONOMICS (WITH SVG #4) -->
+        <section class="slide" data-title="Business Model &amp; Unit Economics" data-notes="Local-first is not just a privacy feature—it is a massive unit-economics weapon. Because HuntOS runs Rust locally and offloads heavy inference to BYOK and on-device LiteRT, we achieve >85% gross margins while cloud wrappers bleed margin on tokens and headless browsers.">
+          <span class="slide-kicker">10 · Business Model &amp; Unit Economics</span>
+          <h2 class="slide-title">Open-Core Wedge + &gt;85% Gross Margins via Local-First Compute</h2>
+          <div class="grid-split">
+            <div class="svg-panel">
+              <span class="svg-caption">SVG 4 · Gross Margin Advantage: HuntOS vs. Cloud SaaS AI Wrappers</span>
+              <svg viewBox="0 0 560 300" role="img" aria-label="Gross margin comparison: HuntOS Studio 90%, HuntOS Pro 86%, vs Cloud AI Job SaaS Wrappers 58% due to hosted LLM tokens and headless browser farms">
+                <rect x="0" y="0" width="560" height="300" rx="10" fill="#091020"/>
+                <!-- Y-axis markers -->
+                <line x1="65" y1="36" x2="530" y2="36" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <text x="56" y="40" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">100%</text>
+                <line x1="65" y1="86" x2="530" y2="86" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <text x="56" y="90" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">75%</text>
+                <line x1="65" y1="136" x2="530" y2="136" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <text x="56" y="140" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">50%</text>
+                <line x1="65" y1="186" x2="530" y2="186" stroke="#1e2d4d" stroke-width="1" stroke-dasharray="3 4"/>
+                <text x="56" y="190" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">25%</text>
+                <line x1="65" y1="236" x2="530" y2="236" stroke="#334a7a" stroke-width="1.5"/>
+                <text x="56" y="240" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">0%</text>
+
+                <!-- Bar 1: HuntOS Studio ($79/mo) -> 90% GM (180px), 10% COGS (20px) -->
+                <rect x="102" y="36" width="90" height="20" rx="3" fill="#334155"/>
+                <rect x="102" y="56" width="90" height="180" rx="4" fill="#10b981"/>
+                <text x="147" y="152" text-anchor="middle" fill="#060913" font-size="16" font-family="monospace" font-weight="800">90%</text>
+                <text x="147" y="256" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-family="sans-serif" font-weight="700">HuntOS Studio</text>
+                <text x="147" y="272" text-anchor="middle" fill="#10b981" font-size="10" font-family="monospace">$79/mo · Local+BYOK</text>
+
+                <!-- Bar 2: HuntOS Pro ($29/mo) -> 86% GM (172px), 14% COGS (28px) -->
+                <rect x="242" y="36" width="90" height="28" rx="3" fill="#334155"/>
+                <rect x="242" y="64" width="90" height="172" rx="4" fill="#38bdf8"/>
+                <text x="287" y="156" text-anchor="middle" fill="#060913" font-size="16" font-family="monospace" font-weight="800">86%</text>
+                <text x="287" y="256" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-family="sans-serif" font-weight="700">HuntOS Pro</text>
+                <text x="287" y="272" text-anchor="middle" fill="#38bdf8" font-size="10" font-family="monospace">$29/mo · LiteRT+Sync</text>
+
+                <!-- Bar 3: Cloud SaaS Wrappers ($30-$50/mo) -> 58% GM (116px), 42% COGS (84px) -->
+                <rect x="382" y="36" width="90" height="84" rx="3" fill="#fb7185"/>
+                <text x="427" y="74" text-anchor="middle" fill="#060913" font-size="10" font-family="monospace" font-weight="700">Cloud LLM +</text>
+                <text x="427" y="88" text-anchor="middle" fill="#060913" font-size="10" font-family="monospace" font-weight="700">Browser COGS</text>
+                <rect x="382" y="120" width="90" height="116" rx="4" fill="#64748b"/>
+                <text x="427" y="182" text-anchor="middle" fill="#f8fafc" font-size="15" font-family="monospace" font-weight="800">~58%</text>
+                <text x="427" y="256" text-anchor="middle" fill="#cbd5e1" font-size="11.5" font-family="sans-serif" font-weight="700">Cloud Wrappers</text>
+                <text x="427" y="272" text-anchor="middle" fill="#fb7185" font-size="10" font-family="monospace">$29–$99/mo · High COGS</text>
+              </svg>
+            </div>
+            <div>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Price</th>
+                    <th>Key Monetization Levers</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Community OSS</strong></td>
+                    <td><strong>$0</strong></td>
+                    <td>Local CLI, Rust core, SQLite, BYOK / LiteRT / Ollama, GitHub Pages export</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Pro</strong></td>
+                    <td><strong>$29/mo</strong></td>
+                    <td>Zero-knowledge WebCrypto multi-device sync, iOS/Android copilot, Gemini credits, Gmail/LinkedIn bridge</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Studio (B2B)</strong></td>
+                    <td><strong>$79/mo</strong></td>
+                    <td><code>ContractB2B</code> SOW/retainer CRM, C2C &amp; SBIR lead radar, founder outreach workflows</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Teams / Campuses</strong></td>
+                    <td><strong>$19–$49/seat</strong></td>
+                    <td>University &amp; coaching cohorts, zero-PII placement analytics, verified resume quality gates</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="card card-accent-emerald">
+                <p><strong>Target Economics:</strong> Blended Gross Margin <strong>&gt;85%</strong> · Marginal sync/credit COGS &lt;$4/paid user/mo · Target <strong>LTV/CAC &gt; 5&times;</strong> driven by Studio multi-year retention.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 11: GTM FLYWHEEL -->
+        <section class="slide" data-title="Go-To-Market Flywheel" data-notes="Every competitor buys expensive social ads to acquire churning users. HuntOS turns the most viral artifact in tech recruiting—the anonymized job-search dashboard—into an organic, zero-CAC product-led growth loop.">
+          <span class="slide-kicker">11 · Go-To-Market Flywheel</span>
+          <h2 class="slide-title">Product-Led Virality Built Into How Engineers Share Outcomes</h2>
+          <p class="slide-subtitle">Three compounding zero-CAC distribution loops replace paid-ad dependence.</p>
+          <div class="grid-3">
+            <div class="card card-accent-cyan">
+              <span class="stat-label">Loop 01 · Viral Artifact</span>
+              <h3>"Powered by HuntOS" Zero-PII Dashboards</h3>
+              <p>Engineers love sharing anonymized job-search Sankey diagrams and daily velocity charts on Hacker News, Reddit, X, and LinkedIn. Every static GitHub Pages dashboard published by HuntOS is a live, zero-PII interactive product demo.</p>
+            </div>
+            <div class="card card-accent-emerald">
+              <span class="stat-label">Loop 02 · Bottom-Up Dev Ecosystem</span>
+              <h3>Open-Source Rust + Stdio MCP Community</h3>
+              <p>MIT-licensed core crates and typed stdio MCP tools (<code>hunt-mcp</code>) plug natively into developer agent setups (Antigravity, Claude Code, Codex, Ollama), attracting senior engineers who convert to Pro sync &amp; Studio CRM.</p>
+            </div>
+            <div class="card card-accent-violet">
+              <span class="stat-label">Loop 03 · High-Trust Channels</span>
+              <h3>Consulting Networks &amp; Technical Campuses</h3>
+              <p>Co-distribute Studio and Teams licenses through independent engineering networks, alumni associations, and coding bootcamps demanding verified placement telemetry over spam bots.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 12: 18-MONTH ROADMAP -->
+        <section class="slide" data-title="18-Month Product &amp; Traction Roadmap" data-notes="Our milestones are sequenced to validate open-source pull first, monetize Pro + mobile sync second, and layer high-LTV Studio and Campus recurring revenue before Series A.">
+          <span class="slide-kicker">12 · 18-Month Roadmap</span>
+          <h2 class="slide-title">Disciplined Path From Open-Core Launch to $1M+ ARR</h2>
+          <div class="grid-4">
+            <div class="card card-accent-cyan">
+              <span class="stat-label">Q1 · Months 1–4</span>
+              <h3>OSS Launch &amp; Desktop Beta</h3>
+              <ul class="bullet-list">
+                <li>Public launch of <code>hunt-cli</code>, <code>hunt-mcp</code> &amp; Tauri v2 Desktop (macOS/Linux/Win).</li>
+                <li>One-click Zero-PII GitHub Pages publisher.</li>
+                <li><strong>Target:</strong> 1,500+ GitHub stars · 1,000+ active installs.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-emerald">
+              <span class="stat-label">Q2 · Months 5–8</span>
+              <h3>Pro Sync &amp; Mobile Copilot</h3>
+              <ul class="bullet-list">
+                <li>Launch <strong>Pro ($29/mo)</strong>: zero-knowledge WebCrypto sync + iOS/Android Tauri apps.</li>
+                <li>Managed Gemini/Vertex credits &amp; automated Gmail/IMAP receipt reconciliation.</li>
+                <li><strong>Target:</strong> 5,000 MAU · 500+ paying Pro users.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-amber">
+              <span class="stat-label">Q3 · Months 9–13</span>
+              <h3>Studio B2B &amp; Campus Pilots</h3>
+              <ul class="bullet-list">
+                <li>Launch <strong>Studio ($79/mo)</strong>: <code>ContractB2B</code> SOW CRM + C2C &amp; SBIR/SAM radar.</li>
+                <li>Sign 5–10 university, bootcamp &amp; technical coaching B2B pilots.</li>
+                <li><strong>Target:</strong> $500K+ ARR run-rate.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-violet">
+              <span class="stat-label">Q4 · Months 14–18</span>
+              <h3>Scale &amp; Series A Readiness</h3>
+              <ul class="bullet-list">
+                <li>Official LinkedIn Partner API &amp; expanded ATS connector catalog.</li>
+                <li>SOC 2 Type II readiness for enterprise campuses &amp; coaching orgs.</li>
+                <li><strong>Target:</strong> <strong>$1M+ ARR</strong> · &gt;85% GM · Series A ready.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 13: FOUNDER-MARKET FIT -->
+        <section class="slide" data-title="Founder-Market Fit" data-notes="Most career-tech founders are marketers wrapping prompts around a Kanban board. HuntOS is built by a Caltech systems and formal-verification engineer who encoded compiler-checked invariants and ran the product live at 124 applications per day.">
+          <span class="slide-kicker">13 · Founder-Market Fit</span>
+          <h2 class="slide-title">Engineered by a Systems &amp; Formal-Verification Builder</h2>
+          <div class="grid-2">
+            <div class="card card-accent-cyan">
+              <h3>Technical Pedigree &amp; Zero-to-One Execution</h3>
+              <ul class="bullet-list">
+                <li><strong>Caltech B.S. Computer Science</strong>: Taught CS11 Rust (C-to-Rust OS ports), CS179 NVIDIA CUDA GPU Programming, and CS121 SQL; administered 150TB HA Linux compute cluster.</li>
+                <li><strong>Founding Senior SWE Track Record</strong>: Shipped a clinical Rust platform MVP, tool-calling AI assistant, TLA+ formal models, Nix/OpenTofu/GCP infra, and Firecracker-sandboxed CI from zero to production.</li>
+                <li><strong>Deep Systems &amp; Verification OSS</strong>: Authored a pure-Rust <code>mimalloc</code> drop-in with Kani proofs, incremental GNU-ld ELF linker (<code>vmlinux</code>), Rust Kerberos/GSSAPI daemon with Kani wire-codec proofs, and multi-platform Leptos/WASM/Tauri apps.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>Earned Insider Insight From Live Combat</h3>
+              <ul class="bullet-list">
+                <li><strong>Built Under Real Pressure</strong>: Every safety invariant in HuntOS—<code>RecruiterLock</code>, <code>RollingCap</code>, Candidate Home deduplication, and 1-page PDF gating—was forged during real 100+/day multi-ATS execution.</li>
+                <li><strong>Dual-Engine Operator</strong>: Directly experienced both high-velocity W-2 technical recruiting and independent engineering consulting—designing <code>ContractB2B</code> from first principles.</li>
+                <li><strong>Extreme Velocity</strong>: Delivered an 8-crate <code>#![forbid(unsafe_code)]</code> Rust workspace, Python Antigravity SDK sidecar, WebCrypto vault, and interactive UI with 67 automated tests and sub-2-minute CI.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 14: THE SEED ASK & USE OF FUNDS -->
+        <section class="slide" data-title="The Seed Ask &amp; Use of Funds" data-notes="We are raising $2.0M Seed ($1.5M–$2.5M range) for 18–24 months of runway to turn a proven, live-dogfooded Rust and Antigravity SDK Career OS into the default local-first standard for technical job seekers and independent engineering studios. Ready to run the live 3-minute product demo.">
+          <span class="slide-kicker">14 · The Seed Ask</span>
+          <h2 class="slide-title">$2.0M Seed Round ($1.5M–$2.5M) · 18–24 Months Runway</h2>
+          <div class="grid-2">
+            <div class="card card-accent-cyan">
+              <h3>Use of Funds</h3>
+              <div class="alloc-list">
+                <div class="alloc-row">
+                  <div class="alloc-head"><span>Engineering, Cross-Platform Mobile &amp; Agents</span><strong>55%</strong></div>
+                  <div class="alloc-bar"><div class="alloc-fill-55"></div></div>
+                </div>
+                <div class="alloc-row">
+                  <div class="alloc-head"><span>GTM, Open-Source Community &amp; Partnerships</span><strong>25%</strong></div>
+                  <div class="alloc-bar"><div class="alloc-fill-25"></div></div>
+                </div>
+                <div class="alloc-row">
+                  <div class="alloc-head"><span>Security Audit, Compliance &amp; LinkedIn Partner API</span><strong>15%</strong></div>
+                  <div class="alloc-bar"><div class="alloc-fill-15"></div></div>
+                </div>
+                <div class="alloc-row">
+                  <div class="alloc-head"><span>Operations, Legal &amp; Developer Infrastructure</span><strong>5%</strong></div>
+                  <div class="alloc-bar"><div class="alloc-fill-5"></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="card card-accent-emerald">
+              <h3>12-Month Milestones to Series A</h3>
+              <ul class="bullet-list">
+                <li><strong>10,000+ active installs</strong> across CLI, Desktop (macOS/Linux/Win), and Mobile (iOS/Android).</li>
+                <li><strong>2,500+ public Zero-PII GitHub Pages dashboards</strong> fueling zero-CAC organic acquisition.</li>
+                <li><strong>1,500+ paying Pro &amp; Studio subscribers</strong> + <strong>5–10 Campus / Coaching B2B accounts</strong>.</li>
+                <li><strong>$750K–$1M+ ARR run-rate</strong> at <strong>&gt;85% gross margins</strong> with zero cloud PII breaches.</li>
+              </ul>
+              <div class="pill-row">
+                <span class="pill pill-emerald">Live 3-Min Demo Ready: ./scripts/run-demo.sh</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <aside id="notes-drawer" class="notes-drawer is-hidden" aria-label="Speaker Notes">
+      <div class="notes-label">Speaker Notes</div>
+      <div id="notes-text"></div>
+    </aside>
+
+    <footer class="deck-footer">
+      <nav id="scrubber" class="scrubber" aria-label="Slide selector"></nav>
+      <div class="shortcut-hint">Keys: &larr; / &rarr; / Space · Home / End · N (Notes) · P (Print PDF)</div>
+    </footer>
+  </div>
+
+  <script src="deck.js" defer></script>
+</body>
+</html>
