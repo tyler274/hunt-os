@@ -23,13 +23,14 @@ pub use pii::{
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
 pub use sqlite::{
-    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, Assessment, AssessmentKind,
-    AssessmentPatch, AssessmentStatus, AssessmentSummary, B2bLead, B2bLeadPatch, B2bLeadSummary,
-    B2bStage, B2bVertical, BrowserScript, BrowserScriptFilter, BrowserScriptLanguage,
-    CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport, ImprovementTargetArea,
-    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
-    PracticeProblem, PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage,
-    SwarmMessageRole, VaultSnapshotPayload,
+    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, ApplyItemStatus, ApplyItemUpdate,
+    ApplyMode, ApplyRun, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment,
+    AssessmentKind, AssessmentPatch, AssessmentStatus, AssessmentSummary, B2bLead, B2bLeadPatch,
+    B2bLeadSummary, B2bStage, B2bVertical, BrowserScript, BrowserScriptFilter,
+    BrowserScriptLanguage, CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport,
+    ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
+    PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
@@ -76,6 +77,12 @@ pub enum StoreError {
     B2bLeadNotFound(String),
     #[error("invalid b2b lead: {0}")]
     InvalidB2bLead(String),
+    #[error("apply run not found: {0}")]
+    ApplyRunNotFound(String),
+    #[error("apply run item '{item_id}' not found in run '{run_id}'")]
+    ApplyRunItemNotFound { run_id: String, item_id: String },
+    #[error("invalid apply run: {0}")]
+    InvalidApplyRun(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -1274,9 +1281,11 @@ mod tests {
             assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
 
             let statuses = store.migration_status().expect("migration status");
-            assert_eq!(statuses.len(), 1);
+            assert_eq!(statuses.len(), 2);
             assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
             assert_eq!(statuses[0].1, "Applied");
+            assert_eq!(statuses[1].0, "m20261215_000002_apply_orchestration");
+            assert_eq!(statuses[1].1, "Applied");
             store.migrate_up().expect("idempotent migrate_up");
         });
 
@@ -1296,15 +1305,15 @@ mod tests {
             let applied = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after up");
-            assert_eq!(applied.len(), 1);
-            assert_eq!(applied[0].status().to_string(), "Applied");
+            assert_eq!(applied.len(), 2);
+            assert!(applied.iter().all(|m| m.status().to_string() == "Applied"));
 
             Migrator::down(&db, None).await.expect("migrator down");
             let pending = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after down");
-            assert_eq!(pending.len(), 1);
-            assert_eq!(pending[0].status().to_string(), "Pending");
+            assert_eq!(pending.len(), 2);
+            assert!(pending.iter().all(|m| m.status().to_string() == "Pending"));
 
             Migrator::up(&db, None).await.expect("migrator re-up");
 

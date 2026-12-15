@@ -75,6 +75,10 @@
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◎</span><span class="nav-label">Discover</span></span>
             <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
           </button>
+          <button id="tab-apply" type="button" role="tab" class="nav-tab" data-tab="apply" aria-selected="false" title="Apply Queue">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▶</span><span class="nav-label">Apply Queue</span></span>
+            <span id="apply-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
           <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false" title="Threads">
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✉</span><span class="nav-label">Threads</span></span>
             <span id="threads-count-pill" class="tab-count tabular hidden">0</span>
@@ -648,6 +652,149 @@
           </form>
 
           <div id="answers-list" class="answers-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2e: Native Browser Apply Queue & Orchestrator -->
+    <section id="panel-apply" class="tab-panel hidden">
+      <div class="contracts-stack">
+        <div class="card apply-card">
+          <div class="card-head">
+            <div>
+              <h2>Native Browser Apply Queue</h2>
+              <p id="apply-subtitle" class="card-desc">Preflight-gated local Playwright batch runner with strict pause-on-unknown and zero CAPTCHA bypass</p>
+            </div>
+            <div class="inline-actions">
+              <button id="apply-profile-toggle" class="btn btn-sm hidden" type="button" aria-expanded="false" aria-controls="apply-profile-panel">Candidate Profile</button>
+              <button id="apply-refresh-btn" class="btn btn-sm hidden" type="button">Refresh Runs</button>
+            </div>
+          </div>
+
+          <div id="apply-static-notice" class="info-callout" role="note">
+            <div class="info-callout-title">Native Browser Apply Queue Requires Local Server</div>
+            <p class="card-desc">
+              This dashboard is running in read-only Static GitHub Pages mode. Candidate profile details, verification codes, and batch apply runs live strictly in local SQLite and <code>profile.local.json</code> — never exported to public GitHub Pages. Launch <code>hunt serve</code> or <code>hunt demo</code> locally to orchestrate apply runs.
+            </p>
+          </div>
+
+          <div id="apply-live-wrap" class="answers-live-wrap hidden">
+            <div id="apply-capabilities-strip" class="swarm-status-strip" aria-label="Apply runner capabilities"></div>
+            <div id="apply-feedback" class="vault-feedback hidden" role="status"></div>
+
+            <!-- Collapsible Local-Only Candidate Profile Drawer -->
+            <section id="apply-profile-panel" class="answers-create-form hidden" aria-label="Local candidate profile">
+              <div class="app-editor-head">
+                <h3>Local Candidate Profile (profile.local.json)</h3>
+                <span class="safety-pill-amber">Local disk only &mdash; never committed or published</span>
+              </div>
+              <form id="apply-profile-form" class="draft-form" novalidate>
+                <div class="deadlines-form-grid">
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-first">First Name</label>
+                    <input id="apply-prof-first" class="search-input discover-input" type="text" placeholder="First name" autocomplete="off">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-last">Last Name</label>
+                    <input id="apply-prof-last" class="search-input discover-input" type="text" placeholder="Last name" autocomplete="off">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-email">Email</label>
+                    <input id="apply-prof-email" class="search-input discover-input" type="email" placeholder="Local applicant email" autocomplete="off">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-phone">Phone</label>
+                    <input id="apply-prof-phone" class="search-input discover-input" type="tel" placeholder="Local phone number" autocomplete="off">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-location">Location</label>
+                    <input id="apply-prof-location" class="search-input discover-input" type="text" placeholder="City, State" autocomplete="off">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-start">Earliest Start</label>
+                    <input id="apply-prof-start" class="search-input discover-input" type="text" placeholder="Immediate / 2 weeks" autocomplete="off">
+                  </div>
+                </div>
+                <div class="deadlines-form-grid">
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-linkedin">LinkedIn URL</label>
+                    <input id="apply-prof-linkedin" class="search-input discover-input" type="url" placeholder="https://www.linkedin.com/in/..." autocomplete="off" spellcheck="false">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-github">GitHub URL</label>
+                    <input id="apply-prof-github" class="search-input discover-input" type="url" placeholder="https://github.com/..." autocomplete="off" spellcheck="false">
+                  </div>
+                  <div class="discover-field">
+                    <label class="field-label" for="apply-prof-website">Website / Portfolio URL</label>
+                    <input id="apply-prof-website" class="search-input discover-input" type="url" placeholder="https://..." autocomplete="off" spellcheck="false">
+                  </div>
+                </div>
+                <div class="draft-actions">
+                  <div class="inline-actions">
+                    <label class="swarm-checkbox-label" for="apply-prof-work-auth">
+                      <input id="apply-prof-work-auth" type="checkbox" checked>
+                      <span>Authorized to work in US</span>
+                    </label>
+                    <label class="swarm-checkbox-label" for="apply-prof-sponsorship">
+                      <input id="apply-prof-sponsorship" type="checkbox">
+                      <span>Requires visa sponsorship</span>
+                    </label>
+                  </div>
+                  <div class="inline-actions">
+                    <button id="apply-prof-cancel" class="btn btn-sm" type="button">Close</button>
+                    <button id="apply-prof-save" class="btn btn-primary btn-sm" type="submit">Save Local Profile</button>
+                  </div>
+                </div>
+              </form>
+            </section>
+
+            <!-- Batch Builder -->
+            <section id="apply-builder-card" class="apply-builder-card" aria-label="Apply batch builder">
+              <div class="apply-safety-banner">
+                <strong>Fail-Closed Invariants:</strong> Never bypasses CAPTCHAs/bot checks &middot; Pauses on unverified questions &middot; Preflight enforces RecruiterLock, 30-Day Cap &amp; 1-Page PDF Gate.
+              </div>
+
+              <div class="answers-toolbar">
+                <input id="apply-search" class="search-input" type="search" placeholder="Filter queued roles by company, title, location, or resume…" autocomplete="off" spellcheck="false">
+                <div class="select-row">
+                  <select id="apply-ats-filter" aria-label="Filter queue by ATS">
+                    <option value="all">All ATS</option>
+                    <option value="greenhouse">Greenhouse</option>
+                    <option value="ashby">Ashby</option>
+                    <option value="lever">Lever</option>
+                  </select>
+                </div>
+                <div class="inline-actions">
+                  <button id="apply-select-gh9" class="btn btn-sm" type="button">Select Next 9 Greenhouse</button>
+                  <button id="apply-clear-selection" class="btn btn-sm btn-ghost" type="button">Clear Selection</button>
+                  <span id="apply-selected-count" class="pill swarm-pill-connected tabular">0 selected</span>
+                </div>
+              </div>
+
+              <div id="apply-queue-candidates" class="apply-candidates-list"></div>
+
+              <div class="apply-launch-bar">
+                <div class="inline-actions">
+                  <label class="field-label" for="apply-mode-select">Execution Mode</label>
+                  <select id="apply-mode-select" class="discover-select" aria-label="Apply execution mode">
+                    <option value="dry_run" selected>Dry Run Preflight</option>
+                    <option value="draft_only">Fill Drafts Only</option>
+                    <option value="submit_verified">Submit Verified Clean</option>
+                  </select>
+                </div>
+                <button id="apply-launch-btn" class="btn btn-primary" type="button" disabled>Create &amp; Launch Apply Batch</button>
+              </div>
+            </section>
+
+            <!-- Live Batch Runs & Pause Resolution -->
+            <section class="apply-runs-section" aria-label="Live apply batch runs">
+              <div class="app-editor-head">
+                <h3>Batch Runs &amp; Pause Resolution</h3>
+                <span class="card-desc">Resolve verification codes, add missing questions to Answer Vault, or open manual bot-check links</span>
+              </div>
+              <div id="apply-runs-list" class="stack-list"></div>
+            </section>
+          </div>
         </div>
       </div>
     </section>

@@ -9,6 +9,7 @@
     'overview',
     'ledger',
     'discover',
+    'apply',
     'resumes',
     'answers',
     'contracts',
@@ -26,6 +27,7 @@
     swarm: 'Command / Swarm & Chat',
     ledger: 'Pipeline / Ledger',
     discover: 'Pipeline / Discover',
+    apply: 'Pipeline / Apply Queue',
     threads: 'Pipeline / Threads',
     contracts: 'Pipeline / Contracts & B2B',
     answers: 'Candidate Kit / Answer Vault',
@@ -101,6 +103,14 @@
     editingB2bLeadId: '',
     b2bDraftsByLeadId: new Map(),
     b2bDraftDirtyIds: new Set(),
+    applyRuns: [],
+    applyCapabilities: null,
+    applyFilters: { ats: 'all', search: '' },
+    applyMode: 'dry_run',
+    applySelectedIds: new Set(),
+    applyProfileOpen: false,
+    applyProfileLoaded: false,
+    applyCodeDrafts: new Map(),
     practiceScreenshotOpen: false,
     swarmPendingPrompt: '',
     vaultEnvelopeChecked: false,
@@ -251,6 +261,11 @@
           contact_channel: $('b2b-new-channel')?.value || '',
           pitch_angle: $('b2b-new-pitch')?.value || '',
         },
+        applyFilters: {
+          ats: state.applyFilters.ats || 'all',
+          search: state.applyFilters.search || '',
+        },
+        applyMode: state.applyMode || 'dry_run',
         sidebarCollapsed: Boolean(state.sidebarCollapsed),
         liveSyncEnabled: Boolean(state.liveSyncEnabled),
         scrollY: Math.max(0, Math.round(window.scrollY || 0)),
@@ -368,6 +383,18 @@
         if (typeof b.contact_name === 'string' && $('b2b-new-contact')) $('b2b-new-contact').value = b.contact_name;
         if (typeof b.contact_channel === 'string' && $('b2b-new-channel')) $('b2b-new-channel').value = b.contact_channel;
         if (typeof b.pitch_angle === 'string' && $('b2b-new-pitch')) $('b2b-new-pitch').value = b.pitch_angle;
+      }
+      if (saved.applyFilters && typeof saved.applyFilters === 'object') {
+        if (['all', 'greenhouse', 'ashby', 'lever'].includes(saved.applyFilters.ats)) {
+          state.applyFilters.ats = saved.applyFilters.ats;
+        }
+        state.applyFilters.search = typeof saved.applyFilters.search === 'string' ? saved.applyFilters.search : '';
+        if ($('apply-ats-filter')) $('apply-ats-filter').value = state.applyFilters.ats;
+        if ($('apply-search')) $('apply-search').value = state.applyFilters.search;
+      }
+      if (['dry_run', 'draft_only', 'submit_verified'].includes(saved.applyMode)) {
+        state.applyMode = saved.applyMode;
+        if ($('apply-mode-select')) $('apply-mode-select').value = state.applyMode;
       }
       if (typeof saved.sidebarCollapsed === 'boolean') state.sidebarCollapsed = saved.sidebarCollapsed;
       if (typeof saved.liveSyncEnabled === 'boolean') state.liveSyncEnabled = saved.liveSyncEnabled;
@@ -639,11 +666,14 @@
         fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        state.activeTab === 'swarm'
+          ? fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
+        state.activeTab === 'apply'
+          ? fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
       ];
-      if (state.activeTab === 'swarm') {
-        polls.push(fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)));
-      }
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes] = await Promise.allSettled(polls);
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes, applyRes] = await Promise.allSettled(polls);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
         const ledger = appsRes.value;
@@ -677,6 +707,10 @@
       if (swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
         state.swarmStatus = swarmRes.value;
       }
+      if (applyRes && applyRes.status === 'fulfilled' && applyRes.value) {
+        state.applyRuns = Array.isArray(applyRes.value.runs) ? applyRes.value.runs : [];
+        state.applyCapabilities = applyRes.value.capabilities || null;
+      }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
       populateDropdowns();
@@ -692,6 +726,9 @@
       if (state.activeTab === 'swarm' && swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
         renderSwarmView();
       }
+      if (state.activeTab === 'apply' && applyRes && applyRes.status === 'fulfilled' && applyRes.value) {
+        renderApplyView({ preserveActiveInputs: true });
+      }
 
       if (Math.abs(window.scrollY - savedScrollY) > 4) {
         window.scrollTo(0, savedScrollY);
@@ -700,6 +737,638 @@
     } finally {
       state.liveSyncInFlight = false;
     }
+  }
+
+  // --- Native Browser Apply Queue & Orchestrator ---------------------------
+  const APPLY_MODE_LABELS = {
+    dry_run: 'Dry Run Preflight',
+    draft_only: 'Fill Drafts Only',
+    submit_verified: 'Submit Verified Clean',
+  };
+
+  const APPLY_ITEM_STATUS_META = {
+    confirmed: { label: 'Confirmed ✓', cls: 'apply-st-confirmed' },
+    code_required: { label: 'Code Required', cls: 'apply-st-code_required' },
+    needs_input: { label: 'Needs Input', cls: 'apply-st-needs_input' },
+    bot_check: { label: 'Bot Check — Manual', cls: 'apply-st-bot_check' },
+    preflight_blocked: { label: 'Preflight Blocked', cls: 'apply-st-preflight_blocked' },
+    drafted: { label: 'Drafted', cls: 'apply-st-drafted' },
+    running: { label: 'Running', cls: 'apply-st-running' },
+    pending: { label: 'Pending', cls: 'apply-st-pending' },
+    failed: { label: 'Failed', cls: 'apply-st-failed' },
+    cancelled: { label: 'Cancelled', cls: 'apply-st-cancelled' },
+  };
+
+  function showApplyFeedback(message, isError) {
+    const el = $('apply-feedback');
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.classList.toggle('is-error', Boolean(isError));
+    el.classList.remove('hidden');
+  }
+
+  function parseMissingQuestions(item) {
+    if (!item) return [];
+    if (Array.isArray(item.missing_questions)) {
+      return item.missing_questions.map((q) => String(q || '').trim()).filter(Boolean);
+    }
+    if (typeof item.missing_questions_json === 'string' && item.missing_questions_json.trim()) {
+      try {
+        const parsed = JSON.parse(item.missing_questions_json);
+        if (Array.isArray(parsed)) {
+          return parsed.map((q) => String(q || '').trim()).filter(Boolean);
+        }
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  function normalizeApplyRun(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const base = raw.run && typeof raw.run === 'object' ? raw.run : raw;
+    const items = Array.isArray(raw.items) ? raw.items : Array.isArray(base.items) ? base.items : [];
+    return {
+      id: String(base.id || ''),
+      mode: String(base.mode || 'dry_run'),
+      status: String(base.status || 'created'),
+      total_items: Number(base.total_items ?? items.length),
+      confirmed_count: Number(base.confirmed_count ?? items.filter((i) => i?.status === 'confirmed').length),
+      paused_count: Number(
+        base.paused_count ??
+          items.filter((i) => ['code_required', 'needs_input', 'bot_check'].includes(String(i?.status || ''))).length
+      ),
+      failed_count: Number(
+        base.failed_count ??
+          items.filter((i) => ['failed', 'preflight_blocked'].includes(String(i?.status || ''))).length
+      ),
+      created_at: base.created_at || '',
+      updated_at: base.updated_at || '',
+      items,
+    };
+  }
+
+  async function fetchApplyRuns() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/apply/runs', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.applyRuns = Array.isArray(body.runs) ? body.runs : [];
+      state.applyCapabilities = body.capabilities || null;
+      renderApplyView();
+    } catch (_) {}
+  }
+
+  async function fetchApplyProfile() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/apply/profile', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      const p = body.profile && typeof body.profile === 'object' ? body.profile : {};
+      state.applyProfileLoaded = true;
+      if ($('apply-prof-first')) $('apply-prof-first').value = p.first_name || '';
+      if ($('apply-prof-last')) $('apply-prof-last').value = p.last_name || '';
+      if ($('apply-prof-email')) $('apply-prof-email').value = p.email || '';
+      if ($('apply-prof-phone')) $('apply-prof-phone').value = p.phone || '';
+      if ($('apply-prof-location')) $('apply-prof-location').value = p.location || '';
+      if ($('apply-prof-start')) $('apply-prof-start').value = p.earliest_start || '';
+      if ($('apply-prof-linkedin')) $('apply-prof-linkedin').value = p.linkedin_url || '';
+      if ($('apply-prof-github')) $('apply-prof-github').value = p.github_url || '';
+      if ($('apply-prof-website')) $('apply-prof-website').value = p.website_url || '';
+      if ($('apply-prof-work-auth')) $('apply-prof-work-auth').checked = p.work_authorized !== false;
+      if ($('apply-prof-sponsorship')) $('apply-prof-sponsorship').checked = Boolean(p.requires_sponsorship);
+    } catch (_) {}
+  }
+
+  async function saveApplyProfile() {
+    if (state.mode !== 'local_live') return;
+    const saveBtn = $('apply-prof-save');
+    const payload = {
+      first_name: $('apply-prof-first')?.value.trim() || '',
+      last_name: $('apply-prof-last')?.value.trim() || '',
+      email: $('apply-prof-email')?.value.trim() || '',
+      phone: $('apply-prof-phone')?.value.trim() || '',
+      location: $('apply-prof-location')?.value.trim() || '',
+      earliest_start: $('apply-prof-start')?.value.trim() || '',
+      linkedin_url: $('apply-prof-linkedin')?.value.trim() || '',
+      github_url: $('apply-prof-github')?.value.trim() || '',
+      website_url: $('apply-prof-website')?.value.trim() || '',
+      work_authorized: Boolean($('apply-prof-work-auth')?.checked),
+      requires_sponsorship: Boolean($('apply-prof-sponsorship')?.checked),
+    };
+
+    for (const [label, urlVal] of [['LinkedIn URL', payload.linkedin_url], ['GitHub URL', payload.github_url], ['Website URL', payload.website_url]]) {
+      if (urlVal && !safeUrl(urlVal)) {
+        showApplyFeedback(`${label} must start with http:// or https://.`, true);
+        return;
+      }
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+    try {
+      const resp = await fetch('/api/apply/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      state.applyProfileOpen = false;
+      $('apply-profile-panel')?.classList.add('hidden');
+      $('apply-profile-toggle')?.setAttribute('aria-expanded', 'false');
+      showApplyFeedback('Saved local candidate profile to profile.local.json (never published).', false);
+      await fetchApplyRuns();
+    } catch (err) {
+      showApplyFeedback(`Failed to save profile: ${err.message || err}`, true);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Local Profile';
+      }
+    }
+  }
+
+  function queuedApplyCandidates() {
+    const f = state.applyFilters;
+    const q = String(f.search || '').trim().toLowerCase();
+    const atsFilter = String(f.ats || 'all').toLowerCase();
+    return state.applications.filter((a) => {
+      if (!a || !a.id) return false;
+      const st = String(a.status || 'queued').toLowerCase();
+      if (!['queued', 'ready_to_submit', 'action_needed'].includes(st)) return false;
+      if (atsFilter !== 'all' && String(a.ats || '').toLowerCase() !== atsFilter) return false;
+      if (q) {
+        const blob = [a.company, a.role, a.reqId, a.ats, a.location, a.resume, a.track].join(' ').toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function selectNextGreenhouseBatch(limit) {
+    const count = Number(limit || 9);
+    const gh = state.applications
+      .filter((a) => {
+        if (!a || !a.id) return false;
+        const st = String(a.status || 'queued').toLowerCase();
+        const ats = String(a.ats || '').toLowerCase();
+        return ['queued', 'ready_to_submit', 'action_needed'].includes(st) && ats === 'greenhouse';
+      })
+      .slice(0, count);
+    state.applySelectedIds = new Set(gh.map((a) => a.id));
+    renderApplyCandidates();
+    if (gh.length) {
+      showApplyFeedback(`Selected ${gh.length} queued Greenhouse role(s) for batch execution.`, false);
+    } else {
+      showApplyFeedback('No queued Greenhouse roles available right now.', true);
+    }
+  }
+
+  async function createAndLaunchApplyBatch() {
+    if (state.mode !== 'local_live') return;
+    const ids = Array.from(state.applySelectedIds);
+    if (!ids.length) {
+      showApplyFeedback('Select at least one queued opportunity before launching an apply batch.', true);
+      return;
+    }
+    const mode = $('apply-mode-select')?.value || state.applyMode || 'dry_run';
+    const launchBtn = $('apply-launch-btn');
+    if (launchBtn) {
+      launchBtn.disabled = true;
+      launchBtn.textContent = 'Launching Batch…';
+    }
+
+    try {
+      const createResp = await fetch('/api/apply/runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunity_ids: ids, mode }),
+      });
+      const createBody = await createResp.json().catch(() => ({}));
+      if (!createResp.ok) {
+        throw new Error(createBody.error || createBody.message || `HTTP ${createResp.status}`);
+      }
+      const createdRun = normalizeApplyRun(createBody.run || createBody);
+      const runId = createdRun?.id || '';
+      if (!runId) {
+        throw new Error('Backend did not return a run ID.');
+      }
+
+      const startResp = await fetch(`/api/apply/runs/${encodeURIComponent(runId)}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const startBody = await startResp.json().catch(() => ({}));
+      if (!startResp.ok) {
+        throw new Error(startBody.error || startBody.message || `HTTP ${startResp.status}`);
+      }
+
+      state.applySelectedIds.clear();
+      showApplyFeedback(
+        `Created and launched batch ${runId} (${APPLY_MODE_LABELS[mode] || mode}) with ${ids.length} role(s).`,
+        false
+      );
+      await fetchApplyRuns();
+    } catch (err) {
+      showApplyFeedback(`Batch launch failed: ${err.message || err}`, true);
+    } finally {
+      if (launchBtn) {
+        launchBtn.textContent = 'Create & Launch Apply Batch';
+        launchBtn.disabled = state.applySelectedIds.size === 0;
+      }
+    }
+  }
+
+  async function startOrResumeApplyRun(runId, btn) {
+    if (state.mode !== 'local_live' || !runId) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Starting…';
+    }
+    try {
+      const resp = await fetch(`/api/apply/runs/${encodeURIComponent(runId)}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      showApplyFeedback(`Triggered Start / Resume on batch ${runId}.`, false);
+      await fetchApplyRuns();
+    } catch (err) {
+      showApplyFeedback(`Start / Resume failed: ${err.message || err}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Start / Resume';
+      }
+    }
+  }
+
+  async function provideApplyVerificationCode(runId, itemId, code, btn) {
+    if (state.mode !== 'local_live' || !runId || !itemId) return;
+    const trimmed = String(code || '').trim();
+    if (!/^[A-Za-z0-9]{4,12}$/.test(trimmed)) {
+      showApplyFeedback('Enter a valid 4–12 character alphanumeric verification code.', true);
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Submitting…';
+    }
+    try {
+      const resp = await fetch(`/api/apply/runs/${encodeURIComponent(runId)}/provide-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_id: itemId, code: trimmed }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      state.applyCodeDrafts.delete(itemId);
+      showApplyFeedback(`Submitted verification code for item ${itemId} and resumed batch ${runId}.`, false);
+      await fetchApplyRuns();
+    } catch (err) {
+      showApplyFeedback(`Code submission failed: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Submit Code & Resume';
+      }
+    }
+  }
+
+  async function cancelApplyRun(runId, btn) {
+    if (state.mode !== 'local_live' || !runId) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Cancelling…';
+    }
+    try {
+      const resp = await fetch(`/api/apply/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      showApplyFeedback(`Cancelled apply batch ${runId}.`, false);
+      await fetchApplyRuns();
+    } catch (err) {
+      showApplyFeedback(`Cancel failed: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Cancel';
+      }
+    }
+  }
+
+  function jumpAddMissingQuestionToAnswerVault(questionText) {
+    const pattern = String(questionText || '').trim();
+    state.answersCreateOpen = true;
+    switchTab('answers');
+    const form = $('answers-create-form');
+    if (form) form.classList.remove('hidden');
+    if ($('answers-new-pattern')) $('answers-new-pattern').value = pattern;
+    if ($('answers-new-status')) $('answers-new-status').value = 'needs_input';
+    saveUiState();
+    showAnswersFeedback(`Pre-filled missing ATS question from Apply Queue — enter your verified answer and save.`, false);
+    const ansText = $('answers-new-text');
+    if (ansText) {
+      requestAnimationFrame(() => ansText.focus());
+    }
+  }
+
+  function renderApplyCapabilitiesStrip() {
+    const strip = $('apply-capabilities-strip');
+    if (!strip) return;
+    strip.replaceChildren();
+
+    const cap = state.applyCapabilities || {};
+    const pwReady = Boolean(cap.playwright_available);
+    strip.appendChild(
+      createEl(
+        'span',
+        `pill ${pwReady ? 'swarm-pill-connected' : 'swarm-pill-warn'}`,
+        pwReady ? 'Playwright: Ready' : 'Playwright: Dry-Run Only — pip install playwright'
+      )
+    );
+
+    const profReady = Boolean(cap.profile_configured);
+    strip.appendChild(
+      createEl(
+        'span',
+        `pill ${profReady ? 'pill-vault-unlocked' : 'swarm-pill-warn'}`,
+        profReady ? 'Candidate Profile: Configured' : 'Candidate Profile: Setup Needed'
+      )
+    );
+
+    const verifiedCount = Number(
+      cap.verified_answers_count ??
+        state.candidateAnswersSummary?.verified ??
+        state.candidateAnswers.filter((a) => String(a?.status || '').toLowerCase() === 'verified').length
+    );
+    strip.appendChild(createEl('span', 'pill swarm-pill-connected tabular', `Verified Answers: ${verifiedCount} ready`));
+    strip.appendChild(
+      createEl('span', 'safety-pill-amber', 'Local SQLite + profile.local.json — never published to GitHub Pages')
+    );
+  }
+
+  function renderApplyCandidates() {
+    const listEl = $('apply-queue-candidates');
+    const countEl = $('apply-selected-count');
+    const launchBtn = $('apply-launch-btn');
+    if (!listEl) return;
+
+    const candidates = queuedApplyCandidates();
+    if (countEl) countEl.textContent = `${state.applySelectedIds.size} selected`;
+    if (launchBtn) launchBtn.disabled = state.applySelectedIds.size === 0;
+
+    listEl.replaceChildren();
+    if (!candidates.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No queued / ready opportunities match this ATS & search filter.')
+      );
+      return;
+    }
+
+    for (const app of candidates.slice(0, 80)) {
+      const checked = state.applySelectedIds.has(app.id);
+      const row = createEl('label', `apply-candidate-row${checked ? ' is-checked' : ''}`);
+
+      const left = createEl('div', 'apply-candidate-left');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = checked;
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.applySelectedIds.add(app.id);
+        else state.applySelectedIds.delete(app.id);
+        renderApplyCandidates();
+      });
+      left.appendChild(cb);
+
+      const info = document.createElement('div');
+      info.appendChild(createEl('strong', '', `${app.company || 'Company'} — ${app.role || app.id}`));
+      const meta = createEl('div', 'role-meta');
+      if (app.ats) meta.appendChild(createEl('span', 'chip', app.ats));
+      if (app.location) meta.appendChild(createEl('span', 'chip', app.location));
+      if (app.resume) meta.appendChild(createEl('span', 'chip', app.resume));
+      info.appendChild(meta);
+      left.appendChild(info);
+      row.appendChild(left);
+
+      const href = safeUrl(app.url);
+      if (href) {
+        const link = createEl('a', 'link-a', 'Open');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.addEventListener('click', (e) => e.stopPropagation());
+        row.appendChild(link);
+      }
+
+      listEl.appendChild(row);
+    }
+  }
+
+  function renderApplyRunsList(opts) {
+    const listEl = $('apply-runs-list');
+    if (!listEl) return;
+
+    // Avoid destroying an actively focused verification code input during background 15s sync.
+    if (opts && opts.preserveActiveInputs) {
+      const active = document.activeElement;
+      if (active && listEl.contains(active) && active.tagName === 'INPUT') {
+        return;
+      }
+    }
+
+    listEl.replaceChildren();
+    const runs = (Array.isArray(state.applyRuns) ? state.applyRuns : [])
+      .map(normalizeApplyRun)
+      .filter(Boolean);
+
+    if (!runs.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No apply batch runs yet. Select queued roles above and click "Create & Launch Apply Batch".')
+      );
+      return;
+    }
+
+    const appById = new Map(state.applications.filter((a) => a && a.id).map((a) => [a.id, a]));
+
+    for (const run of runs) {
+      const card = createEl('article', 'apply-run-card');
+
+      const head = createEl('div', 'vault-item-head');
+      const left = createEl('div', 'role-meta');
+      left.appendChild(createEl('strong', 'tabular', run.id));
+      left.appendChild(createEl('span', 'chip', APPLY_MODE_LABELS[run.mode] || run.mode));
+      const runSt = String(run.status || 'created').toLowerCase();
+      const runStCls = runSt === 'completed' ? 'apply-st-confirmed' : runSt === 'paused' ? 'apply-st-code_required' : runSt === 'cancelled' ? 'apply-st-cancelled' : 'apply-st-running';
+      left.appendChild(createEl('span', `policy-badge ${runStCls}`, runSt.toUpperCase()));
+      if (run.updated_at || run.created_at) {
+        left.appendChild(createEl('span', 'card-desc tabular', formatLocalTimestamp(run.updated_at || run.created_at)));
+      }
+      head.appendChild(left);
+
+      const actions = createEl('div', 'inline-actions');
+      if (runSt !== 'completed' && runSt !== 'cancelled') {
+        const startBtn = createEl('button', 'btn btn-primary btn-sm', 'Start / Resume');
+        startBtn.type = 'button';
+        startBtn.addEventListener('click', () => startOrResumeApplyRun(run.id, startBtn));
+        actions.appendChild(startBtn);
+
+        const cancelBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Cancel');
+        cancelBtn.type = 'button';
+        bindTwoClickDelete(cancelBtn, () => cancelApplyRun(run.id, cancelBtn), 'Cancel');
+        actions.appendChild(cancelBtn);
+      }
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      const summaryStrip = createEl('div', 'role-meta');
+      summaryStrip.appendChild(createEl('span', 'pill pill-vault-unlocked tabular', `Confirmed: ${run.confirmed_count}`));
+      summaryStrip.appendChild(createEl('span', 'pill swarm-pill-warn tabular', `Paused: ${run.paused_count}`));
+      summaryStrip.appendChild(createEl('span', 'pill tabular', `Failed / Blocked: ${run.failed_count}`));
+      summaryStrip.appendChild(createEl('span', 'pill tabular', `Total: ${run.total_items}`));
+      card.appendChild(summaryStrip);
+
+      const itemsWrap = createEl('div', 'apply-items-list');
+      for (const item of run.items) {
+        if (!item || typeof item !== 'object') continue;
+        const stKey = String(item.status || 'pending').toLowerCase();
+        const stMeta = APPLY_ITEM_STATUS_META[stKey] || { label: stKey, cls: 'apply-st-pending' };
+        const matchedApp = appById.get(item.opportunity_id) || {};
+        const itemTitle = matchedApp.company
+          ? `${matchedApp.company} — ${matchedApp.role || item.opportunity_id}`
+          : item.opportunity_id || item.id;
+
+        const row = createEl('div', 'apply-item-row');
+        const rowHead = createEl('div', 'vault-item-head');
+        rowHead.appendChild(createEl('span', '', itemTitle));
+
+        const rowRight = createEl('div', 'role-meta');
+        if (item.ats) rowRight.appendChild(createEl('span', 'chip', item.ats));
+        if (item.resume_path) {
+          const shortResume = String(item.resume_path).split('/').pop() || item.resume_path;
+          rowRight.appendChild(createEl('span', 'chip', shortResume));
+        }
+        rowRight.appendChild(createEl('span', `policy-badge ${stMeta.cls}`, stMeta.label));
+        rowHead.appendChild(rowRight);
+        row.appendChild(rowHead);
+
+        if (item.last_message) {
+          row.appendChild(createEl('div', 'card-desc', item.last_message));
+        }
+
+        // Actionable resolution controls by item status
+        if (stKey === 'code_required') {
+          const codeRow = createEl('div', 'apply-code-row');
+          const codeInput = createEl('input', 'search-input apply-code-input');
+          codeInput.type = 'text';
+          codeInput.maxLength = 12;
+          codeInput.placeholder = '8-char code';
+          codeInput.value = state.applyCodeDrafts.get(item.id) || '';
+          codeInput.setAttribute('aria-label', `Verification code for ${itemTitle}`);
+          codeInput.addEventListener('input', () => {
+            state.applyCodeDrafts.set(item.id, codeInput.value);
+          });
+
+          const codeBtn = createEl('button', 'btn btn-primary btn-sm', 'Submit Code & Resume');
+          codeBtn.type = 'button';
+          codeBtn.addEventListener('click', () => {
+            provideApplyVerificationCode(run.id, item.id, codeInput.value, codeBtn);
+          });
+          codeInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              provideApplyVerificationCode(run.id, item.id, codeInput.value, codeBtn);
+            }
+          });
+          codeRow.appendChild(codeInput);
+          codeRow.appendChild(codeBtn);
+          row.appendChild(codeRow);
+        } else if (stKey === 'needs_input') {
+          const missing = parseMissingQuestions(item);
+          const missingList = createEl('div', 'apply-missing-list');
+          const questionsToShow = missing.length ? missing : [item.last_message || 'Unverified ATS custom question'];
+          for (const qText of questionsToShow) {
+            const qRow = createEl('div', 'apply-missing-item');
+            qRow.appendChild(createEl('span', '', qText));
+            const addVaultBtn = createEl('button', 'btn btn-primary btn-sm', 'Add to Answer Vault');
+            addVaultBtn.type = 'button';
+            addVaultBtn.addEventListener('click', () => jumpAddMissingQuestionToAnswerVault(qText));
+            qRow.appendChild(addVaultBtn);
+            missingList.appendChild(qRow);
+          }
+          row.appendChild(missingList);
+        } else if (stKey === 'bot_check') {
+          const botRow = createEl('div', 'inline-actions');
+          botRow.appendChild(createEl('span', 'safety-pill-amber', 'Human verification required — never bypassed'));
+          const manualHref = safeUrl(item.apply_url || matchedApp.url);
+          if (manualHref) {
+            const link = createEl('a', 'btn btn-sm', 'Open Form Manually ↗');
+            link.href = manualHref;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            botRow.appendChild(link);
+          }
+          row.appendChild(botRow);
+        } else if (stKey === 'confirmed') {
+          const confHref = safeUrl(item.confirmation_url || item.apply_url || matchedApp.url);
+          if (confHref) {
+            const link = createEl('a', 'link-a', 'Open Confirmation / Posting ↗');
+            link.href = confHref;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            row.appendChild(link);
+          }
+        }
+
+        itemsWrap.appendChild(row);
+      }
+
+      card.appendChild(itemsWrap);
+      listEl.appendChild(card);
+    }
+  }
+
+  function renderApplyView(opts) {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('apply-static-notice');
+    const liveWrap = $('apply-live-wrap');
+    const profBtn = $('apply-profile-toggle');
+    const refBtn = $('apply-refresh-btn');
+    const countPill = $('apply-count-pill');
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+    if (profBtn) profBtn.classList.toggle('hidden', !isLive);
+    if (refBtn) refBtn.classList.toggle('hidden', !isLive);
+
+    const queuedCount = queuedApplyCandidates().length;
+    if (countPill) {
+      countPill.textContent = String(queuedCount);
+      countPill.classList.toggle('hidden', !isLive || queuedCount === 0);
+    }
+
+    if (!isLive) return;
+
+    renderApplyCapabilitiesStrip();
+    renderApplyCandidates();
+    renderApplyRunsList(opts);
   }
 
   // --- Active Deadlines & Assessments + Dabney.moe B2B CRM -----------------
@@ -3779,7 +4448,7 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, applyRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -3788,6 +4457,7 @@
       fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
@@ -3828,6 +4498,13 @@
     } else {
       state.b2bLeads = [];
       state.b2bSummary = null;
+    }
+    if (applyRes.status === 'fulfilled' && applyRes.value) {
+      state.applyRuns = Array.isArray(applyRes.value.runs) ? applyRes.value.runs : [];
+      state.applyCapabilities = applyRes.value.capabilities || null;
+    } else {
+      state.applyRuns = [];
+      state.applyCapabilities = null;
     }
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
@@ -3905,6 +4582,7 @@
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
       renderDeadlinesSection();
       renderDiscoverView();
+      renderApplyView();
       renderResumesView();
       renderAnswersView();
       renderB2bCrmSection();
@@ -4124,6 +4802,7 @@
     renderCharts();
     renderLedger();
     renderDiscoverView();
+    renderApplyView();
     renderResumesView();
     renderAnswersView();
     renderContracts();
@@ -6691,6 +7370,55 @@
       createB2bLead();
     });
 
+    // Native Browser Apply Queue controls
+    $('apply-refresh-btn').addEventListener('click', fetchApplyRuns);
+
+    $('apply-profile-toggle').addEventListener('click', () => {
+      state.applyProfileOpen = !state.applyProfileOpen;
+      $('apply-profile-panel')?.classList.toggle('hidden', !state.applyProfileOpen);
+      $('apply-profile-toggle')?.setAttribute('aria-expanded', state.applyProfileOpen ? 'true' : 'false');
+      if (state.applyProfileOpen && !state.applyProfileLoaded) {
+        fetchApplyProfile();
+      }
+    });
+
+    $('apply-prof-cancel').addEventListener('click', () => {
+      state.applyProfileOpen = false;
+      $('apply-profile-panel')?.classList.add('hidden');
+      $('apply-profile-toggle')?.setAttribute('aria-expanded', 'false');
+    });
+
+    $('apply-profile-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveApplyProfile();
+    });
+
+    $('apply-search').addEventListener('input', (e) => {
+      state.applyFilters.search = e.target.value;
+      scheduleSaveUiState();
+      renderApplyCandidates();
+    });
+
+    $('apply-ats-filter').addEventListener('change', (e) => {
+      state.applyFilters.ats = e.target.value || 'all';
+      saveUiState();
+      renderApplyCandidates();
+    });
+
+    $('apply-mode-select').addEventListener('change', (e) => {
+      state.applyMode = e.target.value || 'dry_run';
+      saveUiState();
+    });
+
+    $('apply-select-gh9').addEventListener('click', () => selectNextGreenhouseBatch(9));
+
+    $('apply-clear-selection').addEventListener('click', () => {
+      state.applySelectedIds.clear();
+      renderApplyCandidates();
+    });
+
+    $('apply-launch-btn').addEventListener('click', createAndLaunchApplyBatch);
+
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {
       $('demo-bar').classList.add('hidden');
@@ -6890,7 +7618,11 @@
   async function postBrowserViewport(visible) {
     if (!window.__TAURI_INTERNALS__ && !window.__TAURI__) return;
     try {
-      await browserRequest('browser_set_viewport', browserViewportPayload(visible), { path: '/api/browser/viewport', method: 'POST' });
+      const placed = await browserRequest('browser_set_viewport', browserViewportPayload(visible), { path: '/api/browser/viewport', method: 'POST' });
+      if (state.browserAwaitingPage && placed && placed.shown && state.browserUrl) {
+        state.browserAwaitingPage = false;
+        setBrowserStatus(`Injecting scripts on ${state.browserUrl}`, false);
+      }
     } catch (err) {
       setBrowserStatus(err.message || 'Could not place the embedded page', true);
     }
@@ -6914,14 +7646,21 @@
     const url = $('browser-url').value.trim();
     state.browserUrl = url;
     try {
-      await browserRequest('browser_navigate', { url }, {
+      const opened = await browserRequest('browser_navigate', { url }, {
         path: '/api/browser/navigate',
         method: 'POST',
         body: { url },
       });
-      setBrowserStatus(`Injecting scripts on ${url}`, false);
+      if (opened && opened.injected) {
+        state.browserAwaitingPage = false;
+        setBrowserStatus(`Injecting scripts on ${url}`, false);
+      } else {
+        state.browserAwaitingPage = true;
+        setBrowserStatus('The page area is not ready yet.', false);
+      }
       scheduleBrowserViewport();
     } catch (err) {
+      state.browserAwaitingPage = false;
       setBrowserStatus(err.message || 'Navigation failed', true);
     }
   }
@@ -6979,6 +7718,7 @@
     state.browserBuiltin = null;
     state.browserSelectedId = null;
     state.browserLocked = false;
+    state.browserAwaitingPage = false;
     state.browserViewportFrame = 0;
     $('browser-nav-form').addEventListener('submit', openBrowserUrl);
     $('browser-script-form').addEventListener('submit', saveBrowserScript);

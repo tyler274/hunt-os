@@ -12,9 +12,10 @@ use hunt_domain::{
     ReplyApprovalState, RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    AnswerCategory, AnswerStatus, Assessment, AssessmentKind, AssessmentStatus, B2bLead, B2bStage,
-    B2bVertical, CandidateAnswer, ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty,
-    PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
+    AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyMode, ApplyRunItem, Assessment,
+    AssessmentKind, AssessmentStatus, B2bLead, B2bStage, B2bVertical, CandidateAnswer,
+    ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
 };
 
 use crate::server::{
@@ -141,6 +142,7 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
     seed_demo_candidate_answers_if_empty(store)?;
     seed_demo_assessments_if_empty(store)?;
     seed_demo_b2b_leads_if_empty(store)?;
+    seed_demo_apply_run_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1574,5 +1576,92 @@ fn seed_demo_b2b_leads_if_empty(store: &mut SqliteStore) -> Result<(), CliError>
     for row in &demo_rows {
         let _ = store.upsert_b2b_lead(row)?;
     }
+    Ok(())
+}
+
+/// Seeds 1 clearly synthetic zero-PII browser apply orchestration run showcasing all 4 actionable
+/// states (`confirmed`, `needs_input`, `code_required`, `bot_check`) in `--demo` mode.
+fn seed_demo_apply_run_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    if !store.list_apply_runs()?.is_empty() {
+        return Ok(());
+    }
+    let run_id = "demo-apply-run-01";
+    let items = vec![
+        ApplyRunItem {
+            id: "demo-apply-item-1".to_owned(),
+            run_id: run_id.to_owned(),
+            opportunity_id: "solstice-ml-agents-01".to_owned(),
+            company: "Solstice ML".to_owned(),
+            role: "Senior AI Agent Infrastructure Engineer".to_owned(),
+            ats: "greenhouse".to_owned(),
+            apply_url: "https://example.org/jobs/solstice-ml-agents-01".to_owned(),
+            resume_path: "resume-demo-ai-agents.pdf".to_owned(),
+            status: ApplyItemStatus::Confirmed,
+            missing_questions: Vec::new(),
+            provided_code: None,
+            confirmation_url: Some(
+                "https://example.org/jobs/solstice-ml-agents-01/confirmation".to_owned(),
+            ),
+            last_message:
+                "Application confirmed via Greenhouse in demo showcase (1-page PDF verified)."
+                    .to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        ApplyRunItem {
+            id: "demo-apply-item-2".to_owned(),
+            run_id: run_id.to_owned(),
+            opportunity_id: "civic-mesh-web-01".to_owned(),
+            company: "Civic Mesh".to_owned(),
+            role: "Senior Full-Stack & Data Systems Engineer".to_owned(),
+            ats: "greenhouse".to_owned(),
+            apply_url: "https://example.org/jobs/civic-mesh-web-01".to_owned(),
+            resume_path: "resume-demo-cloud-obs.pdf".to_owned(),
+            status: ApplyItemStatus::NeedsInput,
+            missing_questions: vec![
+                "What is your base salary / total compensation expectation for this role?"
+                    .to_owned(),
+            ],
+            provided_code: None,
+            confirmation_url: None,
+            last_message: "Paused on unverified custom question — add to Answer Vault & retry."
+                .to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        ApplyRunItem {
+            id: "demo-apply-item-3".to_owned(),
+            run_id: run_id.to_owned(),
+            opportunity_id: "cinder-storage-eng-01".to_owned(),
+            company: "Cinder Storage".to_owned(),
+            role: "Senior Storage Engine Engineer (Rust)".to_owned(),
+            ats: "lever".to_owned(),
+            apply_url: "https://example.org/jobs/cinder-storage-eng-01".to_owned(),
+            resume_path: "resume-demo-rust-systems.pdf".to_owned(),
+            status: ApplyItemStatus::CodeRequired,
+            missing_questions: Vec::new(),
+            provided_code: None,
+            confirmation_url: None,
+            last_message:
+                "Awaiting 8-character email security verification code — submit code to resume."
+                    .to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        ApplyRunItem {
+            id: "demo-apply-item-4".to_owned(),
+            run_id: run_id.to_owned(),
+            opportunity_id: "aurora-photonics-fpga-01".to_owned(),
+            company: "Aurora Photonics".to_owned(),
+            role: "Senior FPGA & CUDA Acceleration Engineer".to_owned(),
+            ats: "workday".to_owned(),
+            apply_url: "https://example.org/jobs/aurora-photonics-fpga-01".to_owned(),
+            resume_path: "resume-demo-gpu-silicon.pdf".to_owned(),
+            status: ApplyItemStatus::BotCheck,
+            missing_questions: Vec::new(),
+            provided_code: None,
+            confirmation_url: None,
+            last_message: "Human verification required — never bypassed".to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+    ];
+    let _ = store.create_apply_run(run_id, ApplyMode::SubmitVerified, &items)?;
     Ok(())
 }

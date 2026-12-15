@@ -24,10 +24,10 @@ use tokio::runtime::{Builder as RuntimeBuilder, Handle as RuntimeHandle, Runtime
 
 use crate::crypto::encrypt_vault_json;
 use crate::entities::{
-    assessment, b2b_lead, browser_script, candidate_answer, company_policy, email_event,
-    interview_pack, opportunity, practice_attempt, practice_problem, recruiter_lock,
-    recruiter_message, recruiter_thread, schema_migration, self_improvement_proposal,
-    swarm_message,
+    apply_run, apply_run_item, assessment, b2b_lead, browser_script, candidate_answer,
+    company_policy, email_event, interview_pack, opportunity, practice_attempt, practice_problem,
+    recruiter_lock, recruiter_message, recruiter_thread, schema_migration,
+    self_improvement_proposal, swarm_message,
 };
 use crate::migration::{Migrator, MigratorTrait};
 use crate::pii::{validate_public_opportunity, validate_public_text};
@@ -39,6 +39,191 @@ use crate::StoreError;
 
 const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
 static BROWSER_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Execution mode for a native HuntOS browser apply orchestration run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyMode {
+    DryRun,
+    DraftOnly,
+    SubmitVerified,
+}
+
+impl ApplyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DryRun => "dry_run",
+            Self::DraftOnly => "draft_only",
+            Self::SubmitVerified => "submit_verified",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dry_run" => Ok(Self::DryRun),
+            "draft_only" => Ok(Self::DraftOnly),
+            "submit_verified" => Ok(Self::SubmitVerified),
+            other => Err(StoreError::InvalidApplyRun(format!(
+                "invalid apply mode '{other}'; expected dry_run, draft_only, or submit_verified"
+            ))),
+        }
+    }
+}
+
+/// Overall lifecycle state of a browser apply batch run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyRunStatus {
+    Queued,
+    Running,
+    Paused,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+impl ApplyRunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "queued" => Ok(Self::Queued),
+            "running" => Ok(Self::Running),
+            "paused" => Ok(Self::Paused),
+            "completed" => Ok(Self::Completed),
+            "cancelled" => Ok(Self::Cancelled),
+            "failed" => Ok(Self::Failed),
+            other => Err(StoreError::InvalidApplyRun(format!(
+                "invalid apply run status '{other}'; expected queued, running, paused, completed, cancelled, or failed"
+            ))),
+        }
+    }
+}
+
+/// Per-opportunity execution state inside a browser apply batch run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyItemStatus {
+    Pending,
+    PreflightBlocked,
+    Running,
+    DryRunReady,
+    CodeRequired,
+    NeedsInput,
+    BotCheck,
+    Drafted,
+    Confirmed,
+    Failed,
+    Cancelled,
+}
+
+impl ApplyItemStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::PreflightBlocked => "preflight_blocked",
+            Self::Running => "running",
+            Self::DryRunReady => "dry_run_ready",
+            Self::CodeRequired => "code_required",
+            Self::NeedsInput => "needs_input",
+            Self::BotCheck => "bot_check",
+            Self::Drafted => "drafted",
+            Self::Confirmed => "confirmed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pending" | "queued" => Ok(Self::Pending),
+            "preflight_blocked" => Ok(Self::PreflightBlocked),
+            "running" | "in_progress" => Ok(Self::Running),
+            "dry_run_ready" => Ok(Self::DryRunReady),
+            "code_required" => Ok(Self::CodeRequired),
+            "needs_input" => Ok(Self::NeedsInput),
+            "bot_check" => Ok(Self::BotCheck),
+            "drafted" | "draft_ready" => Ok(Self::Drafted),
+            "confirmed" => Ok(Self::Confirmed),
+            "failed" => Ok(Self::Failed),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(StoreError::InvalidApplyRun(format!(
+                "invalid apply item status '{other}'"
+            ))),
+        }
+    }
+
+    pub fn is_paused(self) -> bool {
+        matches!(self, Self::CodeRequired | Self::NeedsInput | Self::BotCheck)
+    }
+
+    pub fn is_failed(self) -> bool {
+        matches!(self, Self::Failed | Self::PreflightBlocked)
+    }
+}
+
+/// Local-only browser apply orchestration batch header stored strictly in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyRun {
+    pub id: String,
+    pub mode: ApplyMode,
+    pub status: ApplyRunStatus,
+    pub total_items: usize,
+    pub confirmed_count: usize,
+    pub paused_count: usize,
+    pub failed_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Local-only per-opportunity item inside a browser apply batch run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyRunItem {
+    pub id: String,
+    pub run_id: String,
+    pub opportunity_id: String,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub role: String,
+    pub ats: String,
+    pub apply_url: String,
+    pub resume_path: String,
+    pub status: ApplyItemStatus,
+    #[serde(default)]
+    pub missing_questions: Vec<String>,
+    pub provided_code: Option<String>,
+    pub confirmation_url: Option<String>,
+    pub last_message: String,
+    pub updated_at: String,
+}
+
+/// Full hydrated browser apply batch run with all ordered items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyRunWithItems {
+    #[serde(flatten)]
+    pub run: ApplyRun,
+    pub items: Vec<ApplyRunItem>,
+}
+
+/// Typed update payload for [`SqliteStore::update_apply_item`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyItemUpdate {
+    pub status: ApplyItemStatus,
+    pub missing_questions: Option<Vec<String>>,
+    pub confirmation_url: Option<String>,
+    pub clear_provided_code: bool,
+    pub last_message: String,
+}
 
 /// Kind of scheduled interview, assessment, or consulting discovery call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2415,6 +2600,421 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Creates a local-only browser apply orchestration batch and all of its items using SeaORM.
+    pub fn create_apply_run(
+        &mut self,
+        run_id: &str,
+        mode: ApplyMode,
+        items: &[ApplyRunItem],
+    ) -> Result<ApplyRunWithItems, StoreError> {
+        let clean_run_id = run_id.trim();
+        if clean_run_id.is_empty() {
+            return Err(StoreError::InvalidApplyRun(
+                "apply run id must be non-empty".to_owned(),
+            ));
+        }
+        if items.is_empty() {
+            return Err(StoreError::InvalidApplyRun(
+                "apply run must contain at least one item".to_owned(),
+            ));
+        }
+
+        let now = now_iso_utc();
+        let (confirmed_count, paused_count, failed_count) = summarize_apply_items(items);
+        let initial_status = if items.iter().any(|i| i.status == ApplyItemStatus::Pending) {
+            ApplyRunStatus::Queued
+        } else if paused_count > 0 {
+            ApplyRunStatus::Paused
+        } else if failed_count == items.len() {
+            ApplyRunStatus::Failed
+        } else {
+            ApplyRunStatus::Completed
+        };
+
+        self.run(async {
+            let run_model = apply_run::ActiveModel {
+                id: Set(clean_run_id.to_owned()),
+                mode: Set(mode.as_str().to_owned()),
+                status: Set(initial_status.as_str().to_owned()),
+                total_items: Set(i64::try_from(items.len()).unwrap_or(i64::MAX)),
+                confirmed_count: Set(i64::try_from(confirmed_count).unwrap_or(i64::MAX)),
+                paused_count: Set(i64::try_from(paused_count).unwrap_or(i64::MAX)),
+                failed_count: Set(i64::try_from(failed_count).unwrap_or(i64::MAX)),
+                created_at: Set(now.clone()),
+                updated_at: Set(now.clone()),
+            };
+            apply_run::Entity::insert(run_model).exec(&self.db).await?;
+
+            for item in items {
+                let missing_json =
+                    serde_json::to_string(&item.missing_questions).map_err(StoreError::Json)?;
+                let item_updated = if item.updated_at.trim().is_empty() {
+                    now.clone()
+                } else {
+                    item.updated_at.trim().to_owned()
+                };
+                let item_model = apply_run_item::ActiveModel {
+                    id: Set(item.id.clone()),
+                    run_id: Set(clean_run_id.to_owned()),
+                    opportunity_id: Set(item.opportunity_id.clone()),
+                    ats: Set(item.ats.clone()),
+                    apply_url: Set(item.apply_url.clone()),
+                    resume_path: Set(item.resume_path.clone()),
+                    status: Set(item.status.as_str().to_owned()),
+                    missing_questions_json: Set(missing_json),
+                    provided_code: Set(item.provided_code.clone()),
+                    confirmation_url: Set(item.confirmation_url.clone()),
+                    last_message: Set(item.last_message.clone()),
+                    updated_at: Set(item_updated),
+                };
+                apply_run_item::Entity::insert(item_model)
+                    .exec(&self.db)
+                    .await?;
+            }
+            Ok::<_, StoreError>(())
+        })?;
+
+        self.get_apply_run(clean_run_id)
+    }
+
+    /// Lists all local-only browser apply runs newest-first, each hydrated with its ordered items.
+    pub fn list_apply_runs(&self) -> Result<Vec<ApplyRunWithItems>, StoreError> {
+        let (runs, all_items, all_opps) = self.run(async {
+            let runs = apply_run::Entity::find()
+                .order_by_desc(apply_run::Column::CreatedAt)
+                .order_by_desc(apply_run::Column::Id)
+                .all(&self.db)
+                .await?;
+            let items = apply_run_item::Entity::find()
+                .order_by_asc(apply_run_item::Column::Id)
+                .all(&self.db)
+                .await?;
+            let opps = opportunity::Entity::find().all(&self.db).await?;
+            Ok::<_, StoreError>((runs, items, opps))
+        })?;
+
+        let opp_meta: BTreeMap<String, (String, String)> = all_opps
+            .into_iter()
+            .map(|o| (o.id, (o.company_name, o.role)))
+            .collect();
+
+        let mut items_by_run: BTreeMap<String, Vec<ApplyRunItem>> = BTreeMap::new();
+        for row in all_items {
+            let (company, role) = opp_meta
+                .get(&row.opportunity_id)
+                .cloned()
+                .unwrap_or_default();
+            let decoded = decode_apply_run_item(row, company, role)?;
+            items_by_run
+                .entry(decoded.run_id.clone())
+                .or_default()
+                .push(decoded);
+        }
+
+        let mut out = Vec::with_capacity(runs.len());
+        for run_row in runs {
+            let items = items_by_run.remove(&run_row.id).unwrap_or_default();
+            out.push(ApplyRunWithItems {
+                run: decode_apply_run(run_row)?,
+                items,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Loads a single browser apply run with all of its items (`ApplyRunNotFound` if absent).
+    pub fn get_apply_run(&self, run_id: &str) -> Result<ApplyRunWithItems, StoreError> {
+        let (run_opt, item_rows, opps) = self.run(async {
+            let run = apply_run::Entity::find_by_id(run_id).one(&self.db).await?;
+            let items = if run.is_some() {
+                apply_run_item::Entity::find()
+                    .filter(apply_run_item::Column::RunId.eq(run_id))
+                    .order_by_asc(apply_run_item::Column::Id)
+                    .all(&self.db)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            let opps = if run.is_some() {
+                opportunity::Entity::find().all(&self.db).await?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, StoreError>((run, items, opps))
+        })?;
+
+        let Some(run_row) = run_opt else {
+            return Err(StoreError::ApplyRunNotFound(run_id.to_owned()));
+        };
+
+        let opp_meta: BTreeMap<String, (String, String)> = opps
+            .into_iter()
+            .map(|o| (o.id, (o.company_name, o.role)))
+            .collect();
+
+        let mut items = Vec::with_capacity(item_rows.len());
+        for row in item_rows {
+            let (company, role) = opp_meta
+                .get(&row.opportunity_id)
+                .cloned()
+                .unwrap_or_default();
+            items.push(decode_apply_run_item(row, company, role)?);
+        }
+
+        Ok(ApplyRunWithItems {
+            run: decode_apply_run(run_row)?,
+            items,
+        })
+    }
+
+    /// Stores a human-supplied email security code on a paused `apply_run_items` row.
+    pub fn set_apply_item_code(
+        &mut self,
+        run_id: &str,
+        item_id: &str,
+        code: &str,
+    ) -> Result<ApplyRunWithItems, StoreError> {
+        let trimmed = code.trim();
+        if trimmed.len() < 4
+            || trimmed.len() > 12
+            || !trimmed.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err(StoreError::InvalidApplyRun(
+                "code must be 4 to 12 ASCII alphanumeric characters".to_owned(),
+            ));
+        }
+
+        let now = now_iso_utc();
+        self.run(async {
+            let run = apply_run::Entity::find_by_id(run_id).one(&self.db).await?;
+            if run.is_none() {
+                return Err(StoreError::ApplyRunNotFound(run_id.to_owned()));
+            }
+            let item = apply_run_item::Entity::find()
+                .filter(apply_run_item::Column::RunId.eq(run_id))
+                .filter(apply_run_item::Column::Id.eq(item_id))
+                .one(&self.db)
+                .await?;
+            let Some(item_row) = item else {
+                return Err(StoreError::ApplyRunItemNotFound {
+                    run_id: run_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                });
+            };
+            let mut active: apply_run_item::ActiveModel = item_row.into();
+            active.provided_code = Set(Some(trimmed.to_owned()));
+            active.last_message = Set("Security code provided; ready to resume.".to_owned());
+            active.updated_at = Set(now.clone());
+            let _ = active.update(&self.db).await?;
+
+            let _ = apply_run::Entity::update_many()
+                .col_expr(apply_run::Column::UpdatedAt, Expr::value(now))
+                .filter(apply_run::Column::Id.eq(run_id))
+                .exec(&self.db)
+                .await?;
+            Ok::<_, StoreError>(())
+        })?;
+
+        self.get_apply_run(run_id)
+    }
+
+    /// Cancels a browser apply run and marks all non-terminal (`pending` / `running` / paused)
+    /// items as `cancelled`.
+    pub fn cancel_apply_run(&mut self, run_id: &str) -> Result<ApplyRunWithItems, StoreError> {
+        let now = now_iso_utc();
+        self.run(async {
+            let run_opt = apply_run::Entity::find_by_id(run_id).one(&self.db).await?;
+            let Some(run_row) = run_opt else {
+                return Err(StoreError::ApplyRunNotFound(run_id.to_owned()));
+            };
+            let items = apply_run_item::Entity::find()
+                .filter(apply_run_item::Column::RunId.eq(run_id))
+                .all(&self.db)
+                .await?;
+
+            let mut confirmed = 0_usize;
+            let mut failed = 0_usize;
+            for item_row in items {
+                let st = ApplyItemStatus::parse(&item_row.status)?;
+                if matches!(
+                    st,
+                    ApplyItemStatus::Pending
+                        | ApplyItemStatus::Running
+                        | ApplyItemStatus::DryRunReady
+                        | ApplyItemStatus::CodeRequired
+                        | ApplyItemStatus::NeedsInput
+                        | ApplyItemStatus::BotCheck
+                ) {
+                    let mut active: apply_run_item::ActiveModel = item_row.into();
+                    active.status = Set(ApplyItemStatus::Cancelled.as_str().to_owned());
+                    active.provided_code = Set(None);
+                    active.last_message = Set("Cancelled by user.".to_owned());
+                    active.updated_at = Set(now.clone());
+                    let _ = active.update(&self.db).await?;
+                } else {
+                    if st == ApplyItemStatus::Confirmed {
+                        confirmed += 1;
+                    }
+                    if st.is_failed() {
+                        failed += 1;
+                    }
+                }
+            }
+
+            let mut active_run: apply_run::ActiveModel = run_row.into();
+            active_run.status = Set(ApplyRunStatus::Cancelled.as_str().to_owned());
+            active_run.confirmed_count = Set(i64::try_from(confirmed).unwrap_or(i64::MAX));
+            active_run.paused_count = Set(0);
+            active_run.failed_count = Set(i64::try_from(failed).unwrap_or(i64::MAX));
+            active_run.updated_at = Set(now);
+            let _ = active_run.update(&self.db).await?;
+            Ok::<_, StoreError>(())
+        })?;
+
+        self.get_apply_run(run_id)
+    }
+
+    /// Updates the status of an existing browser apply run and recomputes item summary counters.
+    pub fn update_apply_run_status(
+        &mut self,
+        run_id: &str,
+        status: ApplyRunStatus,
+    ) -> Result<ApplyRunWithItems, StoreError> {
+        let now = now_iso_utc();
+        self.run(async {
+            let run_opt = apply_run::Entity::find_by_id(run_id).one(&self.db).await?;
+            let Some(run_row) = run_opt else {
+                return Err(StoreError::ApplyRunNotFound(run_id.to_owned()));
+            };
+            let item_rows = apply_run_item::Entity::find()
+                .filter(apply_run_item::Column::RunId.eq(run_id))
+                .all(&self.db)
+                .await?;
+
+            let mut confirmed = 0_usize;
+            let mut paused = 0_usize;
+            let mut failed = 0_usize;
+            for item_row in &item_rows {
+                let st = ApplyItemStatus::parse(&item_row.status)?;
+                if st == ApplyItemStatus::Confirmed {
+                    confirmed += 1;
+                }
+                if st.is_paused() {
+                    paused += 1;
+                }
+                if st.is_failed() {
+                    failed += 1;
+                }
+            }
+
+            let mut active_run: apply_run::ActiveModel = run_row.into();
+            active_run.status = Set(status.as_str().to_owned());
+            active_run.total_items = Set(i64::try_from(item_rows.len()).unwrap_or(i64::MAX));
+            active_run.confirmed_count = Set(i64::try_from(confirmed).unwrap_or(i64::MAX));
+            active_run.paused_count = Set(i64::try_from(paused).unwrap_or(i64::MAX));
+            active_run.failed_count = Set(i64::try_from(failed).unwrap_or(i64::MAX));
+            active_run.updated_at = Set(now);
+            let _ = active_run.update(&self.db).await?;
+            Ok::<_, StoreError>(())
+        })?;
+
+        self.get_apply_run(run_id)
+    }
+
+    /// Updates a single `apply_run_items` row and refreshes its parent run counters.
+    pub fn update_apply_item(
+        &mut self,
+        run_id: &str,
+        item_id: &str,
+        update: &ApplyItemUpdate,
+    ) -> Result<ApplyRunWithItems, StoreError> {
+        let now = now_iso_utc();
+        let missing_json = match update.missing_questions.as_ref() {
+            Some(qs) => Some(serde_json::to_string(qs).map_err(StoreError::Json)?),
+            None => None,
+        };
+
+        self.run(async {
+            let run_opt = apply_run::Entity::find_by_id(run_id).one(&self.db).await?;
+            let Some(run_row) = run_opt else {
+                return Err(StoreError::ApplyRunNotFound(run_id.to_owned()));
+            };
+            let item_opt = apply_run_item::Entity::find()
+                .filter(apply_run_item::Column::RunId.eq(run_id))
+                .filter(apply_run_item::Column::Id.eq(item_id))
+                .one(&self.db)
+                .await?;
+            let Some(item_row) = item_opt else {
+                return Err(StoreError::ApplyRunItemNotFound {
+                    run_id: run_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                });
+            };
+
+            let mut active: apply_run_item::ActiveModel = item_row.into();
+            active.status = Set(update.status.as_str().to_owned());
+            if let Some(json_str) = missing_json {
+                active.missing_questions_json = Set(json_str);
+            }
+            if let Some(ref url) = update.confirmation_url {
+                active.confirmation_url = Set(Some(url.clone()));
+            }
+            if update.clear_provided_code {
+                active.provided_code = Set(None);
+            }
+            active.last_message = Set(update.last_message.clone());
+            active.updated_at = Set(now.clone());
+            let _ = active.update(&self.db).await?;
+
+            let all_items = apply_run_item::Entity::find()
+                .filter(apply_run_item::Column::RunId.eq(run_id))
+                .all(&self.db)
+                .await?;
+
+            let mut confirmed = 0_usize;
+            let mut paused = 0_usize;
+            let mut failed = 0_usize;
+            let mut pending_or_running = 0_usize;
+            for r in &all_items {
+                let st = ApplyItemStatus::parse(&r.status)?;
+                if st == ApplyItemStatus::Confirmed {
+                    confirmed += 1;
+                }
+                if st.is_paused() {
+                    paused += 1;
+                }
+                if st.is_failed() {
+                    failed += 1;
+                }
+                if matches!(st, ApplyItemStatus::Pending | ApplyItemStatus::Running) {
+                    pending_or_running += 1;
+                }
+            }
+
+            let derived_run_status = if pending_or_running > 0 {
+                ApplyRunStatus::Running
+            } else if paused > 0 {
+                ApplyRunStatus::Paused
+            } else if failed > 0 && confirmed == 0 && failed == all_items.len() {
+                ApplyRunStatus::Failed
+            } else {
+                ApplyRunStatus::Completed
+            };
+
+            let mut active_run: apply_run::ActiveModel = run_row.into();
+            active_run.status = Set(derived_run_status.as_str().to_owned());
+            active_run.total_items = Set(i64::try_from(all_items.len()).unwrap_or(i64::MAX));
+            active_run.confirmed_count = Set(i64::try_from(confirmed).unwrap_or(i64::MAX));
+            active_run.paused_count = Set(i64::try_from(paused).unwrap_or(i64::MAX));
+            active_run.failed_count = Set(i64::try_from(failed).unwrap_or(i64::MAX));
+            active_run.updated_at = Set(now);
+            let _ = active_run.update(&self.db).await?;
+            Ok::<_, StoreError>(())
+        })?;
+
+        self.get_apply_run(run_id)
+    }
+
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
     pub fn upsert_recruiter_thread(&mut self, thread: &RecruiterThread) -> Result<(), StoreError> {
         let channel_str = serde_json::to_string(&thread.channel).map_err(StoreError::Json)?;
@@ -3087,6 +3687,66 @@ fn decode_browser_script(row: browser_script::Model) -> Result<BrowserScript, St
         enabled: row.enabled != 0,
         match_pattern: row.match_pattern,
         created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
+
+fn summarize_apply_items(items: &[ApplyRunItem]) -> (usize, usize, usize) {
+    let mut confirmed = 0_usize;
+    let mut paused = 0_usize;
+    let mut failed = 0_usize;
+    for item in items {
+        if item.status == ApplyItemStatus::Confirmed {
+            confirmed += 1;
+        }
+        if item.status.is_paused() {
+            paused += 1;
+        }
+        if item.status.is_failed() {
+            failed += 1;
+        }
+    }
+    (confirmed, paused, failed)
+}
+
+fn decode_apply_run(row: apply_run::Model) -> Result<ApplyRun, StoreError> {
+    Ok(ApplyRun {
+        id: row.id,
+        mode: ApplyMode::parse(&row.mode)?,
+        status: ApplyRunStatus::parse(&row.status)?,
+        total_items: usize::try_from(row.total_items).unwrap_or(0),
+        confirmed_count: usize::try_from(row.confirmed_count).unwrap_or(0),
+        paused_count: usize::try_from(row.paused_count).unwrap_or(0),
+        failed_count: usize::try_from(row.failed_count).unwrap_or(0),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
+
+fn decode_apply_run_item(
+    row: apply_run_item::Model,
+    company: String,
+    role: String,
+) -> Result<ApplyRunItem, StoreError> {
+    let missing_questions: Vec<String> = if row.missing_questions_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&row.missing_questions_json).map_err(StoreError::Json)?
+    };
+    Ok(ApplyRunItem {
+        id: row.id,
+        run_id: row.run_id,
+        opportunity_id: row.opportunity_id,
+        company,
+        role,
+        ats: row.ats,
+        apply_url: row.apply_url,
+        resume_path: row.resume_path,
+        status: ApplyItemStatus::parse(&row.status)?,
+        missing_questions,
+        provided_code: row.provided_code,
+        confirmation_url: row.confirmation_url,
+        last_message: row.last_message,
         updated_at: row.updated_at,
     })
 }
