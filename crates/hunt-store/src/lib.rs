@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod crypto;
+pub mod entities;
+pub mod migration;
 pub mod pii;
 pub mod sqlite;
 pub mod tracker_io;
@@ -15,6 +17,7 @@ pub use crypto::{
     EncryptedVaultEnvelope, VAULT_CIPHER_ID, VAULT_ENVELOPE_VERSION, VAULT_IV_LEN, VAULT_KDF_ID,
     VAULT_PBKDF2_ITERATIONS, VAULT_SALT_LEN,
 };
+pub use migration::Migrator;
 pub use pii::{
     validate_public_opportunity, validate_public_record, validate_public_text,
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
@@ -79,8 +82,8 @@ pub enum StoreError {
     Domain(#[from] DomainError),
     #[error("submission blocked by policy: {0}")]
     Policy(#[from] PolicyViolation),
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    #[error("database error: {0}")]
+    Database(#[from] sea_orm::DbErr),
     #[error("json serialization error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("filesystem error: {0}")]
@@ -1158,5 +1161,185 @@ mod tests {
             store.delete_b2b_lead("lexforge-ai"),
             Err(StoreError::B2bLeadNotFound(_))
         ));
+    }
+
+    #[test]
+    fn seaorm_sqlite_file_reopen_idempotent_upserts_and_nested_tokio_runtime_safety() {
+        let dir = std::env::temp_dir().join(format!(
+            "hunt-store-seaorm-compat-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let db_path = dir.join("hunt.db");
+
+        // 1. Open file DB, verify schema_version == 2, write & idempotently re-upsert records
+        {
+            let mut store = SqliteStore::open(&db_path).expect("open file db");
+            assert_eq!(store.schema_version().expect("schema version"), 2);
+
+            let opp = Opportunity {
+                id: OpportunityId::parse("acme-seaorm-01").expect("id"),
+                company_slug: CompanySlug::parse("acme").expect("slug"),
+                company_name: "Acme".to_owned(),
+                role: "Rust Persistence Engineer".to_owned(),
+                req_id: "REQ-ORM-1".to_owned(),
+                ats: AtsPlatform::Greenhouse,
+                track: RoleTrack::RustAndSystems,
+                kind: OpportunityKind::FullTime {
+                    level: Some("Staff".to_owned()),
+                    compensation_range: None,
+                },
+                location: "US Remote".to_owned(),
+                remote_eligible: true,
+                resume: "resume-rust.pdf".to_owned(),
+                url: "https://example.org/jobs/orm-1".to_owned(),
+                wave: "SeaORM".to_owned(),
+                status: ApplicationStatus::Submitted,
+                applied_date: Some("2026-12-15".to_owned()),
+                submitted_via: SubmittedVia::User1Click,
+                notes: "Initial typed write".to_owned(),
+            };
+            assert_eq!(
+                store.upsert_opportunity(&opp).expect("insert"),
+                UpsertOutcome::Inserted
+            );
+            // Same company + case-insensitive req_id deduplicates via ON CONFLICT update
+            let mut dup = opp.clone();
+            dup.id = OpportunityId::parse("acme-seaorm-dup").expect("dup id");
+            dup.req_id = "req-orm-1".to_owned();
+            dup.notes = "Updated via req_id dedup".to_owned();
+            assert_eq!(
+                store.upsert_opportunity(&dup).expect("dedup update"),
+                UpsertOutcome::Updated
+            );
+            assert_eq!(store.list_opportunities().expect("list").len(), 1);
+            assert_eq!(
+                store
+                    .get_opportunity(&opp.id)
+                    .expect("get original id")
+                    .notes,
+                "Updated via req_id dedup"
+            );
+
+            // Email dedup by message_id
+            let ev = EmailEventRecord {
+                opportunity_id: Some(opp.id.clone()),
+                company_slug: CompanySlug::parse("acme").expect("slug"),
+                received_at_epoch: 1_797_400_000,
+                event: EmailEvent::InterviewInvite {
+                    stage: "Technical Screen".to_owned(),
+                    scheduled_at: None,
+                },
+            };
+            assert!(store
+                .record_email_event_dedup("msg-seaorm-1", &ev)
+                .expect("first insert")
+                .is_some());
+            assert!(store
+                .record_email_event_dedup("msg-seaorm-1", &ev)
+                .expect("dedup skip")
+                .is_none());
+            assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
+
+            // Foreign key check: attempting to append a message to a missing thread fails cleanly
+            let orphan_msg = hunt_domain::RecruiterMessage {
+                id: "orphan-1".to_owned(),
+                company_slug: CompanySlug::parse("acme").expect("slug"),
+                opportunity_id: None,
+                sender_label: "Recruiter".to_owned(),
+                channel: hunt_domain::CommunicationChannel::Email,
+                direction: hunt_domain::MessageDirection::Inbound,
+                subject: Some("Hello".to_owned()),
+                body: "Body".to_owned(),
+                timestamp: "2026-12-15T00:00:00Z".to_owned(),
+                approval_state: hunt_domain::ReplyApprovalState::Draft,
+            };
+            assert!(matches!(
+                store.append_recruiter_message("nonexistent-thread", &orphan_msg),
+                Err(StoreError::ThreadNotFound(_))
+            ));
+        }
+
+        // 2. Reopen existing file DB inside an active Tokio runtime (simulating Tauri v2 desktop!)
+        let outer_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("outer tokio rt");
+        outer_rt.block_on(async {
+            let store = SqliteStore::open(&db_path).expect("reopen inside active tokio runtime");
+            assert_eq!(store.schema_version().expect("schema version"), 2);
+            assert_eq!(store.list_opportunities().expect("list").len(), 1);
+            assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
+
+            let statuses = store.migration_status().expect("migration status");
+            assert_eq!(statuses.len(), 1);
+            assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
+            assert_eq!(statuses[0].1, "Applied");
+            store.migrate_up().expect("idempotent migrate_up");
+        });
+
+        // 3. Test Migrator::up -> Migrator::down -> Migrator::up round-trip AND pre-SeaORM legacy v1 upgrade
+        outer_rt.block_on(async {
+            use crate::migration::MigratorTrait;
+            use sea_orm::{ConnectOptions, ConnectionTrait, Database};
+
+            let mut mem_opts = ConnectOptions::new("sqlite::memory:");
+            mem_opts
+                .max_connections(1)
+                .min_connections(1)
+                .sqlx_logging(false);
+            let db = Database::connect(mem_opts).await.expect("connect mem");
+
+            Migrator::up(&db, None).await.expect("migrator up");
+            let applied = Migrator::get_migration_with_status(&db)
+                .await
+                .expect("status after up");
+            assert_eq!(applied.len(), 1);
+            assert_eq!(applied[0].status().to_string(), "Applied");
+
+            Migrator::down(&db, None).await.expect("migrator down");
+            let pending = Migrator::get_migration_with_status(&db)
+                .await
+                .expect("status after down");
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].status().to_string(), "Pending");
+
+            Migrator::up(&db, None).await.expect("migrator re-up");
+
+            // Simulate a pre-SeaORM v1 SQLite database (no seaql_migrations table, no email_events.message_id)
+            let legacy_path = dir.join("legacy-v1.db");
+            let legacy_opts = {
+                let p = legacy_path.clone();
+                let mut o = ConnectOptions::new("sqlite://legacy.db");
+                o.max_connections(1)
+                    .min_connections(1)
+                    .sqlx_logging(false)
+                    .map_sqlx_sqlite_opts(move |s| s.filename(&p).create_if_missing(true));
+                o
+            };
+            let legacy_db = Database::connect(legacy_opts).await.expect("connect legacy");
+            legacy_db
+                .execute_unprepared(
+                    "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+                     INSERT INTO schema_migrations (version) VALUES (1);
+                     CREATE TABLE email_events (id INTEGER PRIMARY KEY AUTOINCREMENT, opportunity_id TEXT, company_slug TEXT NOT NULL, received_at_epoch INTEGER NOT NULL, event_kind TEXT NOT NULL, payload_json TEXT NOT NULL);",
+                )
+                .await
+                .expect("seed legacy v1 schema");
+            drop(legacy_db);
+
+            // Opening with SqliteStore cleanly runs SeaORM migration, adds message_id, and preserves data!
+            let legacy_store = SqliteStore::open(&legacy_path).expect("upgrade legacy v1 db");
+            assert_eq!(legacy_store.schema_version().expect("version"), 2);
+            assert!(!legacy_store
+                .has_email_message_id("probe-after-upgrade")
+                .expect("message_id column upgraded"));
+            let legacy_statuses = legacy_store.migration_status().expect("legacy status");
+            assert_eq!(legacy_statuses[0].1, "Applied");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

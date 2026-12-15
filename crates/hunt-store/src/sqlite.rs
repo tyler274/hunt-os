@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
@@ -12,10 +13,23 @@ use hunt_domain::{
     RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
     RoleTrack, RollingCap, SubmittedVia,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
+use sea_orm::sqlx::sqlite::SqliteJournalMode;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
+    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
 use serde::{Deserialize, Serialize};
+use tokio::runtime::{Builder as RuntimeBuilder, Handle as RuntimeHandle, Runtime};
 
 use crate::crypto::encrypt_vault_json;
+use crate::entities::{
+    assessment, b2b_lead, browser_script, candidate_answer, company_policy, email_event,
+    interview_pack, opportunity, practice_attempt, practice_problem, recruiter_lock,
+    recruiter_message, recruiter_thread, schema_migration, self_improvement_proposal,
+    swarm_message,
+};
+use crate::migration::{Migrator, MigratorTrait};
 use crate::pii::{validate_public_opportunity, validate_public_text};
 use crate::tracker_io::{
     compute_pipeline_stats, ExportReport, ImportReport, PipelineStats, TrackerApplicationRow,
@@ -23,208 +37,8 @@ use crate::tracker_io::{
 };
 use crate::StoreError;
 
-const MIGRATION_V1: &str = r#"
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS opportunities (
-    id TEXT PRIMARY KEY,
-    company_slug TEXT NOT NULL,
-    company_name TEXT NOT NULL,
-    role TEXT NOT NULL,
-    req_id TEXT NOT NULL,
-    ats TEXT NOT NULL,
-    track TEXT NOT NULL,
-    kind_json TEXT NOT NULL,
-    location TEXT NOT NULL,
-    remote_eligible INTEGER NOT NULL,
-    resume TEXT NOT NULL,
-    url TEXT NOT NULL,
-    wave TEXT NOT NULL,
-    status TEXT NOT NULL,
-    applied_date TEXT,
-    submitted_via TEXT NOT NULL,
-    notes TEXT NOT NULL
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_opportunities_company_req
-    ON opportunities (company_slug, req_id)
-    WHERE req_id <> '';
-
-CREATE TABLE IF NOT EXISTS company_policies (
-    company_slug TEXT PRIMARY KEY,
-    max_applications INTEGER,
-    window_days INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS recruiter_locks (
-    company_slug TEXT PRIMARY KEY,
-    channel TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    active INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS email_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    opportunity_id TEXT,
-    company_slug TEXT NOT NULL,
-    received_at_epoch INTEGER NOT NULL,
-    event_kind TEXT NOT NULL,
-    payload_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS interview_packs (
-    opportunity_id TEXT PRIMARY KEY,
-    company_slug TEXT NOT NULL,
-    resume_artifact TEXT NOT NULL,
-    jd_summary TEXT NOT NULL,
-    company_brief TEXT NOT NULL,
-    prep_topics_json TEXT NOT NULL
-);
-"#;
-
-const MIGRATION_V2_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS recruiter_threads (
-    thread_id TEXT PRIMARY KEY,
-    company_slug TEXT NOT NULL,
-    opportunity_id TEXT,
-    channel TEXT NOT NULL,
-    counterpart_label TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS recruiter_messages (
-    id TEXT PRIMARY KEY,
-    thread_id TEXT NOT NULL REFERENCES recruiter_threads(thread_id) ON DELETE CASCADE,
-    company_slug TEXT NOT NULL,
-    opportunity_id TEXT,
-    sender_label TEXT NOT NULL,
-    channel TEXT NOT NULL,
-    direction TEXT NOT NULL,
-    subject TEXT,
-    body TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    approval_state_json TEXT NOT NULL,
-    seq INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_recruiter_messages_thread_seq
-    ON recruiter_messages (thread_id, seq);
-"#;
-
-const PRACTICE_LAB_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS practice_problems (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    difficulty TEXT NOT NULL,
-    category TEXT NOT NULL,
-    prompt_md TEXT NOT NULL,
-    constraints TEXT NOT NULL,
-    hints_json TEXT NOT NULL,
-    starter_code_python TEXT NOT NULL,
-    starter_code_rust TEXT NOT NULL,
-    starter_code_cpp TEXT NOT NULL,
-    test_cases_json TEXT NOT NULL,
-    source_tag TEXT NOT NULL,
-    created_seq INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS practice_attempts (
-    id TEXT PRIMARY KEY,
-    problem_id TEXT NOT NULL REFERENCES practice_problems(id) ON DELETE CASCADE,
-    language TEXT NOT NULL,
-    passed_tests INTEGER NOT NULL,
-    total_tests INTEGER NOT NULL,
-    runtime_ms INTEGER NOT NULL,
-    notes TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    seq INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_practice_attempts_problem_seq
-    ON practice_attempts (problem_id, seq DESC);
-"#;
-
-const SWARM_HUB_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS swarm_messages (
-    id TEXT PRIMARY KEY,
-    role TEXT NOT NULL,
-    content TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    conversation_id TEXT,
-    created_at TEXT NOT NULL,
-    seq INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_messages_seq
-    ON swarm_messages (seq ASC);
-
-CREATE TABLE IF NOT EXISTS self_improvement_proposals (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    rationale TEXT NOT NULL,
-    target_area TEXT NOT NULL,
-    status TEXT NOT NULL,
-    conversation_id TEXT,
-    created_at TEXT NOT NULL,
-    seq INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_self_improvement_proposals_seq
-    ON self_improvement_proposals (seq DESC);
-"#;
-
-const CANDIDATE_ANSWERS_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS candidate_answers (
-    id TEXT PRIMARY KEY,
-    category TEXT NOT NULL,
-    question_pattern TEXT NOT NULL,
-    answer_text TEXT NOT NULL,
-    status TEXT NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    hit_count INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_candidate_answers_category_status
-    ON candidate_answers (category, status);
-"#;
-
-const DEADLINES_AND_B2B_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS assessments (
-    id TEXT PRIMARY KEY,
-    company TEXT NOT NULL,
-    title TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    due_at TEXT NOT NULL,
-    duration_minutes INTEGER NOT NULL DEFAULT 60,
-    status TEXT NOT NULL,
-    prep_notes TEXT NOT NULL DEFAULT '',
-    url TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_assessments_status_due
-    ON assessments (status, due_at);
-
-CREATE TABLE IF NOT EXISTS b2b_leads (
-    id TEXT PRIMARY KEY,
-    organization TEXT NOT NULL,
-    vertical TEXT NOT NULL,
-    location TEXT NOT NULL DEFAULT '',
-    contact_name TEXT NOT NULL DEFAULT '',
-    contact_channel TEXT NOT NULL DEFAULT '',
-    rate_or_retainer TEXT NOT NULL DEFAULT '',
-    stage TEXT NOT NULL,
-    pitch_angle TEXT NOT NULL DEFAULT '',
-    last_draft TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_b2b_leads_vertical_stage
-    ON b2b_leads (vertical, stage);
-"#;
+const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
+static BROWSER_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Kind of scheduled interview, assessment, or consulting discovery call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -681,22 +495,6 @@ pub struct SelfImprovementProposal {
     pub created_at: String,
 }
 
-const BROWSER_SCRIPT_TABLES: &str = r#"
-CREATE TABLE IF NOT EXISTS browser_scripts (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    language TEXT NOT NULL CHECK (language IN ('js', 'ts')),
-    source TEXT NOT NULL,
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    match_pattern TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-"#;
-
-const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
-static BROWSER_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
-
 /// Difficulty tier for an offline coding practice problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -917,253 +715,209 @@ pub struct EncryptedVaultReport {
     pub iterations: u32,
 }
 
-/// Local-first SQLite store for HuntOS opportunities, policies, email events, and interview packs.
+/// Local-first SQLite store backed by typed SeaORM entities and `sea-orm-migration`.
 #[derive(Debug)]
 pub struct SqliteStore {
-    conn: Connection,
+    db: DatabaseConnection,
+    rt: Option<Runtime>,
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            if RuntimeHandle::try_current().is_ok() {
+                // Dropping a Tokio Runtime directly inside an active async runtime panics;
+                // `shutdown_background()` cleanly tears it down without blocking.
+                rt.shutdown_background();
+            } else {
+                drop(rt);
+            }
+        }
+    }
 }
 
 impl SqliteStore {
-    /// Opens or creates a SQLite database at `path` and applies idempotent schema migrations.
+    /// Opens or creates a SQLite database at `path` and applies idempotent SeaORM migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        if let Some(parent) = path.as_ref().parent() {
+        let db_path = path.as_ref().to_path_buf();
+        if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(StoreError::Io)?;
             }
         }
-        let conn = Connection::open(path).map_err(StoreError::Sqlite)?;
-        let store = Self { conn };
-        store.migrate()?;
-        Ok(store)
+        let mut opts = ConnectOptions::new("sqlite://hunt-os.db");
+        opts.max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |s| {
+                s.filename(&db_path)
+                    .create_if_missing(true)
+                    .foreign_keys(true)
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .busy_timeout(Duration::from_secs(5))
+            });
+        Self::connect_with_options(opts)
     }
 
     /// Opens an isolated in-memory SQLite store (ideal for tests and ephemeral workflows).
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        let conn = Connection::open_in_memory().map_err(StoreError::Sqlite)?;
-        let store = Self { conn };
-        store.migrate()?;
-        Ok(store)
+        let mut opts = ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(|s| s.foreign_keys(true).busy_timeout(Duration::from_secs(5)));
+        Self::connect_with_options(opts)
     }
 
-    fn migrate(&self) -> Result<(), StoreError> {
-        self.conn
-            .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute_batch(MIGRATION_V1)
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (1)",
-                [],
-            )
-            .map_err(StoreError::Sqlite)?;
+    fn connect_with_options(opts: ConnectOptions) -> Result<Self, StoreError> {
+        let rt = RuntimeBuilder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(StoreError::Io)?;
+        let db = run_on_runtime(&rt, async {
+            let db = Database::connect(opts).await?;
+            Migrator::up(&db, None).await?;
+            Ok::<_, StoreError>(db)
+        })?;
+        Ok(Self { db, rt: Some(rt) })
+    }
 
-        self.conn
-            .execute_batch(MIGRATION_V2_TABLES)
-            .map_err(StoreError::Sqlite)?;
+    fn run<F>(&self, fut: F) -> F::Output
+    where
+        F: Future + Send,
+        F::Output: Send,
+    {
+        let rt = self
+            .rt
+            .as_ref()
+            .expect("SqliteStore runtime present while live");
+        run_on_runtime(rt, fut)
+    }
 
-        if !self.table_has_column("email_events", "message_id")? {
-            self.conn
-                .execute("ALTER TABLE email_events ADD COLUMN message_id TEXT", [])
-                .map_err(StoreError::Sqlite)?;
-        }
-        self.conn
-            .execute(
-                r#"
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_email_events_message_id
-                    ON email_events (message_id)
-                    WHERE message_id IS NOT NULL AND message_id <> ''
-                "#,
-                [],
-            )
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (2)",
-                [],
-            )
-            .map_err(StoreError::Sqlite)?;
-
-        self.conn
-            .execute_batch(PRACTICE_LAB_TABLES)
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute_batch(BROWSER_SCRIPT_TABLES)
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute_batch(SWARM_HUB_TABLES)
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute_batch(CANDIDATE_ANSWERS_TABLES)
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute_batch(DEADLINES_AND_B2B_TABLES)
-            .map_err(StoreError::Sqlite)?;
+    /// Applies any pending official SeaORM migrations idempotently via `Migrator::up`.
+    pub fn migrate_up(&self) -> Result<(), StoreError> {
+        self.run(Migrator::up(&self.db, None))?;
         Ok(())
     }
 
-    fn table_has_column(&self, table: &str, column: &str) -> Result<bool, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(StoreError::Sqlite)?;
-        let names = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(StoreError::Sqlite)?;
-        for name in names {
-            if name.map_err(StoreError::Sqlite)? == column {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Returns `(migration_name, status)` pairs tracked by `sea-orm-migration` (`seaql_migrations`).
+    pub fn migration_status(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let items = self.run(Migrator::get_migration_with_status(&self.db))?;
+        Ok(items
+            .into_iter()
+            .map(|m| (m.name().to_owned(), m.status().to_string()))
+            .collect())
     }
 
     /// Returns the highest applied migration version.
     pub fn schema_version(&self) -> Result<u32, StoreError> {
-        let ver: u32 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(ver)
+        let row = self.run(
+            schema_migration::Entity::find()
+                .order_by_desc(schema_migration::Column::Version)
+                .one(&self.db),
+        )?;
+        Ok(row.map_or(0, |m| u32::try_from(m.version).unwrap_or(0)))
     }
 
     /// Deterministic upsert deduplicating on `OpportunityId` OR `(company_slug, req_id)`.
     pub fn upsert_opportunity(&mut self, opp: &Opportunity) -> Result<UpsertOutcome, StoreError> {
-        let existing_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM opportunities WHERE id = ?1",
-                params![opp.id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        let existing_by_req: Option<String> = if existing_id.is_none() && !opp.req_id.is_empty() {
-            self.conn
-                .query_row(
-                    "SELECT id FROM opportunities WHERE company_slug = ?1 AND lower(req_id) = lower(?2)",
-                    params![opp.company_slug.as_str(), &opp.req_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(StoreError::Sqlite)?
-        } else {
-            None
-        };
-
-        let target_id = existing_id
-            .as_deref()
-            .or(existing_by_req.as_deref())
-            .unwrap_or_else(|| opp.id.as_str());
-        let outcome = if existing_id.is_some() || existing_by_req.is_some() {
-            UpsertOutcome::Updated
-        } else {
-            UpsertOutcome::Inserted
-        };
-
         let kind_json = serde_json::to_string(&opp.kind).map_err(StoreError::Json)?;
         let remote_int = i32::from(opp.remote_eligible);
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO opportunities (
-                    id, company_slug, company_name, role, req_id, ats, track, kind_json,
-                    location, remote_eligible, resume, url, wave, status, applied_date,
-                    submitted_via, notes
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                ON CONFLICT(id) DO UPDATE SET
-                    company_slug = excluded.company_slug,
-                    company_name = excluded.company_name,
-                    role = excluded.role,
-                    req_id = excluded.req_id,
-                    ats = excluded.ats,
-                    track = excluded.track,
-                    kind_json = excluded.kind_json,
-                    location = excluded.location,
-                    remote_eligible = excluded.remote_eligible,
-                    resume = excluded.resume,
-                    url = excluded.url,
-                    wave = excluded.wave,
-                    status = excluded.status,
-                    applied_date = excluded.applied_date,
-                    submitted_via = excluded.submitted_via,
-                    notes = excluded.notes
-                "#,
-                params![
-                    target_id,
-                    opp.company_slug.as_str(),
-                    &opp.company_name,
-                    &opp.role,
-                    &opp.req_id,
-                    opp.ats.as_str(),
-                    opp.track.as_str(),
-                    &kind_json,
-                    &opp.location,
-                    remote_int,
-                    &opp.resume,
-                    &opp.url,
-                    &opp.wave,
-                    opp.status.as_tracker_str(),
-                    opp.applied_date.as_deref(),
-                    opp.submitted_via.as_str(),
-                    &opp.notes,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        self.run(async {
+            let existing_id = opportunity::Entity::find_by_id(opp.id.as_str())
+                .one(&self.db)
+                .await?
+                .map(|m| m.id);
 
-        Ok(outcome)
+            let existing_by_req = if existing_id.is_none() && !opp.req_id.is_empty() {
+                opportunity::Entity::find()
+                    .filter(opportunity::Column::CompanySlug.eq(opp.company_slug.as_str()))
+                    .filter(
+                        Expr::expr(Func::lower(Expr::col(opportunity::Column::ReqId)))
+                            .eq(opp.req_id.to_ascii_lowercase()),
+                    )
+                    .one(&self.db)
+                    .await?
+                    .map(|m| m.id)
+            } else {
+                None
+            };
+
+            let target_id = existing_id
+                .as_deref()
+                .or(existing_by_req.as_deref())
+                .unwrap_or_else(|| opp.id.as_str())
+                .to_owned();
+            let outcome = if existing_id.is_some() || existing_by_req.is_some() {
+                UpsertOutcome::Updated
+            } else {
+                UpsertOutcome::Inserted
+            };
+
+            let model = opportunity::ActiveModel {
+                id: Set(target_id),
+                company_slug: Set(opp.company_slug.as_str().to_owned()),
+                company_name: Set(opp.company_name.clone()),
+                role: Set(opp.role.clone()),
+                req_id: Set(opp.req_id.clone()),
+                ats: Set(opp.ats.as_str().to_owned()),
+                track: Set(opp.track.as_str().to_owned()),
+                kind_json: Set(kind_json),
+                location: Set(opp.location.clone()),
+                remote_eligible: Set(remote_int),
+                resume: Set(opp.resume.clone()),
+                url: Set(opp.url.clone()),
+                wave: Set(opp.wave.clone()),
+                status: Set(opp.status.as_tracker_str().to_owned()),
+                applied_date: Set(opp.applied_date.clone()),
+                submitted_via: Set(opp.submitted_via.as_str().to_owned()),
+                notes: Set(opp.notes.clone()),
+            };
+
+            let on_conflict = OnConflict::column(opportunity::Column::Id)
+                .update_columns([
+                    opportunity::Column::CompanySlug,
+                    opportunity::Column::CompanyName,
+                    opportunity::Column::Role,
+                    opportunity::Column::ReqId,
+                    opportunity::Column::Ats,
+                    opportunity::Column::Track,
+                    opportunity::Column::KindJson,
+                    opportunity::Column::Location,
+                    opportunity::Column::RemoteEligible,
+                    opportunity::Column::Resume,
+                    opportunity::Column::Url,
+                    opportunity::Column::Wave,
+                    opportunity::Column::Status,
+                    opportunity::Column::AppliedDate,
+                    opportunity::Column::SubmittedVia,
+                    opportunity::Column::Notes,
+                ])
+                .to_owned();
+
+            opportunity::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db)
+                .await?;
+
+            Ok(outcome)
+        })
     }
 
     pub fn get_opportunity(&self, id: &OpportunityId) -> Result<Opportunity, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                r#"
-                SELECT id, company_slug, company_name, role, req_id, ats, track, kind_json,
-                       location, remote_eligible, resume, url, wave, status, applied_date,
-                       submitted_via, notes
-                FROM opportunities
-                WHERE id = ?1
-                "#,
-                params![id.as_str()],
-                row_to_raw_opportunity,
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        match row {
-            Some(raw) => decode_raw_opportunity(raw),
+        let found = self.run(opportunity::Entity::find_by_id(id.as_str()).one(&self.db))?;
+        match found {
+            Some(model) => decode_opportunity_model(model),
             None => Err(StoreError::NotFound(id.clone())),
         }
     }
 
     pub fn list_opportunities(&self) -> Result<Vec<Opportunity>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, company_slug, company_name, role, req_id, ats, track, kind_json,
-                       location, remote_eligible, resume, url, wave, status, applied_date,
-                       submitted_via, notes
-                FROM opportunities
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], row_to_raw_opportunity)
-            .map_err(StoreError::Sqlite)?;
-
-        let mut out = Vec::new();
-        for item in rows {
-            let raw = item.map_err(StoreError::Sqlite)?;
-            out.push(decode_raw_opportunity(raw)?);
+        let models = self.run(opportunity::Entity::find().all(&self.db))?;
+        let mut out = Vec::with_capacity(models.len());
+        for model in models {
+            out.push(decode_opportunity_model(model)?);
         }
         sort_opportunities(&mut out);
         Ok(out)
@@ -1173,26 +927,14 @@ impl SqliteStore {
         &self,
         company: &CompanySlug,
     ) -> Result<Vec<Opportunity>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, company_slug, company_name, role, req_id, ats, track, kind_json,
-                       location, remote_eligible, resume, url, wave, status, applied_date,
-                       submitted_via, notes
-                FROM opportunities
-                WHERE company_slug = ?1
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map(params![company.as_str()], row_to_raw_opportunity)
-            .map_err(StoreError::Sqlite)?;
-
-        let mut out = Vec::new();
-        for item in rows {
-            let raw = item.map_err(StoreError::Sqlite)?;
-            out.push(decode_raw_opportunity(raw)?);
+        let models = self.run(
+            opportunity::Entity::find()
+                .filter(opportunity::Column::CompanySlug.eq(company.as_str()))
+                .all(&self.db),
+        )?;
+        let mut out = Vec::with_capacity(models.len());
+        for model in models {
+            out.push(decode_opportunity_model(model)?);
         }
         sort_opportunities(&mut out);
         Ok(out)
@@ -1207,86 +949,89 @@ impl SqliteStore {
             ),
             None => (None, None),
         };
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO company_policies (company_slug, max_applications, window_days)
-                VALUES (?1, ?2, ?3)
-                ON CONFLICT(company_slug) DO UPDATE SET
-                    max_applications = excluded.max_applications,
-                    window_days = excluded.window_days
-                "#,
-                params![policy.company().as_str(), max_apps, window_days],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let slug = policy.company().as_str().to_owned();
 
-        match policy.recruiter_lock() {
-            RecruiterLock::Unlocked => {
-                self.conn
-                    .execute(
-                        "DELETE FROM recruiter_locks WHERE company_slug = ?1",
-                        params![policy.company().as_str()],
-                    )
-                    .map_err(StoreError::Sqlite)?;
+        self.run(async {
+            let cap_model = company_policy::ActiveModel {
+                company_slug: Set(slug.clone()),
+                max_applications: Set(max_apps),
+                window_days: Set(window_days),
+            };
+            let cap_conflict = OnConflict::column(company_policy::Column::CompanySlug)
+                .update_columns([
+                    company_policy::Column::MaxApplications,
+                    company_policy::Column::WindowDays,
+                ])
+                .to_owned();
+            company_policy::Entity::insert(cap_model)
+                .on_conflict(cap_conflict)
+                .exec(&self.db)
+                .await?;
+
+            match policy.recruiter_lock() {
+                RecruiterLock::Unlocked => {
+                    recruiter_lock::Entity::delete_by_id(slug)
+                        .exec(&self.db)
+                        .await?;
+                }
+                RecruiterLock::Locked { channel, reason } => {
+                    let lock_model = recruiter_lock::ActiveModel {
+                        company_slug: Set(slug),
+                        channel: Set(channel.as_str().to_owned()),
+                        reason: Set(reason.clone()),
+                        active: Set(1),
+                    };
+                    let lock_conflict = OnConflict::column(recruiter_lock::Column::CompanySlug)
+                        .update_columns([
+                            recruiter_lock::Column::Channel,
+                            recruiter_lock::Column::Reason,
+                            recruiter_lock::Column::Active,
+                        ])
+                        .to_owned();
+                    recruiter_lock::Entity::insert(lock_model)
+                        .on_conflict(lock_conflict)
+                        .exec(&self.db)
+                        .await?;
+                }
             }
-            RecruiterLock::Locked { channel, reason } => {
-                self.conn
-                    .execute(
-                        r#"
-                        INSERT INTO recruiter_locks (company_slug, channel, reason, active)
-                        VALUES (?1, ?2, ?3, 1)
-                        ON CONFLICT(company_slug) DO UPDATE SET
-                            channel = excluded.channel,
-                            reason = excluded.reason,
-                            active = 1
-                        "#,
-                        params![policy.company().as_str(), channel.as_str(), reason],
-                    )
-                    .map_err(StoreError::Sqlite)?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn get_company_policy(
         &self,
         company: &CompanySlug,
     ) -> Result<Option<CompanyPolicy>, StoreError> {
-        let cap_row: Option<(Option<u16>, Option<u16>)> = self
-            .conn
-            .query_row(
-                "SELECT max_applications, window_days FROM company_policies WHERE company_slug = ?1",
-                params![company.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        let lock_row: Option<(String, String, i32)> = self
-            .conn
-            .query_row(
-                "SELECT channel, reason, active FROM recruiter_locks WHERE company_slug = ?1",
-                params![company.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
+        let (cap_row, lock_row) = self.run(async {
+            let cap = company_policy::Entity::find_by_id(company.as_str())
+                .one(&self.db)
+                .await?;
+            let lock = recruiter_lock::Entity::find_by_id(company.as_str())
+                .one(&self.db)
+                .await?;
+            Ok::<_, StoreError>((cap, lock))
+        })?;
 
         if cap_row.is_none() && lock_row.is_none() {
             return Ok(None);
         }
 
         let rolling_cap = match cap_row {
-            Some((Some(max_apps), Some(days))) => {
-                Some(RollingCap::new(max_apps, days).map_err(StoreError::Domain)?)
-            }
-            _ => None,
+            Some(c) => match (c.max_applications, c.window_days) {
+                (Some(max_apps), Some(days)) => {
+                    let max_u16 = u16::try_from(max_apps).unwrap_or(u16::MAX);
+                    let days_u16 = u16::try_from(days).unwrap_or(u16::MAX);
+                    Some(RollingCap::new(max_u16, days_u16).map_err(StoreError::Domain)?)
+                }
+                _ => None,
+            },
+            None => None,
         };
 
         let recruiter_lock = match lock_row {
-            Some((chan_str, reason, active)) if active != 0 => RecruiterLock::Locked {
-                channel: RecruiterChannel::parse(&chan_str).map_err(StoreError::Domain)?,
-                reason,
+            Some(l) if l.active != 0 => RecruiterLock::Locked {
+                channel: RecruiterChannel::parse(&l.channel).map_err(StoreError::Domain)?,
+                reason: l.reason,
             },
             _ => RecruiterLock::Unlocked,
         };
@@ -1330,22 +1075,20 @@ impl SqliteStore {
     pub fn record_email_event(&mut self, record: &EmailEventRecord) -> Result<i64, StoreError> {
         let payload_json = serde_json::to_string(&record.event).map_err(StoreError::Json)?;
         let received_i64 = i64::try_from(record.received_at_epoch).unwrap_or(i64::MAX);
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO email_events (opportunity_id, company_slug, received_at_epoch, event_kind, payload_json)
-                VALUES (?1, ?2, ?3, ?4, ?5)
-                "#,
-                params![
-                    record.opportunity_id.as_ref().map(OpportunityId::as_str),
-                    record.company_slug.as_str(),
-                    received_i64,
-                    record.event.kind_str(),
-                    &payload_json,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(self.conn.last_insert_rowid())
+        let model = email_event::ActiveModel {
+            id: NotSet,
+            opportunity_id: Set(record
+                .opportunity_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned())),
+            company_slug: Set(record.company_slug.as_str().to_owned()),
+            received_at_epoch: Set(received_i64),
+            event_kind: Set(record.event.kind_str().to_owned()),
+            payload_json: Set(payload_json),
+            message_id: Set(None),
+        };
+        let res = self.run(email_event::Entity::insert(model).exec(&self.db))?;
+        Ok(res.last_insert_id)
     }
 
     /// Returns `true` if an inbound email with `message_id` has already been ingested.
@@ -1354,15 +1097,11 @@ impl SqliteStore {
         if trimmed.is_empty() {
             return Ok(false);
         }
-        let exists: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT id FROM email_events WHERE message_id = ?1 LIMIT 1",
-                params![trimmed],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
+        let exists = self.run(
+            email_event::Entity::find()
+                .filter(email_event::Column::MessageId.eq(trimmed))
+                .one(&self.db),
+        )?;
         Ok(exists.is_some())
     }
 
@@ -1379,28 +1118,21 @@ impl SqliteStore {
         }
         let payload_json = serde_json::to_string(&record.event).map_err(StoreError::Json)?;
         let received_i64 = i64::try_from(record.received_at_epoch).unwrap_or(i64::MAX);
-        let msg_id_opt = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
+        let msg_id_opt = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        let model = email_event::ActiveModel {
+            id: NotSet,
+            opportunity_id: Set(record
+                .opportunity_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned())),
+            company_slug: Set(record.company_slug.as_str().to_owned()),
+            received_at_epoch: Set(received_i64),
+            event_kind: Set(record.event.kind_str().to_owned()),
+            payload_json: Set(payload_json),
+            message_id: Set(msg_id_opt),
         };
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO email_events (opportunity_id, company_slug, received_at_epoch, event_kind, payload_json, message_id)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                "#,
-                params![
-                    record.opportunity_id.as_ref().map(OpportunityId::as_str),
-                    record.company_slug.as_str(),
-                    received_i64,
-                    record.event.kind_str(),
-                    &payload_json,
-                    msg_id_opt,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(Some(self.conn.last_insert_rowid()))
+        let res = self.run(email_event::Entity::insert(model).exec(&self.db))?;
+        Ok(Some(res.last_insert_id))
     }
 
     /// Transitions an opportunity's lifecycle status while guaranteeing its original `applied_date`
@@ -1425,7 +1157,7 @@ impl SqliteStore {
             }
         }
         opp.applied_date = original_applied_date;
-        self.upsert_opportunity(&opp)?;
+        let _ = self.upsert_opportunity(&opp)?;
         Ok(opp)
     }
 
@@ -1490,75 +1222,75 @@ impl SqliteStore {
             },
         };
 
-        self.upsert_opportunity(&opp)?;
+        let _ = self.upsert_opportunity(&opp)?;
         Ok(opp)
     }
 
     /// Returns the number of rows currently stored in `practice_problems`.
     pub fn count_practice_problems(&self) -> Result<usize, StoreError> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM practice_problems", [], |row| {
-                row.get(0)
-            })
-            .map_err(StoreError::Sqlite)?;
+        let count = self.run(practice_problem::Entity::find().count(&self.db))?;
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
     /// Lists all offline practice problems ordered by insertion sequence, hydrated with
     /// attempt counts, best score, and solved status.
     pub fn list_practice_problems(&self) -> Result<Vec<PracticeProblem>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT
-                    p.id, p.title, p.difficulty, p.category, p.prompt_md, p.constraints,
-                    p.hints_json, p.starter_code_python, p.starter_code_rust, p.starter_code_cpp,
-                    p.test_cases_json, p.source_tag,
-                    (SELECT COUNT(*) FROM practice_attempts a WHERE a.problem_id = p.id) AS attempt_count,
-                    COALESCE((SELECT MAX(a.passed_tests) FROM practice_attempts a WHERE a.problem_id = p.id), 0) AS best_passed
-                FROM practice_problems p
-                ORDER BY p.created_seq ASC, p.id ASC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], row_to_practice_problem)
-            .map_err(StoreError::Sqlite)?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item.map_err(StoreError::Sqlite)??);
+        let (problems, attempts) = self.run(async {
+            let probs = practice_problem::Entity::find()
+                .order_by_asc(practice_problem::Column::CreatedSeq)
+                .order_by_asc(practice_problem::Column::Id)
+                .all(&self.db)
+                .await?;
+            let atts = practice_attempt::Entity::find().all(&self.db).await?;
+            Ok::<_, StoreError>((probs, atts))
+        })?;
+
+        let mut stats: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for att in &attempts {
+            let entry = stats.entry(att.problem_id.as_str()).or_insert((0, 0));
+            entry.0 += 1;
+            let passed = usize::try_from(att.passed_tests).unwrap_or(0);
+            if passed > entry.1 {
+                entry.1 = passed;
+            }
+        }
+
+        let mut out = Vec::with_capacity(problems.len());
+        for prob in problems {
+            let (attempt_count, best_passed) =
+                stats.get(prob.id.as_str()).copied().unwrap_or((0, 0));
+            out.push(decode_practice_problem(prob, attempt_count, best_passed)?);
         }
         Ok(out)
     }
 
     /// Loads a single practice problem by ID (`StoreError::PracticeProblemNotFound` if absent).
     pub fn get_practice_problem(&self, id: &str) -> Result<PracticeProblem, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT
-                    p.id, p.title, p.difficulty, p.category, p.prompt_md, p.constraints,
-                    p.hints_json, p.starter_code_python, p.starter_code_rust, p.starter_code_cpp,
-                    p.test_cases_json, p.source_tag,
-                    (SELECT COUNT(*) FROM practice_attempts a WHERE a.problem_id = p.id) AS attempt_count,
-                    COALESCE((SELECT MAX(a.passed_tests) FROM practice_attempts a WHERE a.problem_id = p.id), 0) AS best_passed
-                FROM practice_problems p
-                WHERE p.id = ?1
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let found = stmt
-            .query_row(params![id], row_to_practice_problem)
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-        match found {
-            Some(Ok(problem)) => Ok(problem),
-            Some(Err(err)) => Err(err),
-            None => Err(StoreError::PracticeProblemNotFound(id.to_owned())),
-        }
+        let (found, attempts) = self.run(async {
+            let prob = practice_problem::Entity::find_by_id(id)
+                .one(&self.db)
+                .await?;
+            let atts = if prob.is_some() {
+                practice_attempt::Entity::find()
+                    .filter(practice_attempt::Column::ProblemId.eq(id))
+                    .all(&self.db)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, StoreError>((prob, atts))
+        })?;
+
+        let Some(prob) = found else {
+            return Err(StoreError::PracticeProblemNotFound(id.to_owned()));
+        };
+        let attempt_count = attempts.len();
+        let best_passed = attempts
+            .iter()
+            .map(|a| usize::try_from(a.passed_tests).unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        decode_practice_problem(prob, attempt_count, best_passed)
     }
 
     /// Validates and persists a new offline practice problem (builtin or `user_custom`), enforcing
@@ -1658,44 +1390,37 @@ impl SqliteStore {
             suffix += 1;
         }
 
-        let next_seq: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(created_seq), 0) + 1 FROM practice_problems",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::Sqlite)?;
-
         let hints_json = serde_json::to_string(&clean_hints).map_err(StoreError::Json)?;
         let cases_json = serde_json::to_string(&clean_cases).map_err(StoreError::Json)?;
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO practice_problems (
-                    id, title, difficulty, category, prompt_md, constraints, hints_json,
-                    starter_code_python, starter_code_rust, starter_code_cpp,
-                    test_cases_json, source_tag, created_seq
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                "#,
-                params![
-                    &final_id,
-                    title,
-                    input.difficulty.as_str(),
-                    category,
-                    prompt_md,
-                    constraints,
-                    &hints_json,
-                    &input.starter_code_python,
-                    &input.starter_code_rust,
-                    &input.starter_code_cpp,
-                    &cases_json,
-                    source_tag,
-                    next_seq,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        self.run(async {
+            let next_seq = practice_problem::Entity::find()
+                .order_by_desc(practice_problem::Column::CreatedSeq)
+                .one(&self.db)
+                .await?
+                .map_or(0, |m| m.created_seq)
+                + 1;
+
+            let model = practice_problem::ActiveModel {
+                id: Set(final_id.clone()),
+                title: Set(title.to_owned()),
+                difficulty: Set(input.difficulty.as_str().to_owned()),
+                category: Set(category.to_owned()),
+                prompt_md: Set(prompt_md.to_owned()),
+                constraints: Set(constraints.to_owned()),
+                hints_json: Set(hints_json),
+                starter_code_python: Set(input.starter_code_python.clone()),
+                starter_code_rust: Set(input.starter_code_rust.clone()),
+                starter_code_cpp: Set(input.starter_code_cpp.clone()),
+                test_cases_json: Set(cases_json),
+                source_tag: Set(source_tag.to_owned()),
+                created_seq: Set(next_seq),
+            };
+            practice_problem::Entity::insert(model)
+                .exec(&self.db)
+                .await?;
+            Ok::<_, StoreError>(())
+        })?;
 
         self.get_practice_problem(&final_id)
     }
@@ -1709,41 +1434,35 @@ impl SqliteStore {
         }
         validate_public_text("notes", &attempt.notes)?;
 
-        let next_seq: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM practice_attempts WHERE problem_id = ?1",
-                params![&attempt.problem_id],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::Sqlite)?;
-
         let passed_i64 = i64::try_from(attempt.passed_tests).unwrap_or(i64::MAX);
         let total_i64 = i64::try_from(attempt.total_tests).unwrap_or(i64::MAX);
         let runtime_i64 = i64::try_from(attempt.runtime_ms).unwrap_or(i64::MAX);
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO practice_attempts (
-                    id, problem_id, language, passed_tests, total_tests, runtime_ms,
-                    notes, created_at, seq
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                "#,
-                params![
-                    &attempt.id,
-                    &attempt.problem_id,
-                    attempt.language.as_str(),
-                    passed_i64,
-                    total_i64,
-                    runtime_i64,
-                    attempt.notes.trim(),
-                    &attempt.created_at,
-                    next_seq,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(())
+        self.run(async {
+            let next_seq = practice_attempt::Entity::find()
+                .filter(practice_attempt::Column::ProblemId.eq(&attempt.problem_id))
+                .order_by_desc(practice_attempt::Column::Seq)
+                .one(&self.db)
+                .await?
+                .map_or(0, |m| m.seq)
+                + 1;
+
+            let model = practice_attempt::ActiveModel {
+                id: Set(attempt.id.clone()),
+                problem_id: Set(attempt.problem_id.clone()),
+                language: Set(attempt.language.as_str().to_owned()),
+                passed_tests: Set(passed_i64),
+                total_tests: Set(total_i64),
+                runtime_ms: Set(runtime_i64),
+                notes: Set(attempt.notes.trim().to_owned()),
+                created_at: Set(attempt.created_at.clone()),
+                seq: Set(next_seq),
+            };
+            practice_attempt::Entity::insert(model)
+                .exec(&self.db)
+                .await?;
+            Ok(())
+        })
     }
 
     /// Lists recorded attempts for `problem_id` newest-first (`PracticeProblemNotFound` if absent).
@@ -1754,68 +1473,31 @@ impl SqliteStore {
         if !self.practice_problem_exists(problem_id)? {
             return Err(StoreError::PracticeProblemNotFound(problem_id.to_owned()));
         }
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, problem_id, language, passed_tests, total_tests, runtime_ms, notes, created_at
-                FROM practice_attempts
-                WHERE problem_id = ?1
-                ORDER BY seq DESC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map(params![problem_id], |row| {
-                let id: String = row.get(0)?;
-                let problem_id: String = row.get(1)?;
-                let lang_raw: String = row.get(2)?;
-                let passed_i64: i64 = row.get(3)?;
-                let total_i64: i64 = row.get(4)?;
-                let runtime_i64: i64 = row.get(5)?;
-                let notes: String = row.get(6)?;
-                let created_at: String = row.get(7)?;
-                Ok((
-                    id,
-                    problem_id,
-                    lang_raw,
-                    passed_i64,
-                    total_i64,
-                    runtime_i64,
-                    notes,
-                    created_at,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            practice_attempt::Entity::find()
+                .filter(practice_attempt::Column::ProblemId.eq(problem_id))
+                .order_by_desc(practice_attempt::Column::Seq)
+                .all(&self.db),
+        )?;
 
-        let mut out = Vec::new();
-        for item in rows {
-            let (id, problem_id, lang_raw, passed_i64, total_i64, runtime_i64, notes, created_at) =
-                item.map_err(StoreError::Sqlite)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
             out.push(PracticeAttempt {
-                id,
-                problem_id,
-                language: PracticeLanguage::parse(&lang_raw)?,
-                passed_tests: usize::try_from(passed_i64).unwrap_or(0),
-                total_tests: usize::try_from(total_i64).unwrap_or(0),
-                runtime_ms: u64::try_from(runtime_i64).unwrap_or(0),
-                notes,
-                created_at,
+                id: row.id,
+                problem_id: row.problem_id,
+                language: PracticeLanguage::parse(&row.language)?,
+                passed_tests: usize::try_from(row.passed_tests).unwrap_or(0),
+                total_tests: usize::try_from(row.total_tests).unwrap_or(0),
+                runtime_ms: u64::try_from(row.runtime_ms).unwrap_or(0),
+                notes: row.notes,
+                created_at: row.created_at,
             });
         }
         Ok(out)
     }
 
     fn practice_problem_exists(&self, id: &str) -> Result<bool, StoreError> {
-        let found: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM practice_problems WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
+        let found = self.run(practice_problem::Entity::find_by_id(id).one(&self.db))?;
         Ok(found.is_some())
     }
 
@@ -1827,75 +1509,48 @@ impl SqliteStore {
                 "swarm message content must be non-empty".to_owned(),
             ));
         }
-        let next_seq: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM swarm_messages",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::Sqlite)?;
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO swarm_messages (id, role, content, mode, conversation_id, created_at, seq)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                "#,
-                params![
-                    &msg.id,
-                    msg.role.as_str(),
-                    content,
-                    msg.mode.trim(),
-                    msg.conversation_id.as_deref(),
-                    &msg.created_at,
-                    next_seq,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(())
+        self.run(async {
+            let next_seq = swarm_message::Entity::find()
+                .order_by_desc(swarm_message::Column::Seq)
+                .one(&self.db)
+                .await?
+                .map_or(0, |m| m.seq)
+                + 1;
+
+            let model = swarm_message::ActiveModel {
+                id: Set(msg.id.clone()),
+                role: Set(msg.role.as_str().to_owned()),
+                content: Set(content.to_owned()),
+                mode: Set(msg.mode.trim().to_owned()),
+                conversation_id: Set(msg.conversation_id.clone()),
+                created_at: Set(msg.created_at.clone()),
+                seq: Set(next_seq),
+            };
+            swarm_message::Entity::insert(model).exec(&self.db).await?;
+            Ok(())
+        })
     }
 
     /// Lists up to `limit` most recent persisted `swarm_messages` in chronological order.
     pub fn list_swarm_messages(&self, limit: usize) -> Result<Vec<SwarmMessage>, StoreError> {
-        let lim = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, role, content, mode, conversation_id, created_at
-                FROM (
-                    SELECT id, role, content, mode, conversation_id, created_at, seq
-                    FROM swarm_messages
-                    ORDER BY seq DESC
-                    LIMIT ?1
-                )
-                ORDER BY seq ASC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map(params![lim], |row| {
-                let id: String = row.get(0)?;
-                let role_raw: String = row.get(1)?;
-                let content: String = row.get(2)?;
-                let mode: String = row.get(3)?;
-                let conversation_id: Option<String> = row.get(4)?;
-                let created_at: String = row.get(5)?;
-                Ok((id, role_raw, content, mode, conversation_id, created_at))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let lim = u64::try_from(limit.clamp(1, 500)).unwrap_or(100);
+        let mut rows = self.run(
+            swarm_message::Entity::find()
+                .order_by_desc(swarm_message::Column::Seq)
+                .limit(lim)
+                .all(&self.db),
+        )?;
+        rows.reverse();
 
-        let mut out = Vec::new();
-        for item in rows {
-            let (id, role_raw, content, mode, conversation_id, created_at) =
-                item.map_err(StoreError::Sqlite)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
             out.push(SwarmMessage {
-                id,
-                role: SwarmMessageRole::parse(&role_raw)?,
-                content,
-                mode,
-                conversation_id,
-                created_at,
+                id: row.id,
+                role: SwarmMessageRole::parse(&row.role)?,
+                content: row.content,
+                mode: row.mode,
+                conversation_id: row.conversation_id,
+                created_at: row.created_at,
             });
         }
         Ok(out)
@@ -1926,34 +1581,30 @@ impl SqliteStore {
         } else {
             proposal.status.trim()
         };
-        let next_seq: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM self_improvement_proposals",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::Sqlite)?;
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO self_improvement_proposals (
-                    id, title, rationale, target_area, status, conversation_id, created_at, seq
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                "#,
-                params![
-                    &proposal.id,
-                    title,
-                    rationale,
-                    proposal.target_area.as_str(),
-                    status,
-                    proposal.conversation_id.as_deref(),
-                    &proposal.created_at,
-                    next_seq,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        self.run(async {
+            let next_seq = self_improvement_proposal::Entity::find()
+                .order_by_desc(self_improvement_proposal::Column::Seq)
+                .one(&self.db)
+                .await?
+                .map_or(0, |m| m.seq)
+                + 1;
+
+            let model = self_improvement_proposal::ActiveModel {
+                id: Set(proposal.id.clone()),
+                title: Set(title.to_owned()),
+                rationale: Set(rationale.to_owned()),
+                target_area: Set(proposal.target_area.as_str().to_owned()),
+                status: Set(status.to_owned()),
+                conversation_id: Set(proposal.conversation_id.clone()),
+                created_at: Set(proposal.created_at.clone()),
+                seq: Set(next_seq),
+            };
+            self_improvement_proposal::Entity::insert(model)
+                .exec(&self.db)
+                .await?;
+            Ok::<_, StoreError>(())
+        })?;
 
         Ok(SelfImprovementProposal {
             id: proposal.id.clone(),
@@ -1970,49 +1621,22 @@ impl SqliteStore {
     pub fn list_self_improvement_proposals(
         &self,
     ) -> Result<Vec<SelfImprovementProposal>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, title, rationale, target_area, status, conversation_id, created_at
-                FROM self_improvement_proposals
-                ORDER BY seq DESC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let title: String = row.get(1)?;
-                let rationale: String = row.get(2)?;
-                let area_raw: String = row.get(3)?;
-                let status: String = row.get(4)?;
-                let conversation_id: Option<String> = row.get(5)?;
-                let created_at: String = row.get(6)?;
-                Ok((
-                    id,
-                    title,
-                    rationale,
-                    area_raw,
-                    status,
-                    conversation_id,
-                    created_at,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            self_improvement_proposal::Entity::find()
+                .order_by_desc(self_improvement_proposal::Column::Seq)
+                .all(&self.db),
+        )?;
 
-        let mut out = Vec::new();
-        for item in rows {
-            let (id, title, rationale, area_raw, status, conversation_id, created_at) =
-                item.map_err(StoreError::Sqlite)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
             out.push(SelfImprovementProposal {
-                id,
-                title,
-                rationale,
-                target_area: ImprovementTargetArea::parse(&area_raw)?,
-                status,
-                conversation_id,
-                created_at,
+                id: row.id,
+                title: row.title,
+                rationale: row.rationale,
+                target_area: ImprovementTargetArea::parse(&row.target_area)?,
+                status: row.status,
+                conversation_id: row.conversation_id,
+                created_at: row.created_at,
             });
         }
         Ok(out)
@@ -2021,12 +1645,7 @@ impl SqliteStore {
     /// Seeds the 15 highest-frequency recurring ATS question templates when `candidate_answers`
     /// is empty (idempotent: zero-PII, blank `answer_text`, `status = NeedsInput`).
     pub fn seed_default_candidate_answers_if_empty(&mut self) -> Result<usize, StoreError> {
-        let existing: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM candidate_answers", [], |row| {
-                row.get(0)
-            })
-            .map_err(StoreError::Sqlite)?;
+        let existing = self.run(candidate_answer::Entity::find().count(&self.db))?;
         if existing > 0 {
             return Ok(0);
         }
@@ -2163,54 +1782,18 @@ impl SqliteStore {
         category: Option<AnswerCategory>,
         status: Option<AnswerStatus>,
     ) -> Result<(Vec<CandidateAnswer>, AnswerSummary), StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
-                FROM candidate_answers
-                ORDER BY hit_count DESC, id ASC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let cat_raw: String = row.get(1)?;
-                let question_pattern: String = row.get(2)?;
-                let answer_text: String = row.get(3)?;
-                let status_raw: String = row.get(4)?;
-                let notes: String = row.get(5)?;
-                let hit_i64: i64 = row.get(6)?;
-                let updated_at: String = row.get(7)?;
-                Ok((
-                    id,
-                    cat_raw,
-                    question_pattern,
-                    answer_text,
-                    status_raw,
-                    notes,
-                    hit_i64,
-                    updated_at,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            candidate_answer::Entity::find()
+                .order_by_desc(candidate_answer::Column::HitCount)
+                .order_by_asc(candidate_answer::Column::Id)
+                .all(&self.db),
+        )?;
 
         let mut summary = AnswerSummary::default();
         let mut filtered = Vec::new();
-        for item in rows {
-            let (
-                id,
-                cat_raw,
-                question_pattern,
-                answer_text,
-                status_raw,
-                notes,
-                hit_i64,
-                updated_at,
-            ) = item.map_err(StoreError::Sqlite)?;
-            let parsed_cat = AnswerCategory::parse(&cat_raw)?;
-            let parsed_status = AnswerStatus::parse(&status_raw)?;
+        for row in rows {
+            let parsed_cat = AnswerCategory::parse(&row.category)?;
+            let parsed_status = AnswerStatus::parse(&row.status)?;
             summary.total += 1;
             match parsed_status {
                 AnswerStatus::Verified => summary.verified += 1,
@@ -2224,14 +1807,14 @@ impl SqliteStore {
                 continue;
             }
             filtered.push(CandidateAnswer {
-                id,
+                id: row.id,
                 category: parsed_cat,
-                question_pattern,
-                answer_text,
+                question_pattern: row.question_pattern,
+                answer_text: row.answer_text,
                 status: parsed_status,
-                notes,
-                hit_count: u32::try_from(hit_i64).unwrap_or(0),
-                updated_at,
+                notes: row.notes,
+                hit_count: u32::try_from(row.hit_count).unwrap_or(0),
+                updated_at: row.updated_at,
             });
         }
         Ok((filtered, summary))
@@ -2239,58 +1822,17 @@ impl SqliteStore {
 
     /// Loads a single candidate answer by ID (`StoreError::AnswerNotFound` if absent).
     pub fn get_candidate_answer(&self, id: &str) -> Result<CandidateAnswer, StoreError> {
-        let found = self
-            .conn
-            .query_row(
-                r#"
-                SELECT id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
-                FROM candidate_answers
-                WHERE id = ?1
-                "#,
-                params![id],
-                |row| {
-                    let id: String = row.get(0)?;
-                    let cat_raw: String = row.get(1)?;
-                    let question_pattern: String = row.get(2)?;
-                    let answer_text: String = row.get(3)?;
-                    let status_raw: String = row.get(4)?;
-                    let notes: String = row.get(5)?;
-                    let hit_i64: i64 = row.get(6)?;
-                    let updated_at: String = row.get(7)?;
-                    Ok((
-                        id,
-                        cat_raw,
-                        question_pattern,
-                        answer_text,
-                        status_raw,
-                        notes,
-                        hit_i64,
-                        updated_at,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
+        let found = self.run(candidate_answer::Entity::find_by_id(id).one(&self.db))?;
         match found {
-            Some((
-                id,
-                cat_raw,
-                question_pattern,
-                answer_text,
-                status_raw,
-                notes,
-                hit_i64,
-                updated_at,
-            )) => Ok(CandidateAnswer {
-                id,
-                category: AnswerCategory::parse(&cat_raw)?,
-                question_pattern,
-                answer_text,
-                status: AnswerStatus::parse(&status_raw)?,
-                notes,
-                hit_count: u32::try_from(hit_i64).unwrap_or(0),
-                updated_at,
+            Some(row) => Ok(CandidateAnswer {
+                id: row.id,
+                category: AnswerCategory::parse(&row.category)?,
+                question_pattern: row.question_pattern,
+                answer_text: row.answer_text,
+                status: AnswerStatus::parse(&row.status)?,
+                notes: row.notes,
+                hit_count: u32::try_from(row.hit_count).unwrap_or(0),
+                updated_at: row.updated_at,
             }),
             None => Err(StoreError::AnswerNotFound(id.to_owned())),
         }
@@ -2333,33 +1875,33 @@ impl SqliteStore {
             updated_at,
         };
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO candidate_answers (
-                    id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                ON CONFLICT(id) DO UPDATE SET
-                    category = excluded.category,
-                    question_pattern = excluded.question_pattern,
-                    answer_text = excluded.answer_text,
-                    status = excluded.status,
-                    notes = excluded.notes,
-                    hit_count = excluded.hit_count,
-                    updated_at = excluded.updated_at
-                "#,
-                params![
-                    &normalized.id,
-                    normalized.category.as_str(),
-                    &normalized.question_pattern,
-                    &normalized.answer_text,
-                    normalized.status.as_str(),
-                    &normalized.notes,
-                    i64::from(normalized.hit_count),
-                    &normalized.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = candidate_answer::ActiveModel {
+            id: Set(normalized.id.clone()),
+            category: Set(normalized.category.as_str().to_owned()),
+            question_pattern: Set(normalized.question_pattern.clone()),
+            answer_text: Set(normalized.answer_text.clone()),
+            status: Set(normalized.status.as_str().to_owned()),
+            notes: Set(normalized.notes.clone()),
+            hit_count: Set(i64::from(normalized.hit_count)),
+            updated_at: Set(normalized.updated_at.clone()),
+        };
+        let on_conflict = OnConflict::column(candidate_answer::Column::Id)
+            .update_columns([
+                candidate_answer::Column::Category,
+                candidate_answer::Column::QuestionPattern,
+                candidate_answer::Column::AnswerText,
+                candidate_answer::Column::Status,
+                candidate_answer::Column::Notes,
+                candidate_answer::Column::HitCount,
+                candidate_answer::Column::UpdatedAt,
+            ])
+            .to_owned();
+
+        self.run(
+            candidate_answer::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db),
+        )?;
 
         Ok(normalized)
     }
@@ -2403,42 +1945,25 @@ impl SqliteStore {
             current.status,
         )?;
 
-        self.conn
-            .execute(
-                r#"
-                UPDATE candidate_answers
-                SET category = ?2,
-                    question_pattern = ?3,
-                    answer_text = ?4,
-                    status = ?5,
-                    notes = ?6,
-                    hit_count = ?7,
-                    updated_at = ?8
-                WHERE id = ?1
-                "#,
-                params![
-                    &current.id,
-                    current.category.as_str(),
-                    &current.question_pattern,
-                    &current.answer_text,
-                    current.status.as_str(),
-                    &current.notes,
-                    i64::from(current.hit_count),
-                    &current.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = candidate_answer::ActiveModel {
+            id: Set(current.id.clone()),
+            category: Set(current.category.as_str().to_owned()),
+            question_pattern: Set(current.question_pattern.clone()),
+            answer_text: Set(current.answer_text.clone()),
+            status: Set(current.status.as_str().to_owned()),
+            notes: Set(current.notes.clone()),
+            hit_count: Set(i64::from(current.hit_count)),
+            updated_at: Set(current.updated_at.clone()),
+        };
+        let _ = self.run(model.update(&self.db))?;
 
         Ok(current)
     }
 
     /// Deletes a candidate answer by ID (`StoreError::AnswerNotFound` if absent).
     pub fn delete_candidate_answer(&mut self, id: &str) -> Result<(), StoreError> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM candidate_answers WHERE id = ?1", params![id])
-            .map_err(StoreError::Sqlite)?;
-        if deleted == 0 {
+        let res = self.run(candidate_answer::Entity::delete_by_id(id).exec(&self.db))?;
+        if res.rows_affected == 0 {
             return Err(StoreError::AnswerNotFound(id.to_owned()));
         }
         Ok(())
@@ -2447,59 +1972,13 @@ impl SqliteStore {
     /// Lists all local-only assessments sorted active soonest `due_at` first, then completed/skipped,
     /// along with aggregate `AssessmentSummary` counts.
     pub fn list_assessments(&self) -> Result<(Vec<Assessment>, AssessmentSummary), StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
-                FROM assessments
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let company: String = row.get(1)?;
-                let title: String = row.get(2)?;
-                let kind_raw: String = row.get(3)?;
-                let due_at: String = row.get(4)?;
-                let duration_i64: i64 = row.get(5)?;
-                let status_raw: String = row.get(6)?;
-                let prep_notes: String = row.get(7)?;
-                let url: String = row.get(8)?;
-                let updated_at: String = row.get(9)?;
-                Ok((
-                    id,
-                    company,
-                    title,
-                    kind_raw,
-                    due_at,
-                    duration_i64,
-                    status_raw,
-                    prep_notes,
-                    url,
-                    updated_at,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(assessment::Entity::find().all(&self.db))?;
 
         let mut summary = AssessmentSummary::default();
-        let mut assessments = Vec::new();
-        for item in rows {
-            let (
-                id,
-                company,
-                title,
-                kind_raw,
-                due_at,
-                duration_i64,
-                status_raw,
-                prep_notes,
-                url,
-                updated_at,
-            ) = item.map_err(StoreError::Sqlite)?;
-            let kind = AssessmentKind::parse(&kind_raw)?;
-            let status = AssessmentStatus::parse(&status_raw)?;
+        let mut assessments = Vec::with_capacity(rows.len());
+        for row in rows {
+            let kind = AssessmentKind::parse(&row.kind)?;
+            let status = AssessmentStatus::parse(&row.status)?;
             summary.total += 1;
             match status {
                 AssessmentStatus::Upcoming => summary.upcoming += 1,
@@ -2508,16 +1987,16 @@ impl SqliteStore {
                 AssessmentStatus::Skipped => summary.skipped += 1,
             }
             assessments.push(Assessment {
-                id,
-                company,
-                title,
+                id: row.id,
+                company: row.company,
+                title: row.title,
                 kind,
-                due_at,
-                duration_minutes: u32::try_from(duration_i64).unwrap_or(60),
+                due_at: row.due_at,
+                duration_minutes: u32::try_from(row.duration_minutes).unwrap_or(60),
                 status,
-                prep_notes,
-                url,
-                updated_at,
+                prep_notes: row.prep_notes,
+                url: row.url,
+                updated_at: row.updated_at,
             });
         }
 
@@ -2535,86 +2014,39 @@ impl SqliteStore {
 
     /// Loads a single assessment by ID (`StoreError::AssessmentNotFound` if absent).
     pub fn get_assessment(&self, id: &str) -> Result<Assessment, StoreError> {
-        let found = self
-            .conn
-            .query_row(
-                r#"
-                SELECT id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
-                FROM assessments
-                WHERE id = ?1
-                "#,
-                params![id],
-                |row| {
-                    let id: String = row.get(0)?;
-                    let company: String = row.get(1)?;
-                    let title: String = row.get(2)?;
-                    let kind_raw: String = row.get(3)?;
-                    let due_at: String = row.get(4)?;
-                    let duration_i64: i64 = row.get(5)?;
-                    let status_raw: String = row.get(6)?;
-                    let prep_notes: String = row.get(7)?;
-                    let url: String = row.get(8)?;
-                    let updated_at: String = row.get(9)?;
-                    Ok((
-                        id,
-                        company,
-                        title,
-                        kind_raw,
-                        due_at,
-                        duration_i64,
-                        status_raw,
-                        prep_notes,
-                        url,
-                        updated_at,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
+        let found = self.run(assessment::Entity::find_by_id(id).one(&self.db))?;
         match found {
-            Some((
-                id,
-                company,
-                title,
-                kind_raw,
-                due_at,
-                duration_i64,
-                status_raw,
-                prep_notes,
-                url,
-                updated_at,
-            )) => Ok(Assessment {
-                id,
-                company,
-                title,
-                kind: AssessmentKind::parse(&kind_raw)?,
-                due_at,
-                duration_minutes: u32::try_from(duration_i64).unwrap_or(60),
-                status: AssessmentStatus::parse(&status_raw)?,
-                prep_notes,
-                url,
-                updated_at,
+            Some(row) => Ok(Assessment {
+                id: row.id,
+                company: row.company,
+                title: row.title,
+                kind: AssessmentKind::parse(&row.kind)?,
+                due_at: row.due_at,
+                duration_minutes: u32::try_from(row.duration_minutes).unwrap_or(60),
+                status: AssessmentStatus::parse(&row.status)?,
+                prep_notes: row.prep_notes,
+                url: row.url,
+                updated_at: row.updated_at,
             }),
             None => Err(StoreError::AssessmentNotFound(id.to_owned())),
         }
     }
 
     /// Inserts or replaces a local-only `Assessment` after validating required fields and safe URL.
-    pub fn upsert_assessment(&mut self, assessment: &Assessment) -> Result<Assessment, StoreError> {
+    pub fn upsert_assessment(&mut self, item: &Assessment) -> Result<Assessment, StoreError> {
         validate_assessment_invariants(
-            &assessment.company,
-            &assessment.title,
-            &assessment.due_at,
-            assessment.duration_minutes,
-            &assessment.url,
+            &item.company,
+            &item.title,
+            &item.due_at,
+            item.duration_minutes,
+            &item.url,
         )?;
 
-        let clean_id = if assessment.id.trim().is_empty() {
-            let fallback = format!("{}-{}", assessment.company, assessment.title);
+        let clean_id = if item.id.trim().is_empty() {
+            let fallback = format!("{}-{}", item.company, item.title);
             slugify_answer_id(&fallback)
         } else {
-            slugify_answer_id(&assessment.id)
+            slugify_answer_id(&item.id)
         };
         if clean_id.is_empty() {
             return Err(StoreError::InvalidAssessment(
@@ -2622,56 +2054,56 @@ impl SqliteStore {
             ));
         }
 
-        let updated_at = if assessment.updated_at.trim().is_empty() {
+        let updated_at = if item.updated_at.trim().is_empty() {
             now_iso_utc()
         } else {
-            assessment.updated_at.trim().to_owned()
+            item.updated_at.trim().to_owned()
         };
 
         let normalized = Assessment {
             id: clean_id,
-            company: assessment.company.trim().to_owned(),
-            title: assessment.title.trim().to_owned(),
-            kind: assessment.kind,
-            due_at: assessment.due_at.trim().to_owned(),
-            duration_minutes: assessment.duration_minutes,
-            status: assessment.status,
-            prep_notes: assessment.prep_notes.trim().to_owned(),
-            url: assessment.url.trim().to_owned(),
+            company: item.company.trim().to_owned(),
+            title: item.title.trim().to_owned(),
+            kind: item.kind,
+            due_at: item.due_at.trim().to_owned(),
+            duration_minutes: item.duration_minutes,
+            status: item.status,
+            prep_notes: item.prep_notes.trim().to_owned(),
+            url: item.url.trim().to_owned(),
             updated_at,
         };
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO assessments (
-                    id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ON CONFLICT(id) DO UPDATE SET
-                    company = excluded.company,
-                    title = excluded.title,
-                    kind = excluded.kind,
-                    due_at = excluded.due_at,
-                    duration_minutes = excluded.duration_minutes,
-                    status = excluded.status,
-                    prep_notes = excluded.prep_notes,
-                    url = excluded.url,
-                    updated_at = excluded.updated_at
-                "#,
-                params![
-                    &normalized.id,
-                    &normalized.company,
-                    &normalized.title,
-                    normalized.kind.as_str(),
-                    &normalized.due_at,
-                    i64::from(normalized.duration_minutes),
-                    normalized.status.as_str(),
-                    &normalized.prep_notes,
-                    &normalized.url,
-                    &normalized.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = assessment::ActiveModel {
+            id: Set(normalized.id.clone()),
+            company: Set(normalized.company.clone()),
+            title: Set(normalized.title.clone()),
+            kind: Set(normalized.kind.as_str().to_owned()),
+            due_at: Set(normalized.due_at.clone()),
+            duration_minutes: Set(i64::from(normalized.duration_minutes)),
+            status: Set(normalized.status.as_str().to_owned()),
+            prep_notes: Set(normalized.prep_notes.clone()),
+            url: Set(normalized.url.clone()),
+            updated_at: Set(normalized.updated_at.clone()),
+        };
+        let on_conflict = OnConflict::column(assessment::Column::Id)
+            .update_columns([
+                assessment::Column::Company,
+                assessment::Column::Title,
+                assessment::Column::Kind,
+                assessment::Column::DueAt,
+                assessment::Column::DurationMinutes,
+                assessment::Column::Status,
+                assessment::Column::PrepNotes,
+                assessment::Column::Url,
+                assessment::Column::UpdatedAt,
+            ])
+            .to_owned();
+
+        self.run(
+            assessment::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db),
+        )?;
 
         Ok(normalized)
     }
@@ -2723,46 +2155,27 @@ impl SqliteStore {
             &current.url,
         )?;
 
-        self.conn
-            .execute(
-                r#"
-                UPDATE assessments
-                SET company = ?2,
-                    title = ?3,
-                    kind = ?4,
-                    due_at = ?5,
-                    duration_minutes = ?6,
-                    status = ?7,
-                    prep_notes = ?8,
-                    url = ?9,
-                    updated_at = ?10
-                WHERE id = ?1
-                "#,
-                params![
-                    &current.id,
-                    &current.company,
-                    &current.title,
-                    current.kind.as_str(),
-                    &current.due_at,
-                    i64::from(current.duration_minutes),
-                    current.status.as_str(),
-                    &current.prep_notes,
-                    &current.url,
-                    &current.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = assessment::ActiveModel {
+            id: Set(current.id.clone()),
+            company: Set(current.company.clone()),
+            title: Set(current.title.clone()),
+            kind: Set(current.kind.as_str().to_owned()),
+            due_at: Set(current.due_at.clone()),
+            duration_minutes: Set(i64::from(current.duration_minutes)),
+            status: Set(current.status.as_str().to_owned()),
+            prep_notes: Set(current.prep_notes.clone()),
+            url: Set(current.url.clone()),
+            updated_at: Set(current.updated_at.clone()),
+        };
+        let _ = self.run(model.update(&self.db))?;
 
         Ok(current)
     }
 
     /// Deletes an assessment by ID (`StoreError::AssessmentNotFound` if absent).
     pub fn delete_assessment(&mut self, id: &str) -> Result<(), StoreError> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM assessments WHERE id = ?1", params![id])
-            .map_err(StoreError::Sqlite)?;
-        if deleted == 0 {
+        let res = self.run(assessment::Entity::delete_by_id(id).exec(&self.db))?;
+        if res.rows_affected == 0 {
             return Err(StoreError::AssessmentNotFound(id.to_owned()));
         }
         Ok(())
@@ -2775,63 +2188,13 @@ impl SqliteStore {
         vertical: Option<B2bVertical>,
         stage: Option<B2bStage>,
     ) -> Result<(Vec<B2bLead>, B2bLeadSummary), StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, organization, vertical, location, contact_name, contact_channel,
-                       rate_or_retainer, stage, pitch_angle, last_draft, updated_at
-                FROM b2b_leads
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let organization: String = row.get(1)?;
-                let vertical_raw: String = row.get(2)?;
-                let location: String = row.get(3)?;
-                let contact_name: String = row.get(4)?;
-                let contact_channel: String = row.get(5)?;
-                let rate_or_retainer: String = row.get(6)?;
-                let stage_raw: String = row.get(7)?;
-                let pitch_angle: String = row.get(8)?;
-                let last_draft: String = row.get(9)?;
-                let updated_at: String = row.get(10)?;
-                Ok((
-                    id,
-                    organization,
-                    vertical_raw,
-                    location,
-                    contact_name,
-                    contact_channel,
-                    rate_or_retainer,
-                    stage_raw,
-                    pitch_angle,
-                    last_draft,
-                    updated_at,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(b2b_lead::Entity::find().all(&self.db))?;
 
         let mut summary = B2bLeadSummary::default();
         let mut filtered = Vec::new();
-        for item in rows {
-            let (
-                id,
-                organization,
-                vertical_raw,
-                location,
-                contact_name,
-                contact_channel,
-                rate_or_retainer,
-                stage_raw,
-                pitch_angle,
-                last_draft,
-                updated_at,
-            ) = item.map_err(StoreError::Sqlite)?;
-            let parsed_vertical = B2bVertical::parse(&vertical_raw)?;
-            let parsed_stage = B2bStage::parse(&stage_raw)?;
+        for row in rows {
+            let parsed_vertical = B2bVertical::parse(&row.vertical)?;
+            let parsed_stage = B2bStage::parse(&row.stage)?;
             summary.total += 1;
             if parsed_stage.is_active_pipeline() {
                 summary.active_pipeline += 1;
@@ -2850,17 +2213,17 @@ impl SqliteStore {
                 continue;
             }
             filtered.push(B2bLead {
-                id,
-                organization,
+                id: row.id,
+                organization: row.organization,
                 vertical: parsed_vertical,
-                location,
-                contact_name,
-                contact_channel,
-                rate_or_retainer,
+                location: row.location,
+                contact_name: row.contact_name,
+                contact_channel: row.contact_channel,
+                rate_or_retainer: row.rate_or_retainer,
                 stage: parsed_stage,
-                pitch_angle,
-                last_draft,
-                updated_at,
+                pitch_angle: row.pitch_angle,
+                last_draft: row.last_draft,
+                updated_at: row.updated_at,
             });
         }
 
@@ -2881,71 +2244,20 @@ impl SqliteStore {
 
     /// Loads a single B2B lead by ID (`StoreError::B2bLeadNotFound` if absent).
     pub fn get_b2b_lead(&self, id: &str) -> Result<B2bLead, StoreError> {
-        let found = self
-            .conn
-            .query_row(
-                r#"
-                SELECT id, organization, vertical, location, contact_name, contact_channel,
-                       rate_or_retainer, stage, pitch_angle, last_draft, updated_at
-                FROM b2b_leads
-                WHERE id = ?1
-                "#,
-                params![id],
-                |row| {
-                    let id: String = row.get(0)?;
-                    let organization: String = row.get(1)?;
-                    let vertical_raw: String = row.get(2)?;
-                    let location: String = row.get(3)?;
-                    let contact_name: String = row.get(4)?;
-                    let contact_channel: String = row.get(5)?;
-                    let rate_or_retainer: String = row.get(6)?;
-                    let stage_raw: String = row.get(7)?;
-                    let pitch_angle: String = row.get(8)?;
-                    let last_draft: String = row.get(9)?;
-                    let updated_at: String = row.get(10)?;
-                    Ok((
-                        id,
-                        organization,
-                        vertical_raw,
-                        location,
-                        contact_name,
-                        contact_channel,
-                        rate_or_retainer,
-                        stage_raw,
-                        pitch_angle,
-                        last_draft,
-                        updated_at,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
+        let found = self.run(b2b_lead::Entity::find_by_id(id).one(&self.db))?;
         match found {
-            Some((
-                id,
-                organization,
-                vertical_raw,
-                location,
-                contact_name,
-                contact_channel,
-                rate_or_retainer,
-                stage_raw,
-                pitch_angle,
-                last_draft,
-                updated_at,
-            )) => Ok(B2bLead {
-                id,
-                organization,
-                vertical: B2bVertical::parse(&vertical_raw)?,
-                location,
-                contact_name,
-                contact_channel,
-                rate_or_retainer,
-                stage: B2bStage::parse(&stage_raw)?,
-                pitch_angle,
-                last_draft,
-                updated_at,
+            Some(row) => Ok(B2bLead {
+                id: row.id,
+                organization: row.organization,
+                vertical: B2bVertical::parse(&row.vertical)?,
+                location: row.location,
+                contact_name: row.contact_name,
+                contact_channel: row.contact_channel,
+                rate_or_retainer: row.rate_or_retainer,
+                stage: B2bStage::parse(&row.stage)?,
+                pitch_angle: row.pitch_angle,
+                last_draft: row.last_draft,
+                updated_at: row.updated_at,
             }),
             None => Err(StoreError::B2bLeadNotFound(id.to_owned())),
         }
@@ -2991,40 +2303,39 @@ impl SqliteStore {
             updated_at,
         };
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO b2b_leads (
-                    id, organization, vertical, location, contact_name, contact_channel,
-                    rate_or_retainer, stage, pitch_angle, last_draft, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                ON CONFLICT(id) DO UPDATE SET
-                    organization = excluded.organization,
-                    vertical = excluded.vertical,
-                    location = excluded.location,
-                    contact_name = excluded.contact_name,
-                    contact_channel = excluded.contact_channel,
-                    rate_or_retainer = excluded.rate_or_retainer,
-                    stage = excluded.stage,
-                    pitch_angle = excluded.pitch_angle,
-                    last_draft = excluded.last_draft,
-                    updated_at = excluded.updated_at
-                "#,
-                params![
-                    &normalized.id,
-                    &normalized.organization,
-                    normalized.vertical.as_str(),
-                    &normalized.location,
-                    &normalized.contact_name,
-                    &normalized.contact_channel,
-                    &normalized.rate_or_retainer,
-                    normalized.stage.as_str(),
-                    &normalized.pitch_angle,
-                    &normalized.last_draft,
-                    &normalized.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = b2b_lead::ActiveModel {
+            id: Set(normalized.id.clone()),
+            organization: Set(normalized.organization.clone()),
+            vertical: Set(normalized.vertical.as_str().to_owned()),
+            location: Set(normalized.location.clone()),
+            contact_name: Set(normalized.contact_name.clone()),
+            contact_channel: Set(normalized.contact_channel.clone()),
+            rate_or_retainer: Set(normalized.rate_or_retainer.clone()),
+            stage: Set(normalized.stage.as_str().to_owned()),
+            pitch_angle: Set(normalized.pitch_angle.clone()),
+            last_draft: Set(normalized.last_draft.clone()),
+            updated_at: Set(normalized.updated_at.clone()),
+        };
+        let on_conflict = OnConflict::column(b2b_lead::Column::Id)
+            .update_columns([
+                b2b_lead::Column::Organization,
+                b2b_lead::Column::Vertical,
+                b2b_lead::Column::Location,
+                b2b_lead::Column::ContactName,
+                b2b_lead::Column::ContactChannel,
+                b2b_lead::Column::RateOrRetainer,
+                b2b_lead::Column::Stage,
+                b2b_lead::Column::PitchAngle,
+                b2b_lead::Column::LastDraft,
+                b2b_lead::Column::UpdatedAt,
+            ])
+            .to_owned();
+
+        self.run(
+            b2b_lead::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db),
+        )?;
 
         Ok(normalized)
     }
@@ -3077,48 +2388,28 @@ impl SqliteStore {
             ));
         }
 
-        self.conn
-            .execute(
-                r#"
-                UPDATE b2b_leads
-                SET organization = ?2,
-                    vertical = ?3,
-                    location = ?4,
-                    contact_name = ?5,
-                    contact_channel = ?6,
-                    rate_or_retainer = ?7,
-                    stage = ?8,
-                    pitch_angle = ?9,
-                    last_draft = ?10,
-                    updated_at = ?11
-                WHERE id = ?1
-                "#,
-                params![
-                    &current.id,
-                    &current.organization,
-                    current.vertical.as_str(),
-                    &current.location,
-                    &current.contact_name,
-                    &current.contact_channel,
-                    &current.rate_or_retainer,
-                    current.stage.as_str(),
-                    &current.pitch_angle,
-                    &current.last_draft,
-                    &current.updated_at,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = b2b_lead::ActiveModel {
+            id: Set(current.id.clone()),
+            organization: Set(current.organization.clone()),
+            vertical: Set(current.vertical.as_str().to_owned()),
+            location: Set(current.location.clone()),
+            contact_name: Set(current.contact_name.clone()),
+            contact_channel: Set(current.contact_channel.clone()),
+            rate_or_retainer: Set(current.rate_or_retainer.clone()),
+            stage: Set(current.stage.as_str().to_owned()),
+            pitch_angle: Set(current.pitch_angle.clone()),
+            last_draft: Set(current.last_draft.clone()),
+            updated_at: Set(current.updated_at.clone()),
+        };
+        let _ = self.run(model.update(&self.db))?;
 
         Ok(current)
     }
 
     /// Deletes a B2B lead by ID (`StoreError::B2bLeadNotFound` if absent).
     pub fn delete_b2b_lead(&mut self, id: &str) -> Result<(), StoreError> {
-        let deleted = self
-            .conn
-            .execute("DELETE FROM b2b_leads WHERE id = ?1", params![id])
-            .map_err(StoreError::Sqlite)?;
-        if deleted == 0 {
+        let res = self.run(b2b_lead::Entity::delete_by_id(id).exec(&self.db))?;
+        if res.rows_affected == 0 {
             return Err(StoreError::B2bLeadNotFound(id.to_owned()));
         }
         Ok(())
@@ -3127,27 +2418,37 @@ impl SqliteStore {
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
     pub fn upsert_recruiter_thread(&mut self, thread: &RecruiterThread) -> Result<(), StoreError> {
         let channel_str = serde_json::to_string(&thread.channel).map_err(StoreError::Json)?;
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO recruiter_threads (
-                    thread_id, company_slug, opportunity_id, channel, counterpart_label
-                ) VALUES (?1, ?2, ?3, ?4, ?5)
-                ON CONFLICT(thread_id) DO UPDATE SET
-                    company_slug = excluded.company_slug,
-                    opportunity_id = COALESCE(excluded.opportunity_id, recruiter_threads.opportunity_id),
-                    channel = excluded.channel,
-                    counterpart_label = excluded.counterpart_label
-                "#,
-                params![
-                    &thread.thread_id,
-                    thread.company_slug.as_str(),
-                    thread.opportunity_id.as_ref().map(OpportunityId::as_str),
-                    &channel_str,
-                    &thread.counterpart_label,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        self.run(async {
+            let existing = recruiter_thread::Entity::find_by_id(&thread.thread_id)
+                .one(&self.db)
+                .await?;
+            let effective_opp_id = thread
+                .opportunity_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned())
+                .or_else(|| existing.and_then(|e| e.opportunity_id));
+
+            let model = recruiter_thread::ActiveModel {
+                thread_id: Set(thread.thread_id.clone()),
+                company_slug: Set(thread.company_slug.as_str().to_owned()),
+                opportunity_id: Set(effective_opp_id),
+                channel: Set(channel_str),
+                counterpart_label: Set(thread.counterpart_label.clone()),
+            };
+            let on_conflict = OnConflict::column(recruiter_thread::Column::ThreadId)
+                .update_columns([
+                    recruiter_thread::Column::CompanySlug,
+                    recruiter_thread::Column::OpportunityId,
+                    recruiter_thread::Column::Channel,
+                    recruiter_thread::Column::CounterpartLabel,
+                ])
+                .to_owned();
+            recruiter_thread::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db)
+                .await?;
+            Ok::<_, StoreError>(())
+        })?;
 
         for msg in &thread.messages {
             self.append_recruiter_message(&thread.thread_id, msg)?;
@@ -3161,80 +2462,69 @@ impl SqliteStore {
         thread_id: &str,
         msg: &RecruiterMessage,
     ) -> Result<(), StoreError> {
-        let thread_exists: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT thread_id FROM recruiter_threads WHERE thread_id = ?1",
-                params![thread_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-        if thread_exists.is_none() {
-            return Err(StoreError::ThreadNotFound(thread_id.to_owned()));
-        }
-
-        let existing_seq: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT seq FROM recruiter_messages WHERE id = ?1",
-                params![&msg.id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        let seq = match existing_seq {
-            Some(s) => s,
-            None => self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM recruiter_messages WHERE thread_id = ?1",
-                    params![thread_id],
-                    |row| row.get(0),
-                )
-                .map_err(StoreError::Sqlite)?,
-        };
-
         let channel_json = serde_json::to_string(&msg.channel).map_err(StoreError::Json)?;
         let direction_json = serde_json::to_string(&msg.direction).map_err(StoreError::Json)?;
         let approval_json = serde_json::to_string(&msg.approval_state).map_err(StoreError::Json)?;
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO recruiter_messages (
-                    id, thread_id, company_slug, opportunity_id, sender_label,
-                    channel, direction, subject, body, timestamp, approval_state_json, seq
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                ON CONFLICT(id) DO UPDATE SET
-                    company_slug = excluded.company_slug,
-                    opportunity_id = excluded.opportunity_id,
-                    sender_label = excluded.sender_label,
-                    channel = excluded.channel,
-                    direction = excluded.direction,
-                    subject = excluded.subject,
-                    body = excluded.body,
-                    timestamp = excluded.timestamp,
-                    approval_state_json = excluded.approval_state_json
-                "#,
-                params![
-                    &msg.id,
-                    thread_id,
-                    msg.company_slug.as_str(),
-                    msg.opportunity_id.as_ref().map(OpportunityId::as_str),
-                    &msg.sender_label,
-                    &channel_json,
-                    &direction_json,
-                    msg.subject.as_deref(),
-                    &msg.body,
-                    &msg.timestamp,
-                    &approval_json,
-                    seq,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
-        Ok(())
+        self.run(async {
+            let thread_exists = recruiter_thread::Entity::find_by_id(thread_id)
+                .one(&self.db)
+                .await?;
+            if thread_exists.is_none() {
+                return Err(StoreError::ThreadNotFound(thread_id.to_owned()));
+            }
+
+            let existing_seq = recruiter_message::Entity::find_by_id(&msg.id)
+                .one(&self.db)
+                .await?
+                .map(|m| m.seq);
+
+            let seq = match existing_seq {
+                Some(s) => s,
+                None => {
+                    recruiter_message::Entity::find()
+                        .filter(recruiter_message::Column::ThreadId.eq(thread_id))
+                        .order_by_desc(recruiter_message::Column::Seq)
+                        .one(&self.db)
+                        .await?
+                        .map_or(0, |m| m.seq)
+                        + 1
+                }
+            };
+
+            let model = recruiter_message::ActiveModel {
+                id: Set(msg.id.clone()),
+                thread_id: Set(thread_id.to_owned()),
+                company_slug: Set(msg.company_slug.as_str().to_owned()),
+                opportunity_id: Set(msg.opportunity_id.as_ref().map(|id| id.as_str().to_owned())),
+                sender_label: Set(msg.sender_label.clone()),
+                channel: Set(channel_json),
+                direction: Set(direction_json),
+                subject: Set(msg.subject.clone()),
+                body: Set(msg.body.clone()),
+                timestamp: Set(msg.timestamp.clone()),
+                approval_state_json: Set(approval_json),
+                seq: Set(seq),
+            };
+            let on_conflict = OnConflict::column(recruiter_message::Column::Id)
+                .update_columns([
+                    recruiter_message::Column::CompanySlug,
+                    recruiter_message::Column::OpportunityId,
+                    recruiter_message::Column::SenderLabel,
+                    recruiter_message::Column::Channel,
+                    recruiter_message::Column::Direction,
+                    recruiter_message::Column::Subject,
+                    recruiter_message::Column::Body,
+                    recruiter_message::Column::Timestamp,
+                    recruiter_message::Column::ApprovalStateJson,
+                ])
+                .to_owned();
+            recruiter_message::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db)
+                .await?;
+            Ok(())
+        })
     }
 
     /// Updates the `ReplyApprovalState` of a persisted recruiter message.
@@ -3245,14 +2535,17 @@ impl SqliteStore {
         state: &ReplyApprovalState,
     ) -> Result<(), StoreError> {
         let approval_json = serde_json::to_string(state).map_err(StoreError::Json)?;
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE recruiter_messages SET approval_state_json = ?1 WHERE thread_id = ?2 AND id = ?3",
-                params![&approval_json, thread_id, message_id],
-            )
-            .map_err(StoreError::Sqlite)?;
-        if updated == 0 {
+        let res = self.run(
+            recruiter_message::Entity::update_many()
+                .col_expr(
+                    recruiter_message::Column::ApprovalStateJson,
+                    Expr::value(approval_json),
+                )
+                .filter(recruiter_message::Column::ThreadId.eq(thread_id))
+                .filter(recruiter_message::Column::Id.eq(message_id))
+                .exec(&self.db),
+        )?;
+        if res.rows_affected == 0 {
             return Err(StoreError::MessageNotFound {
                 thread_id: thread_id.to_owned(),
                 message_id: message_id.to_owned(),
@@ -3263,67 +2556,57 @@ impl SqliteStore {
 
     /// Fetches a unified recruiter thread and all its messages in chronological sequence order.
     pub fn get_recruiter_thread(&self, thread_id: &str) -> Result<RecruiterThread, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                r#"
-                SELECT thread_id, company_slug, opportunity_id, channel, counterpart_label
-                FROM recruiter_threads
-                WHERE thread_id = ?1
-                "#,
-                params![thread_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        let Some((tid, comp_str, opp_opt, channel_json, counterpart_label)) = row else {
+        let found = self.run(recruiter_thread::Entity::find_by_id(thread_id).one(&self.db))?;
+        let Some(row) = found else {
             return Err(StoreError::ThreadNotFound(thread_id.to_owned()));
         };
 
-        let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
-        let opportunity_id = match opp_opt {
+        let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
+        let opportunity_id = match row.opportunity_id {
             Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
             None => None,
         };
         let channel: CommunicationChannel =
-            serde_json::from_str(&channel_json).map_err(StoreError::Json)?;
-        let messages = self.list_messages_for_thread(&tid)?;
+            serde_json::from_str(&row.channel).map_err(StoreError::Json)?;
+        let messages = self.list_messages_for_thread(&row.thread_id)?;
 
         Ok(RecruiterThread {
-            thread_id: tid,
+            thread_id: row.thread_id,
             company_slug,
             opportunity_id,
             channel,
-            counterpart_label,
+            counterpart_label: row.counterpart_label,
             messages,
         })
     }
 
     /// Lists all persisted recruiter threads across Email and LinkedIn channels.
     pub fn list_recruiter_threads(&self) -> Result<Vec<RecruiterThread>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT thread_id FROM recruiter_threads ORDER BY company_slug ASC, thread_id ASC",
-            )
-            .map_err(StoreError::Sqlite)?;
-        let ids = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            recruiter_thread::Entity::find()
+                .order_by_asc(recruiter_thread::Column::CompanySlug)
+                .order_by_asc(recruiter_thread::Column::ThreadId)
+                .all(&self.db),
+        )?;
 
-        let mut threads = Vec::new();
-        for id_res in ids {
-            let tid = id_res.map_err(StoreError::Sqlite)?;
-            threads.push(self.get_recruiter_thread(&tid)?);
+        let mut threads = Vec::with_capacity(rows.len());
+        for row in rows {
+            let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
+            let opportunity_id = match row.opportunity_id {
+                Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
+                None => None,
+            };
+            let channel: CommunicationChannel =
+                serde_json::from_str(&row.channel).map_err(StoreError::Json)?;
+            let messages = self.list_messages_for_thread(&row.thread_id)?;
+            threads.push(RecruiterThread {
+                thread_id: row.thread_id,
+                company_slug,
+                opportunity_id,
+                channel,
+                counterpart_label: row.counterpart_label,
+                messages,
+            });
         }
         Ok(threads)
     }
@@ -3332,73 +2615,37 @@ impl SqliteStore {
         &self,
         thread_id: &str,
     ) -> Result<Vec<RecruiterMessage>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT id, company_slug, opportunity_id, sender_label, channel, direction,
-                       subject, body, timestamp, approval_state_json
-                FROM recruiter_messages
-                WHERE thread_id = ?1
-                ORDER BY seq ASC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            recruiter_message::Entity::find()
+                .filter(recruiter_message::Column::ThreadId.eq(thread_id))
+                .order_by_asc(recruiter_message::Column::Seq)
+                .all(&self.db),
+        )?;
 
-        let rows = stmt
-            .query_map(params![thread_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, String>(9)?,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
-
-        let mut messages = Vec::new();
-        for item in rows {
-            let (
-                id,
-                comp_str,
-                opp_opt,
-                sender_label,
-                channel_json,
-                direction_json,
-                subject,
-                body,
-                timestamp,
-                approval_json,
-            ) = item.map_err(StoreError::Sqlite)?;
-
-            let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
-            let opportunity_id = match opp_opt {
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in rows {
+            let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
+            let opportunity_id = match row.opportunity_id {
                 Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
                 None => None,
             };
             let channel: CommunicationChannel =
-                serde_json::from_str(&channel_json).map_err(StoreError::Json)?;
+                serde_json::from_str(&row.channel).map_err(StoreError::Json)?;
             let direction: MessageDirection =
-                serde_json::from_str(&direction_json).map_err(StoreError::Json)?;
+                serde_json::from_str(&row.direction).map_err(StoreError::Json)?;
             let approval_state: ReplyApprovalState =
-                serde_json::from_str(&approval_json).map_err(StoreError::Json)?;
+                serde_json::from_str(&row.approval_state_json).map_err(StoreError::Json)?;
 
             messages.push(RecruiterMessage {
-                id,
+                id: row.id,
                 company_slug,
                 opportunity_id,
-                sender_label,
+                sender_label: row.sender_label,
                 channel,
                 direction,
-                subject,
-                body,
-                timestamp,
+                subject: row.subject,
+                body: row.body,
+                timestamp: row.timestamp,
                 approval_state,
             });
         }
@@ -3409,42 +2656,27 @@ impl SqliteStore {
         &self,
         company: &CompanySlug,
     ) -> Result<Vec<EmailEventRecord>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT opportunity_id, company_slug, received_at_epoch, payload_json
-                FROM email_events
-                WHERE company_slug = ?1
-                ORDER BY received_at_epoch DESC, id DESC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map(params![company.as_str()], |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
+        let rows = self.run(
+            email_event::Entity::find()
+                .filter(email_event::Column::CompanySlug.eq(company.as_str()))
+                .order_by_desc(email_event::Column::ReceivedAtEpoch)
+                .order_by_desc(email_event::Column::Id)
+                .all(&self.db),
+        )?;
 
-        let mut out = Vec::new();
-        for item in rows {
-            let (opp_id, comp_str, ts, payload_json) = item.map_err(StoreError::Sqlite)?;
-            let opportunity_id = match opp_id {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let opportunity_id = match row.opportunity_id {
                 Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
                 None => None,
             };
-            let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
+            let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
             let event: EmailEvent =
-                serde_json::from_str(&payload_json).map_err(StoreError::Json)?;
+                serde_json::from_str(&row.payload_json).map_err(StoreError::Json)?;
             out.push(EmailEventRecord {
                 opportunity_id,
                 company_slug,
-                received_at_epoch: u64::try_from(ts).unwrap_or(0),
+                received_at_epoch: u64::try_from(row.received_at_epoch).unwrap_or(0),
                 event,
             });
         }
@@ -3453,116 +2685,49 @@ impl SqliteStore {
 
     pub fn upsert_interview_pack(&mut self, pack: &InterviewPack) -> Result<(), StoreError> {
         let topics_json = serde_json::to_string(&pack.prep_topics).map_err(StoreError::Json)?;
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO interview_packs (
-                    opportunity_id, company_slug, resume_artifact, jd_summary, company_brief, prep_topics_json
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                ON CONFLICT(opportunity_id) DO UPDATE SET
-                    company_slug = excluded.company_slug,
-                    resume_artifact = excluded.resume_artifact,
-                    jd_summary = excluded.jd_summary,
-                    company_brief = excluded.company_brief,
-                    prep_topics_json = excluded.prep_topics_json
-                "#,
-                params![
-                    pack.opportunity_id.as_str(),
-                    pack.company_slug.as_str(),
-                    &pack.resume_artifact,
-                    &pack.jd_summary,
-                    &pack.company_brief,
-                    &topics_json,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+        let model = interview_pack::ActiveModel {
+            opportunity_id: Set(pack.opportunity_id.as_str().to_owned()),
+            company_slug: Set(pack.company_slug.as_str().to_owned()),
+            resume_artifact: Set(pack.resume_artifact.clone()),
+            jd_summary: Set(pack.jd_summary.clone()),
+            company_brief: Set(pack.company_brief.clone()),
+            prep_topics_json: Set(topics_json),
+        };
+        let on_conflict = OnConflict::column(interview_pack::Column::OpportunityId)
+            .update_columns([
+                interview_pack::Column::CompanySlug,
+                interview_pack::Column::ResumeArtifact,
+                interview_pack::Column::JdSummary,
+                interview_pack::Column::CompanyBrief,
+                interview_pack::Column::PrepTopicsJson,
+            ])
+            .to_owned();
+        self.run(
+            interview_pack::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db),
+        )?;
         Ok(())
     }
 
     pub fn get_interview_pack(&self, opp_id: &OpportunityId) -> Result<InterviewPack, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                r#"
-                SELECT opportunity_id, company_slug, resume_artifact, jd_summary, company_brief, prep_topics_json
-                FROM interview_packs
-                WHERE opportunity_id = ?1
-                "#,
-                params![opp_id.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-
-        match row {
-            Some((id_str, comp_str, resume_artifact, jd_summary, company_brief, topics_json)) => {
-                let opportunity_id = OpportunityId::parse(id_str).map_err(StoreError::Domain)?;
-                let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
-                let prep_topics: Vec<String> =
-                    serde_json::from_str(&topics_json).map_err(StoreError::Json)?;
-                Ok(InterviewPack {
-                    opportunity_id,
-                    company_slug,
-                    resume_artifact,
-                    jd_summary,
-                    company_brief,
-                    prep_topics,
-                })
-            }
+        let found = self.run(interview_pack::Entity::find_by_id(opp_id.as_str()).one(&self.db))?;
+        match found {
+            Some(row) => decode_interview_pack(row),
             None => Err(StoreError::NotFound(opp_id.clone())),
         }
     }
 
     /// Lists all persisted interview preparation packs ordered by opportunity ID.
     pub fn list_interview_packs(&self) -> Result<Vec<InterviewPack>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                r#"
-                SELECT opportunity_id, company_slug, resume_artifact, jd_summary, company_brief, prep_topics_json
-                FROM interview_packs
-                ORDER BY opportunity_id ASC
-                "#,
-            )
-            .map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })
-            .map_err(StoreError::Sqlite)?;
-
-        let mut packs = Vec::new();
-        for item in rows {
-            let (id_str, comp_str, resume_artifact, jd_summary, company_brief, topics_json) =
-                item.map_err(StoreError::Sqlite)?;
-            let opportunity_id = OpportunityId::parse(id_str).map_err(StoreError::Domain)?;
-            let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
-            let prep_topics: Vec<String> =
-                serde_json::from_str(&topics_json).map_err(StoreError::Json)?;
-            packs.push(InterviewPack {
-                opportunity_id,
-                company_slug,
-                resume_artifact,
-                jd_summary,
-                company_brief,
-                prep_topics,
-            });
+        let rows = self.run(
+            interview_pack::Entity::find()
+                .order_by_asc(interview_pack::Column::OpportunityId)
+                .all(&self.db),
+        )?;
+        let mut packs = Vec::with_capacity(rows.len());
+        for row in rows {
+            packs.push(decode_interview_pack(row)?);
         }
         Ok(packs)
     }
@@ -3728,26 +2893,19 @@ impl SqliteStore {
         &self,
         filter: BrowserScriptFilter,
     ) -> Result<Vec<BrowserScript>, StoreError> {
-        let sql = match filter {
-            BrowserScriptFilter::All => {
-                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
-                 FROM browser_scripts
-                 ORDER BY updated_at DESC, id ASC"
-            }
-            BrowserScriptFilter::Enabled => {
-                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
-                 FROM browser_scripts
-                 WHERE enabled = 1
-                 ORDER BY updated_at DESC, id ASC"
-            }
-        };
-        let mut stmt = self.conn.prepare(sql).map_err(StoreError::Sqlite)?;
-        let rows = stmt
-            .query_map([], row_to_browser_script)
-            .map_err(StoreError::Sqlite)?;
-        let mut out = Vec::new();
+        let mut query = browser_script::Entity::find();
+        if matches!(filter, BrowserScriptFilter::Enabled) {
+            query = query.filter(browser_script::Column::Enabled.eq(1_i64));
+        }
+        let rows = self.run(
+            query
+                .order_by_desc(browser_script::Column::UpdatedAt)
+                .order_by_asc(browser_script::Column::Id)
+                .all(&self.db),
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            out.push(row.map_err(StoreError::Sqlite)?);
+            out.push(decode_browser_script(row)?);
         }
         Ok(out)
     }
@@ -3798,59 +2956,50 @@ impl SqliteStore {
             None => new_browser_script_id(),
         };
 
-        let existing_created: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT created_at FROM browser_scripts WHERE id = ?1",
-                params![&id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?;
-        let created_at = existing_created.unwrap_or_else(|| now.clone());
-        let enabled: i64 = if input.enabled { 1 } else { 0 };
+        let enabled: i64 = i64::from(input.enabled);
+        self.run(async {
+            let existing_created = browser_script::Entity::find_by_id(&id)
+                .one(&self.db)
+                .await?
+                .map(|m| m.created_at);
+            let created_at = existing_created.unwrap_or_else(|| now.clone());
 
-        self.conn
-            .execute(
-                r#"
-                INSERT INTO browser_scripts (
-                    id, name, language, source, enabled, match_pattern, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    language = excluded.language,
-                    source = excluded.source,
-                    enabled = excluded.enabled,
-                    match_pattern = excluded.match_pattern,
-                    updated_at = excluded.updated_at
-                "#,
-                params![
-                    &id,
-                    name,
-                    input.language.as_str(),
-                    &input.source,
-                    enabled,
-                    &match_pattern,
-                    &created_at,
-                    &now,
-                ],
-            )
-            .map_err(StoreError::Sqlite)?;
+            let model = browser_script::ActiveModel {
+                id: Set(id.clone()),
+                name: Set(name.to_owned()),
+                language: Set(input.language.as_str().to_owned()),
+                source: Set(input.source.clone()),
+                enabled: Set(enabled),
+                match_pattern: Set(match_pattern),
+                created_at: Set(created_at),
+                updated_at: Set(now),
+            };
+            let on_conflict = OnConflict::column(browser_script::Column::Id)
+                .update_columns([
+                    browser_script::Column::Name,
+                    browser_script::Column::Language,
+                    browser_script::Column::Source,
+                    browser_script::Column::Enabled,
+                    browser_script::Column::MatchPattern,
+                    browser_script::Column::UpdatedAt,
+                ])
+                .to_owned();
+            browser_script::Entity::insert(model)
+                .on_conflict(on_conflict)
+                .exec(&self.db)
+                .await?;
+            Ok::<_, StoreError>(())
+        })?;
 
         self.get_browser_script(&id)
     }
 
     pub fn get_browser_script(&self, id: &str) -> Result<BrowserScript, StoreError> {
-        self.conn
-            .query_row(
-                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
-                 FROM browser_scripts WHERE id = ?1",
-                params![id],
-                row_to_browser_script,
-            )
-            .optional()
-            .map_err(StoreError::Sqlite)?
-            .ok_or_else(|| StoreError::BrowserScriptNotFound(id.to_owned()))
+        let found = self.run(browser_script::Entity::find_by_id(id).one(&self.db))?;
+        match found {
+            Some(row) => decode_browser_script(row),
+            None => Err(StoreError::BrowserScriptNotFound(id.to_owned())),
+        }
     }
 
     pub fn delete_browser_script(&mut self, id: &str) -> Result<(), StoreError> {
@@ -3859,86 +3008,117 @@ impl SqliteStore {
                 "the built-in document-start script cannot be deleted".to_owned(),
             ));
         }
-        let changed = self
-            .conn
-            .execute("DELETE FROM browser_scripts WHERE id = ?1", params![id])
-            .map_err(StoreError::Sqlite)?;
-        if changed == 0 {
+        let res = self.run(browser_script::Entity::delete_by_id(id).exec(&self.db))?;
+        if res.rows_affected == 0 {
             return Err(StoreError::BrowserScriptNotFound(id.to_owned()));
         }
         Ok(())
     }
 }
 
-struct RawOpportunityRow {
-    id: String,
-    company_slug: String,
-    company_name: String,
-    role: String,
-    req_id: String,
-    ats: String,
-    track: String,
-    kind_json: String,
-    location: String,
-    remote_eligible: i32,
-    resume: String,
-    url: String,
-    wave: String,
-    status: String,
-    applied_date: Option<String>,
-    submitted_via: String,
-    notes: String,
+fn run_on_runtime<F>(rt: &Runtime, fut: F) -> F::Output
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    if RuntimeHandle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| rt.block_on(fut))
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        })
+    } else {
+        rt.block_on(fut)
+    }
 }
 
-fn row_to_raw_opportunity(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawOpportunityRow> {
-    Ok(RawOpportunityRow {
-        id: row.get(0)?,
-        company_slug: row.get(1)?,
-        company_name: row.get(2)?,
-        role: row.get(3)?,
-        req_id: row.get(4)?,
-        ats: row.get(5)?,
-        track: row.get(6)?,
-        kind_json: row.get(7)?,
-        location: row.get(8)?,
-        remote_eligible: row.get(9)?,
-        resume: row.get(10)?,
-        url: row.get(11)?,
-        wave: row.get(12)?,
-        status: row.get(13)?,
-        applied_date: row.get(14)?,
-        submitted_via: row.get(15)?,
-        notes: row.get(16)?,
-    })
-}
-
-fn decode_raw_opportunity(raw: RawOpportunityRow) -> Result<Opportunity, StoreError> {
-    let id = OpportunityId::parse(raw.id).map_err(StoreError::Domain)?;
-    let company_slug = CompanySlug::parse(raw.company_slug).map_err(StoreError::Domain)?;
-    let ats = AtsPlatform::parse(&raw.ats).map_err(StoreError::Domain)?;
-    let track = RoleTrack::parse(&raw.track).map_err(StoreError::Domain)?;
-    let kind: OpportunityKind = serde_json::from_str(&raw.kind_json).map_err(StoreError::Json)?;
-    let status = ApplicationStatus::parse_tracker_str(&raw.status).map_err(StoreError::Domain)?;
-    let submitted_via = SubmittedVia::parse(&raw.submitted_via).map_err(StoreError::Domain)?;
+fn decode_opportunity_model(row: opportunity::Model) -> Result<Opportunity, StoreError> {
+    let id = OpportunityId::parse(row.id).map_err(StoreError::Domain)?;
+    let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
+    let ats = AtsPlatform::parse(&row.ats).map_err(StoreError::Domain)?;
+    let track = RoleTrack::parse(&row.track).map_err(StoreError::Domain)?;
+    let kind: OpportunityKind = serde_json::from_str(&row.kind_json).map_err(StoreError::Json)?;
+    let status = ApplicationStatus::parse_tracker_str(&row.status).map_err(StoreError::Domain)?;
+    let submitted_via = SubmittedVia::parse(&row.submitted_via).map_err(StoreError::Domain)?;
 
     Ok(Opportunity {
         id,
         company_slug,
-        company_name: raw.company_name,
-        role: raw.role,
-        req_id: raw.req_id,
+        company_name: row.company_name,
+        role: row.role,
+        req_id: row.req_id,
         ats,
         track,
         kind,
-        location: raw.location,
-        remote_eligible: raw.remote_eligible != 0,
-        resume: raw.resume,
-        url: raw.url,
-        wave: raw.wave,
+        location: row.location,
+        remote_eligible: row.remote_eligible != 0,
+        resume: row.resume,
+        url: row.url,
+        wave: row.wave,
         status,
-        applied_date: raw.applied_date,
+        applied_date: row.applied_date,
         submitted_via,
-        notes: raw.notes,
+        notes: row.notes,
+    })
+}
+
+fn decode_interview_pack(row: interview_pack::Model) -> Result<InterviewPack, StoreError> {
+    let opportunity_id = OpportunityId::parse(row.opportunity_id).map_err(StoreError::Domain)?;
+    let company_slug = CompanySlug::parse(row.company_slug).map_err(StoreError::Domain)?;
+    let prep_topics: Vec<String> =
+        serde_json::from_str(&row.prep_topics_json).map_err(StoreError::Json)?;
+    Ok(InterviewPack {
+        opportunity_id,
+        company_slug,
+        resume_artifact: row.resume_artifact,
+        jd_summary: row.jd_summary,
+        company_brief: row.company_brief,
+        prep_topics,
+    })
+}
+
+fn decode_browser_script(row: browser_script::Model) -> Result<BrowserScript, StoreError> {
+    Ok(BrowserScript {
+        id: row.id,
+        name: row.name,
+        language: BrowserScriptLanguage::parse(&row.language)?,
+        source: row.source,
+        enabled: row.enabled != 0,
+        match_pattern: row.match_pattern,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
+
+fn decode_practice_problem(
+    row: practice_problem::Model,
+    attempt_count: usize,
+    best_passed: usize,
+) -> Result<PracticeProblem, StoreError> {
+    let difficulty = PracticeDifficulty::parse(&row.difficulty)?;
+    let hints: Vec<String> = serde_json::from_str(&row.hints_json).map_err(StoreError::Json)?;
+    let test_cases: Vec<PracticeTestCase> =
+        serde_json::from_str(&row.test_cases_json).map_err(StoreError::Json)?;
+    let total_tests = test_cases.len();
+    let solved = total_tests > 0 && best_passed >= total_tests;
+    Ok(PracticeProblem {
+        id: row.id,
+        title: row.title,
+        difficulty,
+        category: row.category,
+        prompt_md: row.prompt_md,
+        constraints: row.constraints,
+        hints,
+        starter_code_python: row.starter_code_python,
+        starter_code_rust: row.starter_code_rust,
+        starter_code_cpp: row.starter_code_cpp,
+        test_cases,
+        source_tag: row.source_tag,
+        attempt_count,
+        best_passed,
+        total_tests,
+        solved,
     })
 }
 
@@ -3967,7 +3147,7 @@ fn sort_opportunities(apps: &mut [Opportunity]) {
     });
 }
 
-fn now_iso_utc() -> String {
+pub(crate) fn now_iso_utc() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -3993,24 +3173,6 @@ fn new_browser_script_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("bs-{nanos}-{seq}")
-}
-
-fn row_to_browser_script(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowserScript> {
-    let language_raw: String = row.get(2)?;
-    let enabled_i64: i64 = row.get(4)?;
-    let language = BrowserScriptLanguage::parse(&language_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(err))
-    })?;
-    Ok(BrowserScript {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        language,
-        source: row.get(3)?,
-        enabled: enabled_i64 != 0,
-        match_pattern: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
-    })
 }
 
 /// Returns today's UTC calendar date formatted as `YYYY-MM-DD` using stdlib only.
@@ -4048,55 +3210,6 @@ fn is_valid_iso_date(raw: &str) -> bool {
     let month = raw[5..7].parse::<u8>().unwrap_or(0);
     let day = raw[8..10].parse::<u8>().unwrap_or(0);
     (1..=12).contains(&month) && (1..=31).contains(&day)
-}
-
-fn row_to_practice_problem(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<Result<PracticeProblem, StoreError>> {
-    let id: String = row.get(0)?;
-    let title: String = row.get(1)?;
-    let diff_raw: String = row.get(2)?;
-    let category: String = row.get(3)?;
-    let prompt_md: String = row.get(4)?;
-    let constraints: String = row.get(5)?;
-    let hints_json: String = row.get(6)?;
-    let starter_code_python: String = row.get(7)?;
-    let starter_code_rust: String = row.get(8)?;
-    let starter_code_cpp: String = row.get(9)?;
-    let test_cases_json: String = row.get(10)?;
-    let source_tag: String = row.get(11)?;
-    let attempt_count_i64: i64 = row.get(12)?;
-    let best_passed_i64: i64 = row.get(13)?;
-
-    let parsed = (|| -> Result<PracticeProblem, StoreError> {
-        let difficulty = PracticeDifficulty::parse(&diff_raw)?;
-        let hints: Vec<String> = serde_json::from_str(&hints_json).map_err(StoreError::Json)?;
-        let test_cases: Vec<PracticeTestCase> =
-            serde_json::from_str(&test_cases_json).map_err(StoreError::Json)?;
-        let attempt_count = usize::try_from(attempt_count_i64).unwrap_or(0);
-        let best_passed = usize::try_from(best_passed_i64).unwrap_or(0);
-        let total_tests = test_cases.len();
-        let solved = total_tests > 0 && best_passed >= total_tests;
-        Ok(PracticeProblem {
-            id,
-            title,
-            difficulty,
-            category,
-            prompt_md,
-            constraints,
-            hints,
-            starter_code_python,
-            starter_code_rust,
-            starter_code_cpp,
-            test_cases,
-            source_tag,
-            attempt_count,
-            best_passed,
-            total_tests,
-            solved,
-        })
-    })();
-    Ok(parsed)
 }
 
 fn slugify_practice_id(raw: &str) -> String {

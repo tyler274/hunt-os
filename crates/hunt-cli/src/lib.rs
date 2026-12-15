@@ -57,6 +57,13 @@ pub enum CliError {
     ResumeVerification(#[from] ResumeVerificationError),
 }
 
+/// Action for the `hunt migrate` CLI subcommand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrateAction {
+    Up,
+    Status,
+}
+
 /// Parsed CLI subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -104,6 +111,10 @@ pub enum Command {
     SyncGmail(SyncGmailOptions),
     Serve(LocalServerConfig),
     Demo(DemoOptions),
+    Migrate {
+        db_path: PathBuf,
+        action: MigrateAction,
+    },
     Help,
 }
 
@@ -130,6 +141,7 @@ pub fn usage_text() -> &'static str {
   hunt sync-gmail --db <db_path> [--account <acct>]... [--query <q>] [--dry-run] [--input-json <fixture_path>]
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
+  hunt migrate [--db <db_path>] [up|status]
 "
 }
 
@@ -181,6 +193,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "sync-gmail" => parse_sync_gmail(rest),
         "serve" => parse_serve(rest),
         "demo" => parse_demo(rest),
+        "migrate" => parse_migrate(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -702,6 +715,51 @@ fn parse_demo(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Demo(opts))
 }
 
+fn default_hunt_db_path() -> PathBuf {
+    match env::var_os("HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home).join(".hunt-os").join("hunt.db"),
+        _ => PathBuf::from("hunt.db"),
+    }
+}
+
+fn parse_migrate(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut action: Option<MigrateAction> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "-h" | "--help" => return Ok(Command::Help),
+            "up" => {
+                if action.is_some() {
+                    return Err(CliError::InvalidArgs(
+                        "migrate accepts at most one action (up|status)".to_owned(),
+                    ));
+                }
+                action = Some(MigrateAction::Up);
+            }
+            "status" => {
+                if action.is_some() {
+                    return Err(CliError::InvalidArgs(
+                        "migrate accepts at most one action (up|status)".to_owned(),
+                    ));
+                }
+                action = Some(MigrateAction::Status);
+            }
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for migrate: {other} (expected --db <path> and up|status)"
+                )));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Migrate {
+        db_path: db_path.unwrap_or_else(default_hunt_db_path),
+        action: action.unwrap_or(MigrateAction::Up),
+    })
+}
+
 /// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
     let transport = UreqTransport::new();
@@ -1021,6 +1079,33 @@ pub fn execute_with_transport(
             Ok(CommandOutcome::Ok("HUNT SERVE: stopped".to_owned()))
         }
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
+        Command::Migrate { db_path, action } => {
+            let store = SqliteStore::open(&db_path)?;
+            if matches!(action, MigrateAction::Up) {
+                store.migrate_up()?;
+            }
+            let version = store.schema_version()?;
+            let statuses = store.migration_status()?;
+            let applied = statuses
+                .iter()
+                .filter(|(_, st)| st.eq_ignore_ascii_case("applied"))
+                .count();
+            let header = match action {
+                MigrateAction::Up => "MIGRATE UP OK",
+                MigrateAction::Status => "MIGRATE STATUS",
+            };
+            let mut out = format!(
+                "{header}: db={} schema_version={} applied={}/{}",
+                db_path.display(),
+                version,
+                applied,
+                statuses.len()
+            );
+            for (name, status) in &statuses {
+                let _ = write!(out, "\n  - {name}: {status}");
+            }
+            Ok(CommandOutcome::Ok(out))
+        }
     }
 }
 
