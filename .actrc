@@ -1,0 +1,6 @@
+# Reuse locally built or cached HuntOS CI runner images without forcing GHCR pulls.
+--pull=false
+# Bind-mount the repository so Cargo/UI artifacts stay fast and inspectable locally.
+--bind
+# Map ubuntu-24.04 workflow jobs to the pre-baked HuntOS CI container image.
+-P ubuntu-24.04=ghcr.io/tyler274/hunt-os-ci:latest
