@@ -1,0 +1,16 @@
+#![forbid(unsafe_code)]
+
+pub use sea_orm_migration::prelude::*;
+
+mod m20261215_000001_initial_schema;
+
+/// Official SeaORM migrator managing HuntOS's typed SQLite schema and `seaql_migrations` table.
+#[derive(Debug)]
+pub struct Migrator;
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(m20261215_000001_initial_schema::Migration)]
+    }
+}

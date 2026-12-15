@@ -12,11 +12,13 @@ getrandom.workspace = true
 hmac.workspace = true
 hunt-domain.workspace = true
 pbkdf2.workspace = true
-rusqlite.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

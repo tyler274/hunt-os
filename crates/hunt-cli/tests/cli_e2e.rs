@@ -3774,3 +3774,56 @@ fn hunt_ux_qa_zero_404_prep_list_demo_info_swarm_submitted_parity_and_b2b_draft_
     assert_eq!(di["demo"], serde_json::json!(true));
     demo_handle.shutdown();
 }
+
+#[test]
+fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
+    let tmp = TempDirGuard::new("hunt-cli-migrate");
+    let db_path = tmp.path.join("migrated.db");
+
+    let up = hunt_bin()
+        .args(["migrate", "--db", db_path.to_str().expect("utf8 db"), "up"])
+        .output()
+        .expect("run hunt migrate up");
+    assert!(
+        up.status.success(),
+        "hunt migrate up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let up_stdout = String::from_utf8_lossy(&up.stdout);
+    assert!(
+        up_stdout.contains("MIGRATE UP OK:"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("schema_version=2 applied=1/1"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000001_initial_schema: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+
+    let status = hunt_bin()
+        .args([
+            "migrate",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "status",
+        ])
+        .output()
+        .expect("run hunt migrate status");
+    assert!(
+        status.status.success(),
+        "hunt migrate status failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status_stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_stdout.contains("MIGRATE STATUS:"),
+        "status_stdout: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("m20261215_000001_initial_schema: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+}
