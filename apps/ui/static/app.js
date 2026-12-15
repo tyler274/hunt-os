@@ -3523,8 +3523,14 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'practice', 'vault']) {
+    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'practice', 'browser', 'vault']) {
       $(`panel-${key}`).classList.toggle('hidden', key !== tab);
+    }
+    if (tab === 'browser') {
+      loadBrowserScripts();
+      scheduleBrowserViewport();
+    } else {
+      postBrowserViewport(false);
     }
   }
 
@@ -3546,6 +3552,8 @@
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab') || 'overview'));
     });
+
+    bindBrowserEvents();
 
     $('export-csv-btn').addEventListener('click', exportCsv);
     $('export-csv-ledger').addEventListener('click', exportCsv);
@@ -3829,6 +3837,243 @@
         $('search-input').focus();
       }
     });
+  }
+
+  function browserInvoke(command, args) {
+    const tauri = window.__TAURI__;
+    if (tauri && tauri.core && typeof tauri.core.invoke === 'function') {
+      return tauri.core.invoke(command, args || {});
+    }
+    const internals = window.__TAURI_INTERNALS__;
+    if (internals && typeof internals.invoke === 'function') {
+      return internals.invoke(command, args || {});
+    }
+    return null;
+  }
+
+  function setBrowserStatus(message, isError) {
+    const el = $('browser-status');
+    if (!el) return;
+    el.textContent = message || '';
+    el.classList.toggle('is-error', Boolean(isError));
+  }
+
+  async function browserRequest(command, args, http) {
+    const pending = browserInvoke(command, args);
+    if (pending) {
+      try {
+        return await pending;
+      } catch (err) {
+        throw new Error(err && err.message ? err.message : String(err));
+      }
+    }
+    const resp = await fetch(http.path, {
+      method: http.method,
+      headers: http.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: http.body ? JSON.stringify(http.body) : undefined,
+      cache: 'no-cache',
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(payload.error || `request failed (${resp.status})`);
+    }
+    return payload;
+  }
+
+  function renderBrowserScripts() {
+    const list = $('browser-script-list');
+    if (!list) return;
+    list.replaceChildren();
+    const builtin = state.browserBuiltin;
+    if (builtin) {
+      list.appendChild(browserScriptRow(builtin, true));
+    }
+    for (const script of state.browserScripts) {
+      list.appendChild(browserScriptRow(script, false));
+    }
+  }
+
+  function browserScriptRow(script, locked) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'browser-script-row';
+    if (state.browserSelectedId === script.id) btn.classList.add('is-selected');
+    const name = document.createElement('span');
+    name.textContent = script.name || script.id;
+    const meta = document.createElement('span');
+    meta.className = 'card-desc';
+    const stateLabel = locked ? 'always on' : (script.enabled ? 'enabled' : 'disabled');
+    meta.textContent = `${script.language || 'js'} · ${script.match_pattern || '*'} · ${stateLabel}`;
+    btn.appendChild(name);
+    btn.appendChild(meta);
+    btn.addEventListener('click', () => selectBrowserScript(script, locked));
+    return btn;
+  }
+
+  function selectBrowserScript(script, locked) {
+    state.browserSelectedId = script.id;
+    state.browserLocked = locked;
+    $('browser-script-id').value = locked ? '' : (script.id || '');
+    $('browser-script-name').value = script.name || '';
+    $('browser-script-language').value = script.language === 'ts' ? 'ts' : 'js';
+    $('browser-script-pattern').value = script.match_pattern || '*';
+    $('browser-script-enabled').checked = script.enabled !== false;
+    $('browser-script-source').value = script.source || '';
+    const lockedFields = locked;
+    $('browser-script-name').disabled = lockedFields;
+    $('browser-script-language').disabled = lockedFields;
+    $('browser-script-pattern').disabled = lockedFields;
+    $('browser-script-enabled').disabled = lockedFields;
+    $('browser-script-source').readOnly = lockedFields;
+    $('browser-save-script-btn').disabled = lockedFields;
+    $('browser-delete-script-btn').disabled = lockedFields;
+    renderBrowserScripts();
+  }
+
+  function resetBrowserEditor() {
+    state.browserSelectedId = null;
+    state.browserLocked = false;
+    $('browser-script-id').value = '';
+    $('browser-script-name').value = '';
+    $('browser-script-language').value = 'js';
+    $('browser-script-pattern').value = '*';
+    $('browser-script-enabled').checked = true;
+    $('browser-script-source').value = '';
+    for (const id of ['browser-script-name', 'browser-script-language', 'browser-script-pattern', 'browser-script-enabled', 'browser-save-script-btn', 'browser-delete-script-btn']) {
+      $(id).disabled = false;
+    }
+    $('browser-script-source').readOnly = false;
+    renderBrowserScripts();
+  }
+
+  async function loadBrowserScripts() {
+    const note = $('browser-shell-note');
+    const desktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (note) {
+      note.textContent = desktop
+        ? 'Document-start injection is active in this desktop shell. The built-in script stays enabled for every http(s) page.'
+        : 'Script injection runs in the HuntOS desktop shell (hunt-desktop --ui). This page can still edit scripts stored in the local database.';
+    }
+    try {
+      const payload = await browserRequest('browser_list_scripts', {}, { path: '/api/browser/scripts', method: 'GET' });
+      state.browserBuiltin = payload.builtin || null;
+      state.browserScripts = Array.isArray(payload.scripts) ? payload.scripts : [];
+      renderBrowserScripts();
+      if (state.browserBuiltin && !state.browserSelectedId) {
+        selectBrowserScript(state.browserBuiltin, true);
+      }
+    } catch (err) {
+      setBrowserStatus(err.message || 'Could not load scripts', true);
+    }
+  }
+
+  function browserViewportPayload(visible) {
+    const el = $('browser-viewport');
+    const rect = el ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+    const showing = visible !== false && state.activeTab === 'browser' && rect.width >= 2 && rect.height >= 2;
+    return {
+      visible: showing,
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  async function postBrowserViewport(visible) {
+    if (!window.__TAURI_INTERNALS__ && !window.__TAURI__) return;
+    try {
+      await browserRequest('browser_set_viewport', browserViewportPayload(visible), { path: '/api/browser/viewport', method: 'POST' });
+    } catch (err) {
+      setBrowserStatus(err.message || 'Could not place the embedded page', true);
+    }
+  }
+
+  function scheduleBrowserViewport() {
+    if (state.browserViewportFrame) cancelAnimationFrame(state.browserViewportFrame);
+    state.browserViewportFrame = requestAnimationFrame(() => {
+      state.browserViewportFrame = 0;
+      if (state.activeTab === 'browser') postBrowserViewport(true);
+    });
+  }
+
+  async function openBrowserUrl(event) {
+    event.preventDefault();
+    const url = $('browser-url').value.trim();
+    state.browserUrl = url;
+    try {
+      await browserRequest('browser_navigate', { url }, {
+        path: '/api/browser/navigate',
+        method: 'POST',
+        body: { url },
+      });
+      setBrowserStatus(`Injecting scripts on ${url}`, false);
+      scheduleBrowserViewport();
+    } catch (err) {
+      setBrowserStatus(err.message || 'Navigation failed', true);
+    }
+  }
+
+  async function saveBrowserScript(event) {
+    event.preventDefault();
+    if (state.browserLocked) return;
+    const id = $('browser-script-id').value.trim();
+    const body = {
+      id: id || null,
+      name: $('browser-script-name').value,
+      language: $('browser-script-language').value,
+      source: $('browser-script-source').value,
+      enabled: $('browser-script-enabled').checked,
+      match_pattern: $('browser-script-pattern').value || '*',
+    };
+    try {
+      const saved = await browserRequest('browser_upsert_script', { script: body }, {
+        path: '/api/browser/scripts',
+        method: 'POST',
+        body,
+      });
+      setBrowserStatus(`Saved ${saved.name || 'script'}`, false);
+      state.browserSelectedId = saved.id || null;
+      await loadBrowserScripts();
+      if (saved.id) {
+        const match = state.browserScripts.find((script) => script.id === saved.id);
+        if (match) selectBrowserScript(match, false);
+      }
+      scheduleBrowserViewport();
+    } catch (err) {
+      setBrowserStatus(err.message || 'Save failed', true);
+    }
+  }
+
+  async function deleteBrowserScript() {
+    const id = $('browser-script-id').value.trim();
+    if (!id || state.browserLocked) return;
+    try {
+      await browserRequest('browser_delete_script', { id }, {
+        path: `/api/browser/scripts/${encodeURIComponent(id)}`,
+        method: 'DELETE',
+      });
+      setBrowserStatus('Script deleted', false);
+      resetBrowserEditor();
+      await loadBrowserScripts();
+      scheduleBrowserViewport();
+    } catch (err) {
+      setBrowserStatus(err.message || 'Delete failed', true);
+    }
+  }
+
+  function bindBrowserEvents() {
+    state.browserScripts = [];
+    state.browserBuiltin = null;
+    state.browserSelectedId = null;
+    state.browserLocked = false;
+    state.browserViewportFrame = 0;
+    $('browser-nav-form').addEventListener('submit', openBrowserUrl);
+    $('browser-script-form').addEventListener('submit', saveBrowserScript);
+    $('browser-delete-script-btn').addEventListener('click', deleteBrowserScript);
+    $('browser-new-script-btn').addEventListener('click', resetBrowserEditor);
+    window.addEventListener('resize', scheduleBrowserViewport);
+    document.addEventListener('scroll', scheduleBrowserViewport, true);
   }
 
   bindEvents();

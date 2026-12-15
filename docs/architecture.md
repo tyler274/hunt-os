@@ -83,7 +83,7 @@ The `orchestrator/` package separates LLM orchestration from Rust domain enforce
 
 | Target | Packaging | Local Persistence | Orchestration | Static Sync / Publishing |
 | :--- | :--- | :--- | :--- | :--- |
-| **Linux / macOS / Windows Desktop** | Tauri v2 + Leptos (`apps/ui`) | Local SQLite (`hunt-store`) + OS Keychain | Local `hunt-mcp` + Python Antigravity SDK sidecar | Direct Git / GitHub Pages publisher (public sanitized or encrypted) |
+| **Linux / macOS / Windows Desktop** | Tauri v2 + wry (`apps/ui`, `hunt-desktop --ui`) | Local SQLite (`hunt-store`) + OS Keychain | Local `hunt-mcp` + Python Antigravity SDK sidecar | Direct Git / GitHub Pages publisher (public sanitized or encrypted) |
 | **Web (GitHub Pages)** | Static Leptos CSR WASM bundle (`apps/ui` on `wasm32`) | Browser memory / WebCrypto decrypted snapshot | Read-only viewer (no local sidecar) | Consumes public sanitized JSON or decrypts AES-GCM sync bundle in-browser |
 | **iOS & Android** | Tauri v2 Mobile (`apps/ui`) | Local SQLite + iOS Keychain / Android Keystore | Triggered remotely or via desktop sync | Offline interview dossiers + client-side decrypted GitHub Pages sync |
 
@@ -108,3 +108,12 @@ Every application workflow passes hard-coded domain and SDK safety invariants:
 - **No CAPTCHA / Anti-Bot Bypass**: Agents never solve, click through, compute, or circumvent CAPTCHAs, proof-of-work gates, or anti-bot challenges; encountering one immediately pauses execution for human action.
 - **Mandatory Human Confirmation Before Outbound Actions**: Browser drafting pauses before final submission (`Stop-Before-Submit`) and on any ambiguous or ungrounded question; no outbound application submission, recruiter email, or external message is sent without explicit user confirmation.
 - **Fact-Graph Grounding & 1-Page Verification Gate**: Resume tailoring selects and rephrases strictly from verified career facts; compiled PDFs must pass automated page-count (strictly 1 US Letter page), clean `pdftotext` extraction, and SHA-256 provenance binding before attachment.
+
+## Embedded Debug Browser
+
+`hunt-desktop --ui` (crate feature `webview`) opens the existing Tauri v2 shell and a child wry webview over the Browser tab. The shell keeps its strict CSP. The child webview loads only `http` and `https` URLs, receives no Tauri capability, and is given a document-start initialization script built by `hunt-desktop`:
+
+- A built-in script is always first and always matches every http(s) page. It reports `document.visibilityState` as `visible`, `document.hidden` as `false`, and stops `mouseleave` / `mouseout` during the capture phase.
+- Additional user scripts live in the local `browser_scripts` table (`js` or `ts`, enabled flag, glob match pattern). TypeScript is type-stripped with oxc before injection. A script that fails to parse is rejected on save.
+- User scripts are wrapped so a throw cannot skip the built-in script. Public snapshot and encrypted vault exports do not read this table.
+- `hunt serve` can edit the same rows. Injection itself runs only inside the desktop webview.

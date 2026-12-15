@@ -50,10 +50,23 @@
               HUNT_OS_DEV_SHELL = "1";
               HUNT_OS_SHELL_PROFILE = profile;
             };
+
+          desktopPackages = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
+            webkitgtk_4_1
+            gtk3
+            libsoup_3
+            cairo
+            gdk-pixbuf
+            glib
+            dbus
+            openssl
+            librsvg
+          ]);
         in
         {
           default = mkShellWithProfile "default" [ ];
           agent = mkShellWithProfile "agent" [ ];
+          desktop = mkShellWithProfile "desktop" desktopPackages;
         };
     in
     {

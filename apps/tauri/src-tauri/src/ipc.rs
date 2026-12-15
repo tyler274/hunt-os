@@ -19,11 +19,15 @@ use hunt_domain::{
     Opportunity, OpportunityId, PolicyViolation, RecruiterMessage, RecruiterThread,
     ReplyApprovalState, RoleTrack,
 };
-use hunt_store::{today_iso_utc, PipelineStats, SqliteStore, StoreError};
+use hunt_store::{
+    today_iso_utc, BrowserScript, BrowserScriptFilter, NewBrowserScript, PipelineStats,
+    SqliteStore, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::scripts::{self, BuiltinBrowserScript, ScriptError};
 use crate::sidecar::{
     SidecarError, SidecarLaunchSpec, SidecarStatusSnapshot, SidecarSupervisor,
     DEFAULT_TELEMETRY_CAPACITY,
@@ -66,7 +70,11 @@ impl IpcError {
             Self::InvalidArgument(_) => "INVALID_ARGUMENT",
             Self::Domain(_) => "DOMAIN_ERROR",
             Self::Store(StoreError::PiiDetected(_)) => "PII_DETECTED",
-            Self::Store(StoreError::NotFound(_) | StoreError::ThreadNotFound(_)) => "NOT_FOUND",
+            Self::Store(
+                StoreError::NotFound(_)
+                | StoreError::ThreadNotFound(_)
+                | StoreError::BrowserScriptNotFound(_),
+            ) => "NOT_FOUND",
             Self::Store(StoreError::Policy(_)) => "POLICY_BLOCKED",
             Self::Store(_) => "STORE_ERROR",
             Self::Comms(_) => "COMMS_ERROR",
@@ -259,6 +267,39 @@ pub enum IpcRequest {
         spec: SidecarLaunchSpec,
     },
     StopSidecar,
+    ListBrowserScripts,
+    UpsertBrowserScript {
+        #[serde(default)]
+        id: Option<String>,
+        name: String,
+        language: String,
+        source: String,
+        #[serde(default = "default_script_enabled")]
+        enabled: bool,
+        #[serde(default = "default_match_pattern")]
+        match_pattern: String,
+    },
+    DeleteBrowserScript {
+        id: String,
+    },
+    NavigateBrowser {
+        url: String,
+    },
+}
+
+fn default_script_enabled() -> bool {
+    true
+}
+
+fn default_match_pattern() -> String {
+    "*".to_owned()
+}
+
+/// Catalog returned by `list_browser_scripts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserScriptCatalog {
+    pub builtin: BuiltinBrowserScript,
+    pub scripts: Vec<BrowserScript>,
 }
 
 /// Native desktop IPC host owning the local SQLite store and supervised sidecar lifecycle.
@@ -715,6 +756,37 @@ impl HuntDesktopHost {
         Ok(self.sidecar.stop()?)
     }
 
+    pub fn list_browser_scripts(&self) -> Result<BrowserScriptCatalog, IpcError> {
+        let scripts = self.store.list_browser_scripts(BrowserScriptFilter::All)?;
+        Ok(BrowserScriptCatalog {
+            builtin: scripts::builtin_browser_script(),
+            scripts,
+        })
+    }
+
+    pub fn upsert_browser_script(
+        &mut self,
+        input: NewBrowserScript,
+    ) -> Result<BrowserScript, IpcError> {
+        scripts::compile_user_script(input.language, &input.source).map_err(script_ipc_error)?;
+        Ok(self.store.upsert_browser_script(&input)?)
+    }
+
+    pub fn delete_browser_script(&mut self, id: &str) -> Result<(), IpcError> {
+        if id == scripts::BUILTIN_SCRIPT_ID {
+            return Err(IpcError::InvalidArgument(
+                "the built-in document-start script cannot be deleted".to_owned(),
+            ));
+        }
+        Ok(self.store.delete_browser_script(id)?)
+    }
+
+    /// Headless sessions have no webview. The desktop shell navigates through Tauri directly.
+    pub fn navigate_browser(&mut self, url: &str) -> Result<(), IpcError> {
+        scripts::require_http_url(url).map_err(script_ipc_error)?;
+        Err(script_ipc_error(ScriptError::desktop_webview_required()))
+    }
+
     /// Dispatches a serialized `IpcRequest` and returns a uniform JSON `IpcResponse<Value>`.
     pub fn handle_request(&mut self, request: IpcRequest) -> IpcResponse<Value> {
         let res: Result<Value, IpcError> = match request {
@@ -798,6 +870,39 @@ impl HuntDesktopHost {
             IpcRequest::StopSidecar => self
                 .stop_sidecar()
                 .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::ListBrowserScripts => self
+                .list_browser_scripts()
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::UpsertBrowserScript {
+                id,
+                name,
+                language,
+                source,
+                enabled,
+                match_pattern,
+            } => {
+                let language = match hunt_store::BrowserScriptLanguage::parse(&language) {
+                    Ok(language) => language,
+                    Err(err) => {
+                        return IpcResponse::from_error(&IpcError::InvalidArgument(err.to_string()))
+                    }
+                };
+                self.upsert_browser_script(NewBrowserScript {
+                    id,
+                    name,
+                    language,
+                    source,
+                    enabled,
+                    match_pattern,
+                })
+                .and_then(|v| Ok(serde_json::to_value(v)?))
+            }
+            IpcRequest::DeleteBrowserScript { id } => self
+                .delete_browser_script(&id)
+                .map(|()| serde_json::json!({ "deleted": id })),
+            IpcRequest::NavigateBrowser { url } => self
+                .navigate_browser(&url)
+                .map(|()| serde_json::json!({ "url": url })),
         };
 
         match res {
@@ -843,6 +948,10 @@ impl HuntDesktopHost {
         }
         Ok(())
     }
+}
+
+fn script_ipc_error(err: ScriptError) -> IpcError {
+    IpcError::InvalidArgument(err.to_string())
 }
 
 fn parse_ipc_editable_status(raw: &str) -> Result<ApplicationStatus, IpcError> {

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hunt_domain::{
@@ -145,6 +146,22 @@ CREATE INDEX IF NOT EXISTS idx_practice_attempts_problem_seq
     ON practice_attempts (problem_id, seq DESC);
 "#;
 
+const BROWSER_SCRIPT_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS browser_scripts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    language TEXT NOT NULL CHECK (language IN ('js', 'ts')),
+    source TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    match_pattern TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#;
+
+const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
+static BROWSER_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// Difficulty tier for an offline coding practice problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -275,6 +292,75 @@ pub struct PracticeAttempt {
     pub created_at: String,
 }
 
+/// Language of a locally stored embedded-browser userscript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserScriptLanguage {
+    Js,
+    Ts,
+}
+
+impl BrowserScriptLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Js => "js",
+            Self::Ts => "ts",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "js" | "javascript" => Ok(Self::Js),
+            "ts" | "typescript" => Ok(Self::Ts),
+            other => Err(StoreError::Backend(format!(
+                "invalid browser script language '{other}'; expected js or ts"
+            ))),
+        }
+    }
+}
+
+/// Which saved userscripts a list call returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserScriptFilter {
+    All,
+    Enabled,
+}
+
+/// Local userscript stored for the embedded browser. Never included in public exports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserScript {
+    pub id: String,
+    pub name: String,
+    pub language: BrowserScriptLanguage,
+    pub source: String,
+    pub enabled: bool,
+    pub match_pattern: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Insert or replace payload for a local userscript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewBrowserScript {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub language: BrowserScriptLanguage,
+    pub source: String,
+    #[serde(default = "default_browser_script_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_browser_match_pattern")]
+    pub match_pattern: String,
+}
+
+fn default_browser_script_enabled() -> bool {
+    true
+}
+
+fn default_browser_match_pattern() -> String {
+    "*".to_owned()
+}
+
 /// Plaintext payload packaged inside an `EncryptedVaultEnvelope` for client-side WebCrypto unlock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultSnapshotPayload {
@@ -366,6 +452,9 @@ impl SqliteStore {
 
         self.conn
             .execute_batch(PRACTICE_LAB_TABLES)
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute_batch(BROWSER_SCRIPT_TABLES)
             .map_err(StoreError::Sqlite)?;
         Ok(())
     }
@@ -1778,6 +1867,152 @@ impl SqliteStore {
             iterations: envelope.iterations,
         })
     }
+
+    /// Lists locally stored userscripts. Public snapshot and vault exports never read this table.
+    pub fn list_browser_scripts(
+        &self,
+        filter: BrowserScriptFilter,
+    ) -> Result<Vec<BrowserScript>, StoreError> {
+        let sql = match filter {
+            BrowserScriptFilter::All => {
+                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
+                 FROM browser_scripts
+                 ORDER BY updated_at DESC, id ASC"
+            }
+            BrowserScriptFilter::Enabled => {
+                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
+                 FROM browser_scripts
+                 WHERE enabled = 1
+                 ORDER BY updated_at DESC, id ASC"
+            }
+        };
+        let mut stmt = self.conn.prepare(sql).map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], row_to_browser_script)
+            .map_err(StoreError::Sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(StoreError::Sqlite)?);
+        }
+        Ok(out)
+    }
+
+    /// Inserts or replaces a userscript. The built-in document-start script is not a row.
+    pub fn upsert_browser_script(
+        &mut self,
+        input: &NewBrowserScript,
+    ) -> Result<BrowserScript, StoreError> {
+        let name = input.name.trim();
+        if name.is_empty() || name.len() > 80 {
+            return Err(StoreError::Backend(
+                "browser script name must be 1..=80 characters".to_owned(),
+            ));
+        }
+        if input.source.is_empty() || input.source.len() > 200_000 {
+            return Err(StoreError::Backend(
+                "browser script source must be 1..=200000 characters".to_owned(),
+            ));
+        }
+        let match_pattern = if input.match_pattern.trim().is_empty() {
+            "*".to_owned()
+        } else {
+            input.match_pattern.trim().to_owned()
+        };
+        if match_pattern.len() > 300 || match_pattern.chars().any(|c| c.is_control()) {
+            return Err(StoreError::Backend(
+                "browser script match pattern must be 1..=300 characters without control codes"
+                    .to_owned(),
+            ));
+        }
+
+        let now = now_iso_utc();
+        let id = match input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => {
+                if !valid_browser_script_id(id) {
+                    return Err(StoreError::Backend(format!(
+                        "invalid browser script id '{id}'"
+                    )));
+                }
+                id.to_owned()
+            }
+            None => new_browser_script_id(),
+        };
+
+        let existing_created: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM browser_scripts WHERE id = ?1",
+                params![&id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+        let created_at = existing_created.unwrap_or_else(|| now.clone());
+        let enabled: i64 = if input.enabled { 1 } else { 0 };
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO browser_scripts (
+                    id, name, language, source, enabled, match_pattern, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    language = excluded.language,
+                    source = excluded.source,
+                    enabled = excluded.enabled,
+                    match_pattern = excluded.match_pattern,
+                    updated_at = excluded.updated_at
+                "#,
+                params![
+                    &id,
+                    name,
+                    input.language.as_str(),
+                    &input.source,
+                    enabled,
+                    &match_pattern,
+                    &created_at,
+                    &now,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        self.get_browser_script(&id)
+    }
+
+    pub fn get_browser_script(&self, id: &str) -> Result<BrowserScript, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, name, language, source, enabled, match_pattern, created_at, updated_at
+                 FROM browser_scripts WHERE id = ?1",
+                params![id],
+                row_to_browser_script,
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?
+            .ok_or_else(|| StoreError::BrowserScriptNotFound(id.to_owned()))
+    }
+
+    pub fn delete_browser_script(&mut self, id: &str) -> Result<(), StoreError> {
+        if id == BUILTIN_BROWSER_SCRIPT_ID {
+            return Err(StoreError::Backend(
+                "the built-in document-start script cannot be deleted".to_owned(),
+            ));
+        }
+        let changed = self
+            .conn
+            .execute("DELETE FROM browser_scripts WHERE id = ?1", params![id])
+            .map_err(StoreError::Sqlite)?;
+        if changed == 0 {
+            return Err(StoreError::BrowserScriptNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
 }
 
 struct RawOpportunityRow {
@@ -1875,6 +2110,52 @@ fn sort_opportunities(apps: &mut [Opportunity]) {
             })
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+fn now_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let tod = secs % 86_400;
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    format!("{}T{hour:02}:{minute:02}:{second:02}Z", today_iso_utc())
+}
+
+fn valid_browser_script_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id != BUILTIN_BROWSER_SCRIPT_ID
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn new_browser_script_id() -> String {
+    let seq = BROWSER_SCRIPT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("bs-{nanos}-{seq}")
+}
+
+fn row_to_browser_script(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowserScript> {
+    let language_raw: String = row.get(2)?;
+    let enabled_i64: i64 = row.get(4)?;
+    let language = BrowserScriptLanguage::parse(&language_raw).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    Ok(BrowserScript {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        language,
+        source: row.get(3)?,
+        enabled: enabled_i64 != 0,
+        match_pattern: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
 }
 
 /// Returns today's UTC calendar date formatted as `YYYY-MM-DD` using stdlib only.

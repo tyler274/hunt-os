@@ -488,6 +488,102 @@ fn desktop_binary_healthcheck_and_stdio_ipc_roundtrip() {
     assert!(status.success());
 }
 
+#[test]
+fn browser_script_stdio_ipc_roundtrip() {
+    let tmp = TempDirGuard::new("hunt-desktop-browser");
+    let db_path = tmp.path.join("hunt.db");
+    SqliteStore::open(&db_path).expect("create db");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hunt-desktop"))
+        .args(["--db", db_path.to_str().expect("utf8 db"), "--stdio-ipc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hunt-desktop --stdio-ipc");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    let roundtrip = |stdin: &mut std::process::ChildStdin,
+                     stdout: &mut BufReader<std::process::ChildStdout>,
+                     req: Value| {
+        writeln!(stdin, "{}", serde_json::to_string(&req).expect("json")).expect("write");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        let n = stdout.read_line(&mut line).expect("read");
+        assert!(n > 0, "stdio response");
+        serde_json::from_str::<Value>(line.trim()).expect("resp json")
+    };
+
+    let listed = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"command": "list_browser_scripts"}),
+    );
+    assert_eq!(listed["ok"], json!(true), "{listed}");
+    assert_eq!(listed["data"]["builtin"]["locked"], json!(true));
+    assert!(listed["data"]["builtin"]["source"]
+        .as_str()
+        .expect("source")
+        .contains("visibilityState"));
+    assert_eq!(listed["data"]["scripts"], json!([]));
+
+    let saved = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "command": "upsert_browser_script",
+            "payload": {
+                "name": "Typed",
+                "language": "ts",
+                "source": "const x: string = \"ok\";",
+                "match_pattern": "https://example.com/*"
+            }
+        }),
+    );
+    assert_eq!(saved["ok"], json!(true), "{saved}");
+    let id = saved["data"]["id"].as_str().expect("id").to_owned();
+
+    let bad = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "command": "upsert_browser_script",
+            "payload": {
+                "name": "Broken",
+                "language": "js",
+                "source": "function ("
+            }
+        }),
+    );
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+    assert_eq!(bad["error"]["code"], json!("INVALID_ARGUMENT"));
+
+    let deleted = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"command": "delete_browser_script", "payload": {"id": id}}),
+    );
+    assert_eq!(deleted["ok"], json!(true), "{deleted}");
+
+    let navigate = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"command": "navigate_browser", "payload": {"url": "https://example.com"}}),
+    );
+    assert_eq!(navigate["ok"], json!(false), "{navigate}");
+    assert_eq!(navigate["error"]["code"], json!("INVALID_ARGUMENT"));
+    assert!(navigate["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("desktop shell"));
+
+    drop(stdin);
+    let status = child.wait().expect("wait exit");
+    assert!(status.success());
+}
+
 fn write_minimal_pdf(path: &PathBuf, page_count: usize, text_line: &str) {
     let mut objects: Vec<String> = Vec::new();
     let kids: Vec<String> = (0..page_count)

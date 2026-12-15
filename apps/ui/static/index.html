@@ -65,6 +65,7 @@
         <span>Practice Lab</span>
         <span id="practice-count-pill" class="tab-count tabular hidden">0</span>
       </button>
+      <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false">Browser</button>
       <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
         <span>Encrypted Vault</span>
         <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
@@ -661,6 +662,66 @@
             </section>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section id="panel-browser" class="tab-panel hidden">
+      <div class="browser-layout">
+        <article class="card browser-stage">
+          <div class="card-head">
+            <div>
+              <h2>Embedded Browser</h2>
+              <p class="card-desc">Tauri child webview. Document-start scripts run in the page, not in this shell.</p>
+            </div>
+          </div>
+          <form id="browser-nav-form" class="browser-nav">
+            <label class="field-label" for="browser-url">URL</label>
+            <div class="browser-nav-row">
+              <input id="browser-url" class="search-input" type="url" inputmode="url" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+              <button id="browser-go-btn" class="btn btn-primary" type="submit">Open</button>
+            </div>
+          </form>
+          <p id="browser-shell-note" class="card-desc">Checking where this page is running…</p>
+          <p id="browser-status" class="browser-status" role="status"></p>
+          <div id="browser-viewport" class="browser-viewport" aria-label="Embedded page">
+            <p>The page opens here in the desktop shell.</p>
+          </div>
+        </article>
+
+        <article class="card browser-scripts">
+          <div class="card-head">
+            <div>
+              <h2>Page Scripts</h2>
+              <p class="card-desc">JavaScript runs as written. TypeScript is type-stripped with oxc before injection.</p>
+            </div>
+            <button id="browser-new-script-btn" class="btn btn-sm" type="button">New Script</button>
+          </div>
+          <div id="browser-script-list" class="stack-list"></div>
+          <form id="browser-script-form" class="browser-script-form">
+            <input id="browser-script-id" type="hidden">
+            <label class="field-label" for="browser-script-name">Name</label>
+            <input id="browser-script-name" class="search-input" type="text" maxlength="80" autocomplete="off">
+            <div class="browser-script-meta">
+              <label class="field-label" for="browser-script-language">Language</label>
+              <select id="browser-script-language" class="discover-select">
+                <option value="js">JavaScript</option>
+                <option value="ts">TypeScript</option>
+              </select>
+              <label class="field-label" for="browser-script-pattern">Match</label>
+              <input id="browser-script-pattern" class="search-input" type="text" value="*" maxlength="300" autocomplete="off" spellcheck="false">
+              <label class="browser-enabled" for="browser-script-enabled">
+                <input id="browser-script-enabled" type="checkbox" checked>
+                Enabled
+              </label>
+            </div>
+            <label class="field-label" for="browser-script-source">Source</label>
+            <textarea id="browser-script-source" class="practice-code-editor" rows="10" spellcheck="false" autocomplete="off"></textarea>
+            <div class="browser-script-actions">
+              <button id="browser-save-script-btn" class="btn btn-primary btn-sm" type="submit">Save Script</button>
+              <button id="browser-delete-script-btn" class="btn btn-sm" type="button">Delete</button>
+            </div>
+          </form>
+        </article>
       </div>
     </section>
 
