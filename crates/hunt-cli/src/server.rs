@@ -21,7 +21,17 @@ pub const DEFAULT_SERVE_PORT: u16 = 8787;
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const CONNECTION_TIMEOUT_SECS: u64 = 5;
 
-/// Configuration for the local loopback `hunt serve` UI & JSON API server.
+/// Metadata served at `GET /api/demo/info` when running in interactive `hunt demo` mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DemoServerInfo {
+    pub demo: bool,
+    pub vault_passphrase: String,
+    pub recruiter_lock_company: String,
+    pub cap_company: String,
+    pub interview_opportunity_id: String,
+}
+
+/// Configuration for the local loopback `hunt serve` / `hunt demo` UI & JSON API server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalServerConfig {
     pub db_path: PathBuf,
@@ -30,6 +40,8 @@ pub struct LocalServerConfig {
     pub daily_goal: u16,
     pub campaign_name: String,
     pub updated_at: String,
+    pub demo_info: Option<DemoServerInfo>,
+    pub demo_vault_path: Option<PathBuf>,
 }
 
 impl LocalServerConfig {
@@ -41,6 +53,8 @@ impl LocalServerConfig {
             daily_goal: DEFAULT_DAILY_GOAL,
             campaign_name: DEFAULT_CAMPAIGN_NAME.to_owned(),
             updated_at: DEFAULT_UPDATED_AT.to_owned(),
+            demo_info: None,
+            demo_vault_path: None,
         }
     }
 }
@@ -299,6 +313,28 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/health" && req.method == "GET" {
         return HttpResponse::json_ok(&json!({ "ok": true, "mode": "local_live" }));
+    }
+
+    if raw_path == "/api/demo/info" && req.method == "GET" {
+        return match config.demo_info.as_ref() {
+            Some(info) => HttpResponse::json_ok(&json!({
+                "demo": info.demo,
+                "vaultPassphrase": info.vault_passphrase,
+                "recruiterLockCompany": info.recruiter_lock_company,
+                "capCompany": info.cap_company,
+                "interviewOpportunityId": info.interview_opportunity_id
+            })),
+            None => HttpResponse::json_error(404, "Not Found", "demo mode is not active"),
+        };
+    }
+
+    if raw_path == "/data/encrypted-vault.json" && req.method == "GET" {
+        if let Some(ref vault_path) = config.demo_vault_path {
+            return match fs::read(vault_path) {
+                Ok(bytes) => HttpResponse::static_bytes("application/json; charset=utf-8", bytes),
+                Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+            };
+        }
     }
 
     if raw_path == "/api/stats" && req.method == "GET" {

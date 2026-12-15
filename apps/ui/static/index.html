@@ -55,6 +55,24 @@
   <main class="container main">
     <div id="banner" class="banner hidden" role="alert"></div>
 
+    <!-- Interactive Guided Product Demo Bar (hidden unless /api/demo/info or ?demo=1) -->
+    <section id="demo-bar" class="demo-bar hidden" aria-label="Interactive product demo tour">
+      <div class="demo-bar-head">
+        <div class="demo-bar-title">
+          <span class="demo-badge">LIVE DEMO TOUR</span>
+          <span>100% synthetic zero-PII dataset · Click any proof below to exercise live Rust + WebCrypto invariants</span>
+        </div>
+        <button id="demo-dismiss-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Dismiss demo bar">&times;</button>
+      </div>
+      <div class="demo-actions">
+        <button id="demo-btn-lock" class="btn btn-sm" type="button">1. Test RecruiterLock Guard</button>
+        <button id="demo-btn-cap" class="btn btn-sm" type="button">2. Test 30-Day Cap Guard</button>
+        <button id="demo-btn-comms" class="btn btn-sm" type="button">3. Inspect LinkedIn Draft &amp; Prep</button>
+        <button id="demo-btn-vault" class="btn btn-primary btn-sm" type="button">4. Unlock Demo Vault (huntos-demo-2026)</button>
+      </div>
+      <div id="demo-result" class="demo-result hidden" role="status"></div>
+    </section>
+
     <!-- Hero KPI Strip -->
     <section class="kpi-grid" aria-label="Pipeline key metrics">
       <article class="kpi-card kpi-clickable" data-kpi-status="submitted" tabindex="0" role="button">

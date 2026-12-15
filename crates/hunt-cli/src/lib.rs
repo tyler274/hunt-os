@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod demo;
 pub mod server;
 pub mod sync_gmail;
 
@@ -18,8 +19,14 @@ use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
 use hunt_store::{SqliteStore, StoreError, UpsertOutcome};
 use thiserror::Error;
 
+pub use demo::{
+    export_demo_bundle, run_demo, seed_demo_store, start_demo_server, DemoExportSummary,
+    DemoOptions, DemoSeedSummary, DEMO_CAP_COMPANY, DEMO_INTERVIEW_OPP_ID,
+    DEMO_RECRUITER_LOCK_COMPANY, DEMO_VAULT_PASSPHRASE,
+};
 pub use server::{
-    serve_blocking, start_local_server, LocalServerConfig, LocalServerHandle, DEFAULT_SERVE_PORT,
+    serve_blocking, start_local_server, DemoServerInfo, LocalServerConfig, LocalServerHandle,
+    DEFAULT_SERVE_PORT,
 };
 pub use sync_gmail::{
     parse_messages_json, run_sync_gmail, SyncGmailOptions, SyncGmailSummary, DEFAULT_GMAIL_QUERY,
@@ -96,6 +103,7 @@ pub enum Command {
     },
     SyncGmail(SyncGmailOptions),
     Serve(LocalServerConfig),
+    Demo(DemoOptions),
     Help,
 }
 
@@ -121,6 +129,7 @@ pub fn usage_text() -> &'static str {
   hunt prep --db <db_path> --opportunity <id>
   hunt sync-gmail --db <db_path> [--account <acct>]... [--query <q>] [--dry-run] [--input-json <fixture_path>]
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
+  hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
 "
 }
 
@@ -171,6 +180,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "prep" => parse_prep(rest),
         "sync-gmail" => parse_sync_gmail(rest),
         "serve" => parse_serve(rest),
+        "demo" => parse_demo(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -658,6 +668,40 @@ fn parse_serve(args: &[String]) -> Result<Command, CliError> {
     )))
 }
 
+fn parse_demo(args: &[String]) -> Result<Command, CliError> {
+    let mut opts = DemoOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                let raw = next_flag_value(args, &mut i, "--port")?;
+                opts.port = parse_u16_flag(&raw, "--port")?;
+            }
+            "--ui-dir" => {
+                opts.ui_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--ui-dir")?));
+            }
+            "--db" => {
+                opts.db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?));
+            }
+            "--export-only" => {
+                opts.export_only = Some(PathBuf::from(next_flag_value(
+                    args,
+                    &mut i,
+                    "--export-only",
+                )?));
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for demo: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::Demo(opts))
+}
+
 /// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
     let transport = UreqTransport::new();
@@ -1006,6 +1050,7 @@ pub fn execute_with_transport(
             serve_blocking(config)?;
             Ok(CommandOutcome::Ok("HUNT SERVE: stopped".to_owned()))
         }
+        Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
     }
 }
 
