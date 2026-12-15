@@ -3545,3 +3545,232 @@ fn hunt_assessments_and_b2b_crm_crud_draft_pitch_demo_seed_and_publish_pages_pri
 
     demo_handle.shutdown();
 }
+
+#[test]
+fn hunt_ux_qa_zero_404_prep_list_demo_info_swarm_submitted_parity_and_b2b_draft_cleanliness() {
+    let tmp = TempDirGuard::new("hunt-cli-ux-qa-p21");
+    let ui_dir = tmp.path.join("ui");
+    let live_db = tmp.path.join("live.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    // Seed mixed opportunity statuses so rolling-cap count != campaign_submitted count!
+    // (1 submitted + 1 interview + 1 campaign declined = 3 campaign_submitted,
+    //  while 1 already_applied_prior + 1 queued MUST NOT inflate submitted_total!)
+    {
+        let mut store = SqliteStore::open(&live_db).expect("open db");
+        let rows = [
+            (
+                "acme-submitted-1",
+                "acme",
+                "Acme Systems",
+                "Staff Rust Engineer",
+                "REQ-1",
+                ApplicationStatus::Submitted,
+                Some("2026-12-14"),
+            ),
+            (
+                "veritas-interview-2",
+                "veritas",
+                "Veritas Genomics",
+                "Clinical AI Engineer",
+                "REQ-2",
+                ApplicationStatus::Interview,
+                Some("2026-12-14"),
+            ),
+            (
+                "meridian-declined-3",
+                "meridian",
+                "Meridian DB",
+                "Query Engine Engineer",
+                "REQ-3",
+                ApplicationStatus::Declined,
+                Some("2026-12-13"),
+            ),
+            (
+                "nvidia-prior-4",
+                "nvidia",
+                "NVIDIA",
+                "Prior Active GPU Role",
+                "JR-4",
+                ApplicationStatus::PriorActive,
+                Some("2026-09-11"),
+            ),
+            (
+                "civic-queued-5",
+                "civic",
+                "Civic Mesh",
+                "Platform Engineer",
+                "REQ-5",
+                ApplicationStatus::Queued,
+                None,
+            ),
+        ];
+        for (id, slug, company, role, req_id, status, applied_date) in rows {
+            let opp = Opportunity {
+                id: OpportunityId::parse(id).expect("id"),
+                company_slug: CompanySlug::parse(slug).expect("slug"),
+                company_name: company.to_owned(),
+                role: role.to_owned(),
+                req_id: req_id.to_owned(),
+                ats: AtsPlatform::Greenhouse,
+                track: RoleTrack::RustAndSystems,
+                kind: OpportunityKind::FullTime {
+                    level: Some("Senior".to_owned()),
+                    compensation_range: None,
+                },
+                location: "US Remote".to_owned(),
+                remote_eligible: true,
+                resume: String::new(),
+                url: format!("https://example.org/jobs/{id}"),
+                wave: "Wave 1".to_owned(),
+                status,
+                applied_date: applied_date.map(str::to_owned),
+                submitted_via: SubmittedVia::User1Click,
+                notes: "UX QA fixture".to_owned(),
+            };
+            store.upsert_opportunity(&opp).expect("seed opp");
+        }
+    }
+
+    let handle = start_local_server(LocalServerConfig::new(
+        live_db.clone(),
+        Some(ui_dir.clone()),
+        0,
+    ))
+    .expect("start live server");
+    let addr = handle.addr();
+
+    // 1. GET /api/demo/info in live mode returns 200 OK { demo: false, demo_mode: false } (ZERO 404!)
+    let (s_demo_info, b_demo_info) = tcp_http_request(
+        addr,
+        "GET /api/demo/info HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_demo_info, 200);
+    let demo_info: serde_json::Value = serde_json::from_str(&b_demo_info).expect("demo info");
+    assert_eq!(demo_info["demo_mode"], serde_json::json!(false));
+    assert_eq!(demo_info["demo"], serde_json::json!(false));
+
+    // 2. GET /api/prep returns 200 OK { prep_packs: [] } initially, then includes non-interview packs!
+    let (s_prep0, b_prep0) =
+        tcp_http_request(addr, "GET /api/prep HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_prep0, 200);
+    let prep0: serde_json::Value = serde_json::from_str(&b_prep0).expect("prep0");
+    assert_eq!(prep0["prep_packs"].as_array().expect("arr").len(), 0);
+
+    // Generate prep packs for a `submitted` role AND a `queued` role (both non-interview!)
+    for opp_id in ["acme-submitted-1", "civic-queued-5"] {
+        let (s_gen, _) = post_json_http(
+            addr,
+            "/api/prep/generate",
+            &serde_json::json!({ "opportunity_id": opp_id }),
+        );
+        assert_eq!(s_gen, 200);
+    }
+
+    let (s_prep1, b_prep1) =
+        tcp_http_request(addr, "GET /api/prep HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_prep1, 200);
+    let prep1: serde_json::Value = serde_json::from_str(&b_prep1).expect("prep1");
+    let packs = prep1["prep_packs"].as_array().expect("prep_packs");
+    assert_eq!(packs.len(), 2);
+    let pack_ids: Vec<&str> = packs
+        .iter()
+        .filter_map(|p| p["opportunity_id"].as_str())
+        .collect();
+    assert!(pack_ids.contains(&"acme-submitted-1"));
+    assert!(pack_ids.contains(&"civic-queued-5"));
+
+    // 3. Single-owner submitted count parity between GET /api/stats and GET /api/swarm/status
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200);
+    let stats: serde_json::Value = serde_json::from_str(&b_stats).expect("stats");
+    let expected_campaign_submitted = stats["totals"]["submittedCampaign"]
+        .as_u64()
+        .expect("submittedCampaign");
+    assert_eq!(expected_campaign_submitted, 3);
+
+    let (s_swarm, b_swarm) = tcp_http_request(
+        addr,
+        "GET /api/swarm/status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_swarm, 200);
+    let swarm: serde_json::Value = serde_json::from_str(&b_swarm).expect("swarm");
+    assert_eq!(
+        swarm["db_summary"]["submitted_total"],
+        serde_json::json!(expected_campaign_submitted)
+    );
+
+    // 4. B2B draft-pitch trims trailing period (no "..") & persists editable Subject+Body in last_draft
+    let (s_lead, lead_json) = post_json_http(
+        addr,
+        "/api/b2b-leads",
+        &serde_json::json!({
+            "organization": "Desert Vista Law",
+            "vertical": "boutique_law",
+            "location": "Phoenix, AZ",
+            "contact_name": "Managing Partner",
+            "stage": "prospect",
+            "pitch_angle": "Local-first e-discovery indexing over confidential legal corpuses."
+        }),
+    );
+    assert_eq!(s_lead, 201);
+    let lead_id = lead_json["lead"]["id"]
+        .as_str()
+        .expect("lead id")
+        .to_owned();
+
+    let (s_draft, draft_json) = post_json_http(
+        addr,
+        &format!("/api/b2b-leads/{lead_id}/draft-pitch"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_draft, 200);
+    assert_eq!(draft_json["requires_human_send"], serde_json::json!(true));
+    let body_text = draft_json["body"].as_str().expect("body");
+    assert!(
+        !body_text.contains(".."),
+        "draft body must never contain double periods: {body_text}"
+    );
+    assert!(body_text.contains("confidential legal corpuses."));
+    let persisted = draft_json["lead"]["last_draft"]
+        .as_str()
+        .expect("last_draft");
+    assert!(persisted.starts_with("Subject: "));
+    assert!(persisted.contains(body_text));
+
+    // Confirm PATCH updates last_draft cleanly (preserving edited Subject+Body across reloads)
+    let edited_draft = "Subject: Custom Subject\n\nEdited human-reviewed body.";
+    let (s_patch, patch_json) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/b2b-leads/{lead_id}"),
+        &serde_json::json!({ "last_draft": edited_draft }),
+    );
+    assert_eq!(s_patch, 200);
+    assert_eq!(
+        patch_json["lead"]["last_draft"],
+        serde_json::json!(edited_draft)
+    );
+
+    handle.shutdown();
+
+    // 5. Verify --demo mode returns demo_mode: true and demo: true on GET /api/demo/info
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let (s_di, b_di) = tcp_http_request(
+        demo_handle.addr(),
+        "GET /api/demo/info HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_di, 200);
+    let di: serde_json::Value = serde_json::from_str(&b_di).expect("demo info");
+    assert_eq!(di["demo_mode"], serde_json::json!(true));
+    assert_eq!(di["demo"], serde_json::json!(true));
+    demo_handle.shutdown();
+}

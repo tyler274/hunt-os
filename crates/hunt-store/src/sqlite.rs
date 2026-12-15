@@ -3567,6 +3567,12 @@ impl SqliteStore {
         Ok(packs)
     }
 
+    /// Alias of [`Self::list_interview_packs`] returning all persisted prep packs regardless of
+    /// opportunity status.
+    pub fn list_prep_packs(&self) -> Result<Vec<InterviewPack>, StoreError> {
+        self.list_interview_packs()
+    }
+
     /// Losslessly imports a `job-search-tracker/data/applications.json` document into SQLite,
     /// deduplicating by `(company_slug, req_id)` and `OpportunityId`.
     pub fn import_tracker_json(&mut self, raw_json: &str) -> Result<ImportReport, StoreError> {

@@ -92,11 +92,18 @@
     assessments: [],
     assessmentsSummary: null,
     assessmentCreateOpen: false,
+    editingAssessmentId: '',
+    hideCompletedDeadlines: false,
     b2bLeads: [],
     b2bSummary: null,
     b2bFilters: { search: '', vertical: 'all', stage: 'all' },
     b2bCreateOpen: false,
+    editingB2bLeadId: '',
     b2bDraftsByLeadId: new Map(),
+    b2bDraftDirtyIds: new Set(),
+    practiceScreenshotOpen: false,
+    swarmPendingPrompt: '',
+    vaultEnvelopeChecked: false,
     sidebarCollapsed: false,
     mobileDrawerOpen: false,
     practiceProblems: [],
@@ -373,7 +380,8 @@
     const savedTab = saved && VALID_TAB_SET.has(saved.activeTab) ? saved.activeTab : '';
     const initialTab = hashTab || savedTab || 'overview';
     applySidebarUi();
-    switchTab(initialTab, { skipHistory: true, skipSave: true });
+    updateThemeToggleUi();
+    switchTab(initialTab, { skipHistory: true, skipSave: true, preserveScroll: true });
     syncUrlHash(initialTab, false);
     updateLiveSyncUi();
   }
@@ -382,7 +390,157 @@
     const shell = $('app-shell');
     const collapseBtn = $('nav-collapse-toggle');
     if (shell) shell.classList.toggle('is-sidebar-collapsed', Boolean(state.sidebarCollapsed));
-    if (collapseBtn) collapseBtn.setAttribute('aria-pressed', state.sidebarCollapsed ? 'true' : 'false');
+    if (collapseBtn) {
+      collapseBtn.setAttribute('aria-pressed', state.sidebarCollapsed ? 'true' : 'false');
+      collapseBtn.setAttribute('aria-expanded', state.sidebarCollapsed ? 'false' : 'true');
+    }
+  }
+
+  function updateThemeToggleUi() {
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const icon = $('theme-icon');
+    const btn = $('theme-toggle');
+    if (icon) icon.textContent = isLight ? '☾' : '☀';
+    if (btn) {
+      btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+      btn.title = isLight ? 'Switch to Dark theme' : 'Switch to Light theme';
+    }
+  }
+
+  function formatLocalTimestamp(iso) {
+    if (!iso) return '';
+    const d = new Date(String(iso));
+    if (!Number.isFinite(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(d);
+    } catch (_) {
+      return d.toLocaleString();
+    }
+  }
+
+  function isoToLocalDatetimeInput(iso) {
+    const d = new Date(String(iso || ''));
+    if (!Number.isFinite(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function bindTwoClickDelete(btn, onConfirm, defaultLabel) {
+    const baseLabel = defaultLabel || 'Delete';
+    let armed = false;
+    let timer = null;
+    const disarm = () => {
+      armed = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (btn && !btn.disabled) {
+        btn.textContent = baseLabel;
+        btn.classList.remove('btn-confirm-delete');
+      }
+    };
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!armed) {
+        armed = true;
+        btn.textContent = 'Confirm?';
+        btn.classList.add('btn-confirm-delete');
+        timer = setTimeout(disarm, 4000);
+        return;
+      }
+      disarm();
+      onConfirm();
+    });
+  }
+
+  function appendInlineMarkdown(parent, line) {
+    const text = String(line || '');
+    const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let last = 0;
+    let match;
+    while ((match = regex.exec(text)) !== null) {
+      if (match.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith('**') && token.endsWith('**')) {
+        parent.appendChild(createEl('strong', '', token.slice(2, -2)));
+      } else if (token.startsWith('`') && token.endsWith('`')) {
+        parent.appendChild(createEl('code', '', token.slice(1, -1)));
+      }
+      last = match.index + token.length;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function renderSafeMarkdownInto(container, markdownText) {
+    if (!container) return;
+    container.replaceChildren();
+    const lines = String(markdownText || '').split('\n');
+    let currentUl = null;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        currentUl = null;
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        if (!currentUl) {
+          currentUl = document.createElement('ul');
+          container.appendChild(currentUl);
+        }
+        const li = document.createElement('li');
+        appendInlineMarkdown(li, trimmed.replace(/^[-*]\s+/, ''));
+        currentUl.appendChild(li);
+      } else {
+        currentUl = null;
+        const p = document.createElement('p');
+        appendInlineMarkdown(p, rawLine);
+        container.appendChild(p);
+      }
+    }
+  }
+
+  function parseStoredDraft(raw) {
+    const text = String(raw || '');
+    const m = text.match(/^Subject:\s*([^\r\n]+)\r?\n\r?\n([\s\S]*)$/i);
+    if (m) {
+      return { subject: m[1].trim(), body: m[2] };
+    }
+    return { subject: '', body: text };
+  }
+
+  async function copyPlainText(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
   }
 
   function toggleSidebarCollapse() {
@@ -392,11 +550,17 @@
   }
 
   function openMobileDrawer() {
+    if (window.innerWidth >= 960) return;
     state.mobileDrawerOpen = true;
     const sidebar = $('app-sidebar');
     const backdrop = $('nav-drawer-backdrop');
     const toggleBtn = $('nav-drawer-toggle');
-    if (sidebar) sidebar.classList.add('is-open');
+    document.body.classList.add('drawer-open');
+    if (sidebar) {
+      sidebar.classList.add('is-open');
+      const focusTarget = sidebar.querySelector('.nav-tab.is-active, .nav-tab, button');
+      if (focusTarget) focusTarget.focus();
+    }
     if (backdrop) backdrop.classList.remove('hidden');
     if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
   }
@@ -406,6 +570,7 @@
     const sidebar = $('app-sidebar');
     const backdrop = $('nav-drawer-backdrop');
     const toggleBtn = $('nav-drawer-toggle');
+    document.body.classList.remove('drawer-open');
     if (sidebar) sidebar.classList.remove('is-open');
     if (backdrop) backdrop.classList.add('hidden');
     if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
@@ -466,7 +631,7 @@
     state.liveSyncInFlight = true;
     const savedScrollY = window.scrollY;
     try {
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes] = await Promise.allSettled([
+      const polls = [
         fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -474,7 +639,11 @@
         fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
-      ]);
+      ];
+      if (state.activeTab === 'swarm') {
+        polls.push(fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)));
+      }
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes] = await Promise.allSettled(polls);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
         const ledger = appsRes.value;
@@ -505,18 +674,24 @@
         state.b2bLeads = b2bRes.value.leads;
         state.b2bSummary = b2bRes.value.summary || null;
       }
+      if (swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
+        state.swarmStatus = swarmRes.value;
+      }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
       populateDropdowns();
       populatePrepOpportunitySelect();
       renderHeaderAndKpis();
-      renderDeadlinesSection();
+      renderDeadlinesSection({ preserveInlineEditor: true });
       renderCharts();
       renderLedger();
       renderContracts();
-      renderB2bCrmSection();
+      renderB2bCrmSection({ preserveInlineEditor: true });
       renderThreadsView();
       renderAnswersView({ preserveInlineEditor: true });
+      if (state.activeTab === 'swarm' && swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
+        renderSwarmView();
+      }
 
       if (Math.abs(window.scrollY - savedScrollY) > 4) {
         window.scrollTo(0, savedScrollY);
@@ -751,9 +926,56 @@
     }
   }
 
-  function renderDeadlinesSection() {
+  async function saveAssessmentEdit(id, patch, saveBtn) {
+    if (state.mode !== 'local_live' || !id) return;
+    if (patch.url && !safeUrl(patch.url)) {
+      showDeadlinesFeedback('URL must start with http:// or https://.', true);
+      return;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+    try {
+      const resp = await fetch(`/api/assessments/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      state.editingAssessmentId = '';
+      showDeadlinesFeedback(`Updated deadline "${body.assessment?.title || id}".`, false);
+      await fetchAssessments();
+    } catch (err) {
+      showDeadlinesFeedback(`Update failed: ${err.message || err}`, true);
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save';
+      }
+    }
+  }
+
+  function jumpToPrepForCompany(company) {
+    const norm = String(company || '').trim().toLowerCase();
+    if (norm) {
+      const match = state.applications.find(
+        (a) => a && a.id && String(a.company || '').toLowerCase().includes(norm)
+      );
+      if (match) {
+        state.selectedPrepOpportunityId = match.id;
+      }
+    }
+    switchTab('prep');
+    renderPrepView();
+  }
+
+  function renderDeadlinesSection(opts) {
     const isLive = state.mode === 'local_live';
     const addBtn = $('assessment-add-toggle');
+    const hideBtn = $('deadlines-hide-completed-toggle');
     const staticNote = $('deadlines-static-note');
     const statUp = $('deadlines-stat-upcoming');
     const statDone = $('deadlines-stat-completed');
@@ -763,6 +985,7 @@
     if (staticNote) staticNote.classList.toggle('hidden', isLive);
     if (!isLive) {
       $('assessment-create-form')?.classList.add('hidden');
+      if (hideBtn) hideBtn.classList.add('hidden');
     }
 
     const items = Array.isArray(state.assessments) ? state.assessments : [];
@@ -771,24 +994,48 @@
       completed: items.filter((a) => String(a?.status || '').toLowerCase() === 'completed').length,
     };
 
+    const doneCount = (summary.completed ?? 0) + (summary.skipped ?? 0);
     if (statUp) statUp.textContent = `Upcoming: ${isLive ? ((summary.upcoming ?? 0) + (summary.in_progress ?? 0)) : 0}`;
     if (statDone) statDone.textContent = `Completed: ${isLive ? (summary.completed ?? 0) : 0}`;
-    if (!listEl) return;
+    if (hideBtn && isLive) {
+      hideBtn.classList.toggle('hidden', doneCount === 0);
+      hideBtn.textContent = state.hideCompletedDeadlines ? 'Show Completed' : 'Hide Completed';
+      hideBtn.setAttribute('aria-pressed', state.hideCompletedDeadlines ? 'true' : 'false');
+    }
+
+    if (!listEl || !isLive) {
+      if (listEl) listEl.replaceChildren();
+      return;
+    }
+
+    if (opts && opts.preserveInlineEditor && state.editingAssessmentId) {
+      return;
+    }
+
     listEl.replaceChildren();
 
-    if (!isLive) return;
+    const visibleItems = state.hideCompletedDeadlines
+      ? items.filter((a) => !['completed', 'skipped'].includes(String(a?.status || '').toLowerCase()))
+      : items;
 
-    if (!items.length) {
+    if (!visibleItems.length) {
       listEl.appendChild(
-        createEl('div', 'vault-item', 'No active assessments or interview deadlines yet. Click "+ Add Deadline" to track one.')
+        createEl(
+          'div',
+          'vault-item',
+          items.length
+            ? 'All tracked deadlines are completed. Click "Show Completed" to inspect past deadlines.'
+            : 'No active assessments or interview deadlines yet. Click "+ Add Deadline" to track one.'
+        )
       );
       return;
     }
 
-    for (const a of items) {
+    for (const a of visibleItems) {
       if (!a || typeof a !== 'object') continue;
       const st = String(a.status || 'upcoming').toLowerCase();
       const cd = formatRelativeCountdown(a.due_at, st);
+      const isEditing = Boolean(a.id) && a.id === state.editingAssessmentId;
       const cardCls = cd.urgency === 'urgent' ? 'is-urgent' : cd.urgency === 'done' ? 'is-done' : 'is-upcoming';
       const badgeCls = cd.urgency === 'urgent' ? 'countdown-urgent' : cd.urgency === 'done' ? 'countdown-done' : 'countdown-ok';
 
@@ -800,45 +1047,153 @@
       head.appendChild(createEl('span', `policy-badge ${badgeCls}`, cd.label));
       top.appendChild(head);
 
-      const meta = createEl('div', 'role-meta');
-      const kindLabel = ASSESSMENT_KIND_LABELS[a.kind] || a.kind || 'Assessment';
-      meta.appendChild(createEl('span', 'chip', kindLabel));
-      if (Number(a.duration_minutes || 0) > 0) {
-        meta.appendChild(createEl('span', 'chip tabular', `${a.duration_minutes}m`));
-      }
-      if (a.due_at) {
-        meta.appendChild(createEl('span', 'chip tabular', String(a.due_at).slice(0, 16).replace('T', ' ')));
-      }
-      const href = safeUrl(a.url);
-      if (href) {
-        const link = createEl('a', 'link-a', 'Open Portal');
-        link.href = href;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        meta.appendChild(link);
-      }
-      top.appendChild(meta);
+      if (isEditing) {
+        const editor = createEl('div', 'answer-inline-editor');
+        editor.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            state.editingAssessmentId = '';
+            renderDeadlinesSection();
+          }
+        });
 
-      if (a.prep_notes && String(a.prep_notes).trim()) {
-        top.appendChild(createEl('div', 'vault-msg', a.prep_notes));
+        const grid = createEl('div', 'answer-inline-grid');
+
+        const dueWrap = createEl('div', 'discover-field');
+        dueWrap.appendChild(createEl('label', 'field-label', 'Due At (Local Time)'));
+        const dueInput = createEl('input', 'search-input discover-input');
+        dueInput.type = 'datetime-local';
+        dueInput.value = isoToLocalDatetimeInput(a.due_at);
+        dueWrap.appendChild(dueInput);
+        grid.appendChild(dueWrap);
+
+        const stWrap = createEl('div', 'discover-field');
+        stWrap.appendChild(createEl('label', 'field-label', 'Status'));
+        const stSel = createEl('select', 'discover-select');
+        for (const [k, lbl] of [['upcoming', 'Upcoming'], ['in_progress', 'In Progress'], ['completed', 'Completed'], ['skipped', 'Skipped']]) {
+          const opt = createEl('option', '', lbl);
+          opt.value = k;
+          stSel.appendChild(opt);
+        }
+        stSel.value = st;
+        stWrap.appendChild(stSel);
+        grid.appendChild(stWrap);
+
+        const durWrap = createEl('div', 'discover-field');
+        durWrap.appendChild(createEl('label', 'field-label', 'Duration (min)'));
+        const durInput = createEl('input', 'search-input discover-input');
+        durInput.type = 'number';
+        durInput.min = '5';
+        durInput.max = '1440';
+        durInput.value = String(a.duration_minutes || 60);
+        durWrap.appendChild(durInput);
+        grid.appendChild(durWrap);
+
+        const urlWrap = createEl('div', 'discover-field');
+        urlWrap.appendChild(createEl('label', 'field-label', 'Portal URL'));
+        const urlInput = createEl('input', 'search-input discover-input');
+        urlInput.type = 'url';
+        urlInput.value = a.url || '';
+        urlInput.placeholder = 'https://...';
+        urlWrap.appendChild(urlInput);
+        grid.appendChild(urlWrap);
+        editor.appendChild(grid);
+
+        editor.appendChild(createEl('label', 'field-label', 'Prep Notes (Local-Only)'));
+        const notesArea = createEl('textarea', 'draft-textarea app-edit-textarea');
+        notesArea.rows = 2;
+        notesArea.value = a.prep_notes || '';
+        editor.appendChild(notesArea);
+
+        const editBtns = createEl('div', 'inline-actions');
+        const cancelBtn = createEl('button', 'btn btn-sm', 'Cancel');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => {
+          state.editingAssessmentId = '';
+          renderDeadlinesSection();
+        });
+        const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save');
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', () => {
+          const parsedDue = dueInput.value ? new Date(dueInput.value) : null;
+          const dueIso = parsedDue && Number.isFinite(parsedDue.getTime()) ? parsedDue.toISOString() : a.due_at;
+          saveAssessmentEdit(
+            a.id,
+            {
+              due_at: dueIso,
+              status: stSel.value,
+              duration_minutes: Math.max(5, Math.min(1440, Number(durInput.value || 60) || 60)),
+              url: urlInput.value.trim(),
+              prep_notes: notesArea.value.trim(),
+            },
+            saveBtn
+          );
+        });
+        editBtns.appendChild(cancelBtn);
+        editBtns.appendChild(saveBtn);
+        editor.appendChild(editBtns);
+        top.appendChild(editor);
+      } else {
+        const meta = createEl('div', 'role-meta');
+        const kindLabel = ASSESSMENT_KIND_LABELS[a.kind] || a.kind || 'Assessment';
+        meta.appendChild(createEl('span', 'chip', kindLabel));
+        if (Number(a.duration_minutes || 0) > 0) {
+          meta.appendChild(createEl('span', 'chip tabular', `${a.duration_minutes}m`));
+        }
+        if (a.due_at) {
+          meta.appendChild(createEl('span', 'chip tabular', formatLocalTimestamp(a.due_at)));
+        }
+        const href = safeUrl(a.url);
+        if (href) {
+          const link = createEl('a', 'link-a', 'Open Portal');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          meta.appendChild(link);
+        }
+        top.appendChild(meta);
+
+        if (a.prep_notes && String(a.prep_notes).trim()) {
+          top.appendChild(createEl('div', 'vault-msg', a.prep_notes));
+        }
       }
       card.appendChild(top);
 
-      const footer = createEl('div', 'resume-card-footer');
-      footer.appendChild(createEl('span', 'card-desc', `Status: ${st.replace('_', ' ')}`));
-      const actions = createEl('div', 'inline-actions');
-      if (st !== 'completed') {
-        const doneBtn = createEl('button', 'btn btn-sm', 'Mark Completed');
-        doneBtn.type = 'button';
-        doneBtn.addEventListener('click', () => markAssessmentCompleted(a.id, doneBtn));
-        actions.appendChild(doneBtn);
+      if (!isEditing) {
+        const footer = createEl('div', 'resume-card-footer');
+        const jumps = createEl('div', 'inline-actions');
+        const prepBtn = createEl('button', 'btn btn-sm', 'Prep Pack');
+        prepBtn.type = 'button';
+        prepBtn.addEventListener('click', () => jumpToPrepForCompany(a.company));
+        jumps.appendChild(prepBtn);
+
+        const practiceBtn = createEl('button', 'btn btn-sm', 'Practice Lab');
+        practiceBtn.type = 'button';
+        practiceBtn.addEventListener('click', () => switchTab('practice'));
+        jumps.appendChild(practiceBtn);
+        footer.appendChild(jumps);
+
+        const actions = createEl('div', 'inline-actions');
+        const editBtn = createEl('button', 'btn btn-sm', 'Edit');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => {
+          state.editingAssessmentId = a.id;
+          renderDeadlinesSection();
+        });
+        actions.appendChild(editBtn);
+
+        if (st !== 'completed') {
+          const doneBtn = createEl('button', 'btn btn-sm', 'Mark Completed');
+          doneBtn.type = 'button';
+          doneBtn.addEventListener('click', () => markAssessmentCompleted(a.id, doneBtn));
+          actions.appendChild(doneBtn);
+        }
+        const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+        delBtn.type = 'button';
+        bindTwoClickDelete(delBtn, () => deleteAssessment(a.id, delBtn));
+        actions.appendChild(delBtn);
+        footer.appendChild(actions);
+        card.appendChild(footer);
       }
-      const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
-      delBtn.type = 'button';
-      delBtn.addEventListener('click', () => deleteAssessment(a.id, delBtn));
-      actions.appendChild(delBtn);
-      footer.appendChild(actions);
-      card.appendChild(footer);
 
       listEl.appendChild(card);
     }
@@ -1059,7 +1414,39 @@
     });
   }
 
-  function renderB2bCrmSection() {
+  async function saveB2bLeadEdit(id, patch, saveBtn) {
+    if (state.mode !== 'local_live' || !id) return;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+    try {
+      const resp = await fetch(`/api/b2b-leads/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      if (state.editingB2bLeadId === id) state.editingB2bLeadId = '';
+      if (Object.prototype.hasOwnProperty.call(patch, 'last_draft')) {
+        state.b2bDraftDirtyIds.delete(id);
+        state.b2bDraftsByLeadId.set(id, parseStoredDraft(patch.last_draft));
+      }
+      showB2bFeedback(`Saved updates for "${body.lead?.organization || id}".`, false);
+      await fetchB2bLeads();
+    } catch (err) {
+      showB2bFeedback(`Save failed: ${err.message || err}`, true);
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save';
+      }
+    }
+  }
+
+  function renderB2bCrmSection(opts) {
     const isLive = state.mode === 'local_live';
     const staticNotice = $('b2b-static-notice');
     const liveWrap = $('b2b-live-wrap');
@@ -1084,6 +1471,10 @@
     if (statRet) statRet.textContent = `Retainers / Won: ${isLive ? ((summary.active_retainer ?? 0) + (summary.won ?? 0)) : 0}`;
 
     if (!isLive || !listEl) return;
+    if (opts && opts.preserveInlineEditor && (state.editingB2bLeadId || state.b2bDraftDirtyIds.size > 0)) {
+      return;
+    }
+
     listEl.replaceChildren();
 
     const rows = filteredB2bLeads();
@@ -1095,6 +1486,7 @@
     }
 
     for (const lead of rows) {
+      const isEditing = Boolean(lead.id) && lead.id === state.editingB2bLeadId;
       const card = createEl('article', 'answer-card');
       const top = document.createElement('div');
 
@@ -1110,75 +1502,187 @@
       head.appendChild(badges);
       top.appendChild(head);
 
-      const meta = createEl('div', 'role-meta');
-      if (lead.location) meta.appendChild(createEl('span', 'chip', lead.location));
-      if (lead.contact_name) meta.appendChild(createEl('span', 'chip', lead.contact_name));
-      if (lead.contact_channel) {
-        const href = safeUrl(lead.contact_channel);
-        if (href) {
-          const link = createEl('a', 'link-a', 'Contact Link');
-          link.href = href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          meta.appendChild(link);
-        } else {
-          meta.appendChild(createEl('span', 'chip', lead.contact_channel));
-        }
-      }
-      if (meta.childNodes.length) top.appendChild(meta);
+      if (isEditing) {
+        const editor = createEl('div', 'answer-inline-editor');
+        editor.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            state.editingB2bLeadId = '';
+            renderB2bCrmSection();
+          }
+        });
+        const grid = createEl('div', 'answer-inline-grid');
 
-      if (lead.pitch_angle && String(lead.pitch_angle).trim()) {
-        top.appendChild(createEl('div', 'vault-msg', `Pitch Angle: ${lead.pitch_angle}`));
+        const mkField = (lbl, val, placeholder) => {
+          const w = createEl('div', 'discover-field');
+          w.appendChild(createEl('label', 'field-label', lbl));
+          const inp = createEl('input', 'search-input discover-input');
+          inp.type = 'text';
+          inp.value = val || '';
+          inp.placeholder = placeholder || '';
+          w.appendChild(inp);
+          return { w, inp };
+        };
+
+        const fLoc = mkField('Location', lead.location, 'Phoenix, AZ / Remote');
+        const fRate = mkField('Rate / Retainer', lead.rate_or_retainer, '$150/hr or $10k/mo');
+        const fContact = mkField('Contact Name', lead.contact_name, 'Director of Engineering');
+        const fChan = mkField('Contact Channel / URL', lead.contact_channel, 'https://... or referral note');
+        grid.appendChild(fLoc.w);
+        grid.appendChild(fRate.w);
+        grid.appendChild(fContact.w);
+        grid.appendChild(fChan.w);
+        editor.appendChild(grid);
+
+        editor.appendChild(createEl('label', 'field-label', 'Pitch Angle'));
+        const pitchArea = createEl('textarea', 'draft-textarea app-edit-textarea');
+        pitchArea.rows = 2;
+        pitchArea.value = lead.pitch_angle || '';
+        editor.appendChild(pitchArea);
+
+        const editActions = createEl('div', 'inline-actions');
+        const cancelBtn = createEl('button', 'btn btn-sm', 'Cancel');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => {
+          state.editingB2bLeadId = '';
+          renderB2bCrmSection();
+        });
+        const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save');
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', () => {
+          saveB2bLeadEdit(
+            lead.id,
+            {
+              location: fLoc.inp.value.trim(),
+              rate_or_retainer: fRate.inp.value.trim(),
+              contact_name: fContact.inp.value.trim(),
+              contact_channel: fChan.inp.value.trim(),
+              pitch_angle: pitchArea.value.trim(),
+            },
+            saveBtn
+          );
+        });
+        editActions.appendChild(cancelBtn);
+        editActions.appendChild(saveBtn);
+        editor.appendChild(editActions);
+        top.appendChild(editor);
+      } else {
+        const meta = createEl('div', 'role-meta');
+        if (lead.location) meta.appendChild(createEl('span', 'chip', lead.location));
+        if (lead.contact_name) meta.appendChild(createEl('span', 'chip', lead.contact_name));
+        if (lead.contact_channel) {
+          const href = safeUrl(lead.contact_channel);
+          if (href) {
+            const link = createEl('a', 'link-a', 'Contact Link');
+            link.href = href;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            meta.appendChild(link);
+          } else {
+            meta.appendChild(createEl('span', 'chip', lead.contact_channel));
+          }
+        }
+        if (meta.childNodes.length) top.appendChild(meta);
+
+        if (lead.pitch_angle && String(lead.pitch_angle).trim()) {
+          top.appendChild(createEl('div', 'vault-msg', `Pitch Angle: ${lead.pitch_angle}`));
+        }
       }
 
       const cachedDraft = state.b2bDraftsByLeadId.get(lead.id);
-      const draftBody = cachedDraft?.body || lead.last_draft || '';
-      const draftSubject = cachedDraft?.subject || '';
-      if (draftBody && String(draftBody).trim()) {
+      const parsedStored = lead.last_draft ? parseStoredDraft(lead.last_draft) : { subject: '', body: '' };
+      const draftSubject = cachedDraft ? cachedDraft.subject : parsedStored.subject;
+      const draftBody = cachedDraft ? cachedDraft.body : parsedStored.body;
+      const hasDraft = Boolean(String(draftBody || '').trim());
+
+      if (hasDraft) {
         const draftBox = createEl('div', 'b2b-draft-panel');
         const draftHead = createEl('div', 'vault-item-head');
         draftHead.appendChild(
           createEl('span', 'safety-pill-amber', 'Human-Gated — Review & Send Manually (Never Auto-Sent)')
         );
+        draftBox.appendChild(draftHead);
+
+        draftBox.appendChild(createEl('label', 'field-label', 'Subject'));
+        const subjInput = createEl('input', 'search-input discover-input');
+        subjInput.type = 'text';
+        subjInput.value = draftSubject || '';
+        subjInput.placeholder = 'Outreach subject…';
+        draftBox.appendChild(subjInput);
+
+        draftBox.appendChild(createEl('label', 'field-label', 'Draft Body (Editable)'));
+        const bodyArea = createEl('textarea', 'draft-textarea');
+        bodyArea.rows = 5;
+        bodyArea.value = draftBody;
+        draftBox.appendChild(bodyArea);
+
+        const markDraftDirty = () => {
+          state.b2bDraftDirtyIds.add(lead.id);
+          state.b2bDraftsByLeadId.set(lead.id, {
+            subject: subjInput.value,
+            body: bodyArea.value,
+            requires_human_send: true,
+          });
+        };
+        subjInput.addEventListener('input', markDraftDirty);
+        bodyArea.addEventListener('input', markDraftDirty);
+
+        const draftActions = createEl('div', 'inline-actions');
         const copyBtn = createEl('button', 'btn btn-sm', 'Copy Draft');
         copyBtn.type = 'button';
-        copyBtn.addEventListener('click', () => copyB2bDraft(draftSubject, draftBody, copyBtn));
-        draftHead.appendChild(copyBtn);
-        draftBox.appendChild(draftHead);
-        if (draftSubject) {
-          draftBox.appendChild(createEl('div', 'card-desc', `Subject: ${draftSubject}`));
-        }
-        draftBox.appendChild(createEl('pre', 'prep-markdown', draftBody));
+        copyBtn.addEventListener('click', () => copyB2bDraft(subjInput.value.trim(), bodyArea.value, copyBtn));
+
+        const saveDraftBtn = createEl('button', 'btn btn-primary btn-sm', 'Save Draft');
+        saveDraftBtn.type = 'button';
+        saveDraftBtn.addEventListener('click', () => {
+          const s = subjInput.value.trim();
+          const b = bodyArea.value.trim();
+          const combined = s ? `Subject: ${s}\n\n${b}` : b;
+          saveB2bLeadEdit(lead.id, { last_draft: combined }, saveDraftBtn);
+        });
+
+        draftActions.appendChild(copyBtn);
+        draftActions.appendChild(saveDraftBtn);
+        draftBox.appendChild(draftActions);
         top.appendChild(draftBox);
       }
 
       card.appendChild(top);
 
-      const footer = createEl('div', 'resume-card-footer');
-      const stageSel = createEl('select', 'b2b-stage-select');
-      stageSel.setAttribute('aria-label', `Stage for ${lead.organization || lead.id}`);
-      for (const [k, label] of Object.entries(B2B_STAGE_LABELS)) {
-        const opt = createEl('option', '', label);
-        opt.value = k;
-        stageSel.appendChild(opt);
+      if (!isEditing) {
+        const footer = createEl('div', 'resume-card-footer');
+        const stageSel = createEl('select', 'b2b-stage-select');
+        stageSel.setAttribute('aria-label', `Stage for ${lead.organization || lead.id}`);
+        for (const [k, label] of Object.entries(B2B_STAGE_LABELS)) {
+          const opt = createEl('option', '', label);
+          opt.value = k;
+          stageSel.appendChild(opt);
+        }
+        stageSel.value = B2B_STAGE_LABELS[lead.stage] ? lead.stage : 'prospect';
+        stageSel.addEventListener('change', () => updateB2bLeadStage(lead.id, stageSel.value));
+        footer.appendChild(stageSel);
+
+        const actions = createEl('div', 'inline-actions');
+        const editBtn = createEl('button', 'btn btn-sm', 'Edit');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => {
+          state.editingB2bLeadId = lead.id;
+          renderB2bCrmSection();
+        });
+        actions.appendChild(editBtn);
+
+        const draftBtn = createEl('button', 'btn btn-primary btn-sm', hasDraft ? 'Regenerate Pitch' : 'Draft B2B Pitch');
+        draftBtn.type = 'button';
+        draftBtn.addEventListener('click', () => draftB2bPitch(lead, draftBtn));
+        actions.appendChild(draftBtn);
+
+        const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+        delBtn.type = 'button';
+        bindTwoClickDelete(delBtn, () => deleteB2bLead(lead.id, delBtn));
+        actions.appendChild(delBtn);
+
+        footer.appendChild(actions);
+        card.appendChild(footer);
       }
-      stageSel.value = B2B_STAGE_LABELS[lead.stage] ? lead.stage : 'prospect';
-      stageSel.addEventListener('change', () => updateB2bLeadStage(lead.id, stageSel.value));
-      footer.appendChild(stageSel);
-
-      const actions = createEl('div', 'inline-actions');
-      const draftBtn = createEl('button', 'btn btn-primary btn-sm', 'Draft B2B Pitch');
-      draftBtn.type = 'button';
-      draftBtn.addEventListener('click', () => draftB2bPitch(lead, draftBtn));
-      actions.appendChild(draftBtn);
-
-      const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
-      delBtn.type = 'button';
-      delBtn.addEventListener('click', () => deleteB2bLead(lead.id, delBtn));
-      actions.appendChild(delBtn);
-
-      footer.appendChild(actions);
-      card.appendChild(footer);
 
       listEl.appendChild(card);
     }
@@ -1430,6 +1934,7 @@
   function filteredCandidateAnswers() {
     const f = state.answersFilters;
     const q = String(f.search || '').trim().toLowerCase();
+    const statusRank = { needs_input: 0, verified: 1, skip_always: 2 };
     return state.candidateAnswers
       .filter((a) => {
         if (!a || typeof a !== 'object') return false;
@@ -1446,7 +1951,12 @@
         return true;
       })
       .slice()
-      .sort((a, b) => Number(b.hit_count || 0) - Number(a.hit_count || 0) || String(a.question_pattern || '').localeCompare(String(b.question_pattern || '')));
+      .sort((a, b) => {
+        const ra = statusRank[String(a.status || 'needs_input').toLowerCase()] ?? 9;
+        const rb = statusRank[String(b.status || 'needs_input').toLowerCase()] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return Number(b.hit_count || 0) - Number(a.hit_count || 0) || String(a.question_pattern || '').localeCompare(String(b.question_pattern || ''));
+      });
   }
 
   function renderAnswersView(opts) {
@@ -1468,9 +1978,18 @@
       needs_input: all.filter((a) => String(a?.status || '').toLowerCase() === 'needs_input').length,
     };
 
-    if (statVerified) statVerified.textContent = `Verified: ${isLive ? (summary.verified ?? 0) : 0}`;
-    if (statNeeds) statNeeds.textContent = `Needs Input: ${isLive ? (summary.needs_input ?? 0) : 0}`;
-    if (statTotal) statTotal.textContent = `Total: ${isLive ? (summary.total ?? all.length) : 0}`;
+    if (statVerified) {
+      statVerified.textContent = `Verified: ${isLive ? (summary.verified ?? 0) : 0}`;
+      statVerified.classList.toggle('is-active', state.answersFilters.status === 'verified');
+    }
+    if (statNeeds) {
+      statNeeds.textContent = `Needs Input: ${isLive ? (summary.needs_input ?? 0) : 0}`;
+      statNeeds.classList.toggle('is-active', state.answersFilters.status === 'needs_input');
+    }
+    if (statTotal) {
+      statTotal.textContent = `Total: ${isLive ? (summary.total ?? all.length) : 0}`;
+      statTotal.classList.toggle('is-active', state.answersFilters.status === 'all');
+    }
     if (countPill) {
       const totalCount = summary.total ?? all.length;
       countPill.textContent = String(totalCount);
@@ -1496,6 +2015,8 @@
       return;
     }
 
+    let focusEditorEl = null;
+
     for (const ans of rows) {
       const stKey = String(ans.status || 'needs_input').toLowerCase();
       const stMeta = ANSWER_STATUS_META[stKey] || ANSWER_STATUS_META.needs_input;
@@ -1514,10 +2035,24 @@
       head.appendChild(createEl('span', 'chip tabular', `Seen in ${hits}x apps`));
       top.appendChild(head);
 
-      top.appendChild(createEl('h4', 'answer-pattern', ans.question_pattern || ans.id));
+      if (!isEditing) {
+        top.appendChild(createEl('h4', 'answer-pattern', ans.question_pattern || ans.id));
+      }
 
       if (isEditing) {
         const editor = createEl('div', 'answer-inline-editor');
+        editor.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            state.editingAnswerId = '';
+            renderAnswersView();
+          }
+        });
+
+        editor.appendChild(createEl('label', 'field-label', 'Question Pattern'));
+        const patternInput = createEl('input', 'search-input discover-input');
+        patternInput.type = 'text';
+        patternInput.value = ans.question_pattern || '';
+        editor.appendChild(patternInput);
 
         const grid = createEl('div', 'answer-inline-grid');
         const catWrap = createEl('div', 'discover-field');
@@ -1541,6 +2076,10 @@
           stSel.appendChild(opt);
         }
         stSel.value = ANSWER_STATUS_META[stKey] ? stKey : 'needs_input';
+        let userManuallyChangedStatus = false;
+        stSel.addEventListener('change', () => {
+          userManuallyChangedStatus = true;
+        });
         stWrap.appendChild(stSel);
         grid.appendChild(stWrap);
         editor.appendChild(grid);
@@ -1549,8 +2088,14 @@
         const textArea = createEl('textarea', 'draft-textarea app-edit-textarea');
         textArea.rows = 3;
         textArea.value = ans.answer_text || '';
-        textArea.placeholder = 'Enter your verified canonical answer…';
+        textArea.placeholder = 'Type your verified canonical answer (auto-switches status to Verified)…';
+        textArea.addEventListener('input', () => {
+          if (!userManuallyChangedStatus && stSel.value === 'needs_input' && textArea.value.trim().length > 0) {
+            stSel.value = 'verified';
+          }
+        });
         editor.appendChild(textArea);
+        focusEditorEl = textArea;
 
         editor.appendChild(createEl('label', 'field-label', 'Notes'));
         const notesInput = createEl('input', 'search-input discover-input');
@@ -1560,7 +2105,7 @@
         editor.appendChild(notesInput);
 
         const editActions = createEl('div', 'draft-actions');
-        editActions.appendChild(createEl('span', 'card-desc', 'Verified status requires non-empty answer text.'));
+        editActions.appendChild(createEl('span', 'card-desc', 'Esc to cancel · Typing an answer auto-selects Verified.'));
         const btns = createEl('div', 'inline-actions');
 
         const cancelBtn = createEl('button', 'btn btn-sm', 'Cancel');
@@ -1573,9 +2118,11 @@
         const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save');
         saveBtn.type = 'button';
         saveBtn.addEventListener('click', () => {
+          const trimmedPattern = patternInput.value.trim();
           saveInlineAnswerEdit(
             ans.id,
             {
+              question_pattern: trimmedPattern || ans.question_pattern,
               category: catSel.value,
               status: stSel.value,
               answer_text: textArea.value,
@@ -1612,7 +2159,7 @@
           createEl(
             'span',
             'card-desc tabular',
-            ans.updated_at ? `Updated ${String(ans.updated_at).slice(0, 16).replace('T', ' ')}` : ans.id
+            ans.updated_at ? `Updated ${formatLocalTimestamp(ans.updated_at)}` : ans.id
           )
         );
         const actions = createEl('div', 'inline-actions');
@@ -1624,7 +2171,7 @@
         });
         const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
         delBtn.type = 'button';
-        delBtn.addEventListener('click', () => deleteCandidateAnswer(ans.id, delBtn));
+        bindTwoClickDelete(delBtn, () => deleteCandidateAnswer(ans.id, delBtn));
         actions.appendChild(editBtn);
         actions.appendChild(delBtn);
         footer.appendChild(actions);
@@ -1632,6 +2179,10 @@
       }
 
       listEl.appendChild(card);
+    }
+
+    if (focusEditorEl) {
+      requestAnimationFrame(() => focusEditorEl.focus());
     }
   }
 
@@ -1678,6 +2229,12 @@
       sendBtn.textContent = 'Sending…';
     }
 
+    if (inputEl && typeof overrideMessage !== 'string') {
+      inputEl.value = '';
+    }
+    state.swarmPendingPrompt = message;
+    renderSwarmChatLog(Array.isArray(state.swarmStatus?.messages) ? state.swarmStatus.messages : []);
+
     try {
       const resp = await fetch('/api/swarm/chat', {
         method: 'POST',
@@ -1689,9 +2246,7 @@
         throw new Error(body.error || body.message || `HTTP ${resp.status}`);
       }
 
-      if (inputEl && typeof overrideMessage !== 'string') {
-        inputEl.value = '';
-      }
+      state.swarmPendingPrompt = '';
       if (body.spawned_conversation_id) {
         showSwarmFeedback(
           `Dispatched to Antigravity Swarm (conversation://${body.spawned_conversation_id}).`,
@@ -1701,9 +2256,9 @@
         showSwarmFeedback('Co-Pilot response persisted to SQLite.', false);
       }
       await fetchSwarmStatus();
-      const chatLog = $('swarm-chat-log');
-      if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
     } catch (err) {
+      state.swarmPendingPrompt = '';
+      renderSwarmChatLog(Array.isArray(state.swarmStatus?.messages) ? state.swarmStatus.messages : []);
       showSwarmFeedback(`Swarm chat failed: ${err.message || err}`, true);
     } finally {
       if (sendBtn) {
@@ -2123,6 +2678,10 @@
 
       state.practiceLastRun = { problemId, response: body };
       renderPracticeResults();
+      const resBox = $('practice-results');
+      if (resBox && !resBox.classList.contains('hidden')) {
+        resBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
       if (body.all_passed) {
         showPracticeFeedback(
           `ALL PASSED (${body.passed}/${body.total} tests in ${body.runtime_ms ?? 0} ms)!`,
@@ -2160,8 +2719,19 @@
     if (clearBtn) clearBtn.classList.add('hidden');
   }
 
+  function setPracticeScreenshotOpen(open) {
+    state.practiceScreenshotOpen = Boolean(open);
+    const sec = $('practice-screenshot-section');
+    const body = $('practice-screenshot-body');
+    const toggle = $('practice-screenshot-toggle');
+    if (sec) sec.classList.toggle('is-collapsed', !state.practiceScreenshotOpen);
+    if (body) body.classList.toggle('hidden', !state.practiceScreenshotOpen);
+    if (toggle) toggle.setAttribute('aria-expanded', state.practiceScreenshotOpen ? 'true' : 'false');
+  }
+
   function handlePracticeScreenshotFile(file) {
     if (!file) return;
+    setPracticeScreenshotOpen(true);
     const mime = String(file.type || '').toLowerCase();
     if (!ALLOWED_SCREENSHOT_MIMES.has(mime)) {
       showPracticeFeedback('Unsupported image type. Use PNG, JPEG, or WebP screenshots.', true);
@@ -2599,25 +3169,45 @@
   }
 
   async function fetchLivePrepPacks(applications) {
-    const interviewing = applications.filter((a) => a && a.status === 'interview' && a.id);
-    if (!interviewing.length) return [];
-    const results = await Promise.allSettled(
-      interviewing.map(async (opp) => {
-        const resp = await fetch(`/api/prep/${encodeURIComponent(opp.id)}`, { cache: 'no-cache' });
-        if (!resp.ok) return null;
+    try {
+      const resp = await fetch('/api/prep', { cache: 'no-cache' });
+      if (resp.ok) {
         const data = await resp.json();
-        return {
-          opportunity_id: opp.id,
-          opportunity: opp,
-          pack: data.pack || data,
-          markdown: data.markdown || '',
-          generated_at: data.generated_at || '',
-        };
-      })
-    );
-    return results
-      .filter((r) => r.status === 'fulfilled' && r.value)
-      .map((r) => r.value);
+        const rawList = Array.isArray(data.prep_packs) ? data.prep_packs : [];
+        const appById = new Map((applications || []).filter((a) => a && a.id).map((a) => [a.id, a]));
+        return rawList.map((item) => {
+          const pk = item.pack || item;
+          const oppId = item.opportunity_id || pk.opportunity_id || pk.opportunityId || '';
+          const matchedOpp = appById.get(oppId) || item.opportunity || {
+            id: oppId,
+            company: item.company || pk.company_slug || '',
+            role: item.role || '',
+            resume: item.resume || pk.resume_artifact || '',
+            track: item.track || '',
+          };
+          return {
+            opportunity_id: oppId,
+            opportunity: matchedOpp,
+            pack: pk,
+            markdown: item.markdown || '',
+            generated_at: item.generated_at || '',
+          };
+        });
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  async function ensureLiveVaultEnvelopeLoaded() {
+    if (state.vaultEnvelopeChecked) return;
+    state.vaultEnvelopeChecked = true;
+    try {
+      const resp = await fetch('./data/encrypted-vault.json', { cache: 'no-cache' });
+      if (resp.ok) {
+        state.vaultEnvelope = await resp.json();
+        updateVaultAvailabilityUi();
+      }
+    } catch (_) {}
   }
 
   async function fetchLiveResumes() {
@@ -3087,7 +3677,8 @@
       });
       if (!resp.ok) return null;
       const body = await resp.json();
-      return body && body.demo === true ? body : null;
+      const isDemo = Boolean(body && (body.demo_mode === true || body.demo === true));
+      return isDemo ? { ...body, demo: true } : null;
     } catch (_) {
       return null;
     } finally {
@@ -3188,7 +3779,7 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -3200,7 +3791,6 @@
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
-      fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
     ]);
 
     const ledger = appsRes.status === 'fulfilled' && appsRes.value ? appsRes.value : {};
@@ -3249,8 +3839,8 @@
     }
     state.swarmStatus = swarmRes.status === 'fulfilled' && swarmRes.value ? swarmRes.value : null;
     state.demoInfo = demoRes.status === 'fulfilled' ? demoRes.value : null;
-    if (vaultRes.status === 'fulfilled' && vaultRes.value) {
-      state.vaultEnvelope = vaultRes.value;
+    if (state.activeTab === 'vault') {
+      ensureLiveVaultEnvelopeLoaded();
     }
 
     state.meta = {
@@ -3577,6 +4167,18 @@
     strip.replaceChildren();
 
     const lsOn = Boolean(status.antigravity_ls_connected);
+    const dispatchBtn = $('swarm-dispatch-btn');
+    const sendBtn = $('swarm-chat-send');
+    if (dispatchBtn) {
+      dispatchBtn.classList.toggle('btn-primary', lsOn);
+      dispatchBtn.title = lsOn
+        ? 'Dispatch directly to the connected Antigravity Language Server'
+        : 'Local standalone mode — launch hunt serve inside an Antigravity session to spawn live conversations';
+    }
+    if (sendBtn) {
+      sendBtn.classList.toggle('btn-primary', !lsOn);
+    }
+
     strip.appendChild(
       createEl(
         'span',
@@ -3625,7 +4227,7 @@
     if (!logEl) return;
     logEl.replaceChildren();
 
-    if (!messages.length) {
+    if (!messages.length && !state.swarmPendingPrompt) {
       logEl.appendChild(
         createEl(
           'div',
@@ -3657,13 +4259,35 @@
 
       if (msg.created_at) {
         head.appendChild(
-          createEl('span', 'card-desc tabular', String(msg.created_at).slice(0, 19).replace('T', ' '))
+          createEl('span', 'card-desc tabular', formatLocalTimestamp(msg.created_at))
         );
       }
       card.appendChild(head);
       card.appendChild(createEl('div', 'swarm-msg-body', msg.content || ''));
       logEl.appendChild(card);
     }
+
+    if (state.swarmPendingPrompt) {
+      const pendingUser = createEl('article', 'swarm-msg swarm-msg-user swarm-msg-pending');
+      const uHead = createEl('div', 'vault-item-head');
+      uHead.appendChild(createEl('strong', '', 'USER'));
+      uHead.appendChild(createEl('span', 'chip', 'sending…'));
+      pendingUser.appendChild(uHead);
+      pendingUser.appendChild(createEl('div', 'swarm-msg-body', state.swarmPendingPrompt));
+      logEl.appendChild(pendingUser);
+
+      const pendingAsst = createEl('article', 'swarm-msg swarm-msg-assistant swarm-msg-pending');
+      const aHead = createEl('div', 'vault-item-head');
+      aHead.appendChild(createEl('strong', '', 'ASSISTANT'));
+      aHead.appendChild(createEl('span', 'chip', 'thinking…'));
+      pendingAsst.appendChild(aHead);
+      pendingAsst.appendChild(createEl('div', 'swarm-msg-body', 'Analyzing live SQLite pipeline and drafting response…'));
+      logEl.appendChild(pendingAsst);
+    }
+
+    requestAnimationFrame(() => {
+      logEl.scrollTop = logEl.scrollHeight;
+    });
   }
 
   function renderSwarmConversations(conversations) {
@@ -3686,7 +4310,7 @@
       if (!conv || typeof conv !== 'object') continue;
       const cid = String(conv.id || conv.conversation_id || conv.conversationId || '');
       const title = String(conv.title || cid || 'Antigravity Conversation');
-      const runRaw = String(conv.run_state || conv.runState || 'IDLE').toUpperCase();
+      const runRaw = String(conv.run_state || conv.runState || conv.status || 'IDLE').toUpperCase();
       const isRunning = runRaw.includes('RUN') || runRaw.includes('WORK');
 
       const card = createEl('article', 'vault-item');
@@ -3705,6 +4329,18 @@
         meta.appendChild(link);
       } else if (cid) {
         meta.appendChild(createEl('span', 'chip tabular', cid));
+      }
+      if (cid) {
+        const copyIdBtn = createEl('button', 'btn btn-sm btn-ghost', 'Copy ID');
+        copyIdBtn.type = 'button';
+        copyIdBtn.addEventListener('click', async () => {
+          const ok = await copyPlainText(cid);
+          if (ok) {
+            copyIdBtn.textContent = 'Copied ✓';
+            setTimeout(() => { copyIdBtn.textContent = 'Copy ID'; }, 1800);
+          }
+        });
+        meta.appendChild(copyIdBtn);
       }
       const tags = Array.isArray(conv.tags) ? conv.tags : [];
       for (const tag of tags) {
@@ -3938,7 +4574,7 @@
       }
     }
 
-    if (promptEl) promptEl.textContent = prob.prompt_md || '';
+    if (promptEl) renderSafeMarkdownInto(promptEl, prob.prompt_md || '');
 
     if (constraintsEl) {
       if (prob.constraints && String(prob.constraints).trim()) {
@@ -4096,7 +4732,7 @@
       head.appendChild(left);
 
       head.appendChild(
-        createEl('span', 'card-desc tabular', String(att.created_at || '').slice(0, 19).replace('T', ' '))
+        createEl('span', 'card-desc tabular', formatLocalTimestamp(att.created_at))
       );
       row.appendChild(head);
 
@@ -4249,17 +4885,25 @@
         return;
       }
 
+      const usageByResume = new Map();
+      for (const app of state.applications) {
+        const key = String(app?.resume || '').trim();
+        if (key) usageByResume.set(key, (usageByResume.get(key) || 0) + 1);
+      }
+
       for (const r of resumes) {
         if (!r || typeof r !== 'object') continue;
         const isPass = String(r.status || '').toLowerCase() === 'pass';
         const pages = Number(r.page_count ?? 0);
         const defects = Array.isArray(r.defects) ? r.defects : [];
+        const fname = r.filename || r.id || 'resume.pdf';
+        const usageCount = usageByResume.get(fname) || 0;
 
         const card = createEl('article', `resume-card ${isPass ? 'is-pass' : 'is-fail'}`);
         const top = document.createElement('div');
 
         const head = createEl('div', 'resume-card-head');
-        head.appendChild(createEl('span', 'resume-filename', r.filename || r.id || 'resume.pdf'));
+        head.appendChild(createEl('span', 'resume-filename', fname));
         const badgeLabel = isPass
           ? `${pages > 0 ? pages : 1} / 1 page · PASS`
           : `${pages > 0 ? `${pages} pages — ` : ''}BLOCKED`;
@@ -4268,6 +4912,23 @@
 
         const metaRow = createEl('div', 'resume-meta-row');
         if (r.track) metaRow.appendChild(createEl('span', 'chip', r.track));
+        const usageBtn = createEl(
+          'button',
+          'chip stat-filter-btn tabular',
+          `${usageCount} ${usageCount === 1 ? 'app' : 'apps'}`
+        );
+        usageBtn.type = 'button';
+        usageBtn.title = `Filter Application Ledger to ${fname}`;
+        usageBtn.addEventListener('click', () => {
+          state.filters.search = fname;
+          const searchEl = $('search-input');
+          if (searchEl) searchEl.value = fname;
+          state.page = 1;
+          saveUiState();
+          switchTab('ledger');
+          renderAll();
+        });
+        metaRow.appendChild(usageBtn);
         if (r.page_size) metaRow.appendChild(createEl('span', 'chip', r.page_size));
         if (r.sha256) {
           const shaChip = createEl('span', 'chip', `sha256:${String(r.sha256).slice(0, 12)}`);
@@ -5130,7 +5791,24 @@
   // --- Ledger & Contracts --------------------------------------------------
   function populateDropdowns() {
     const fill = (id, label, items) => {
-      $(id).innerHTML = `<option value="">${esc(label)}</option>` + items.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+      const sel = $(id);
+      if (!sel) return;
+      const desired = ['', ...items];
+      const existing = Array.from(sel.options).map((o) => o.value);
+      if (existing.length === desired.length && existing.every((v, i) => v === desired[i])) {
+        return;
+      }
+      const prevVal = sel.value;
+      sel.replaceChildren();
+      const first = createEl('option', '', label);
+      first.value = '';
+      sel.appendChild(first);
+      for (const v of items) {
+        const opt = createEl('option', '', v);
+        opt.value = v;
+        sel.appendChild(opt);
+      }
+      if (desired.includes(prevVal)) sel.value = prevVal;
     };
     fill('filter-track', 'All Tracks', Array.from(new Set(state.applications.map((a) => a.track).filter(Boolean))).sort());
     fill('filter-ats', 'All ATS', Array.from(new Set(state.applications.map((a) => a.ats).filter(Boolean))).sort());
@@ -5262,7 +5940,7 @@
         }
 
         // 1. Date
-        tr.appendChild(createEl('td', 'tabular', a.appliedDate || '—'));
+        tr.appendChild(createEl('td', 'tabular col-date', a.appliedDate || '—'));
 
         // 2. Company
         const tdCompany = document.createElement('td');
@@ -5272,18 +5950,32 @@
           const co = a.company || '';
           state.filters.company = state.filters.company === co ? '' : co;
           state.page = 1;
+          saveUiState();
           renderAll();
         });
         tdCompany.appendChild(companyBtn);
         tr.appendChild(tdCompany);
 
-        // 3. Role & Req ID
+        // 3. Role & Req ID (plus compact ATS/Resume sub-chips below 1360px & Notes indicator)
         const tdRole = document.createElement('td');
         tdRole.appendChild(createEl('div', '', a.role || '—'));
-        if (a.reqId || a.compensation) {
+        const shortRes = (a.resume || '').replace(/^resume-/, '').replace(/\.pdf$/i, '');
+        const hasNotes = Boolean(a.notes && String(a.notes).trim());
+        if (a.reqId || a.compensation || a.ats || shortRes || hasNotes) {
           const meta = createEl('div', 'role-meta');
           if (a.reqId) meta.appendChild(createEl('span', 'chip', a.reqId));
           if (a.compensation) meta.appendChild(createEl('span', 'chip', a.compensation));
+          if (a.ats) meta.appendChild(createEl('span', 'chip ledger-inline-chip', a.ats));
+          if (shortRes) {
+            const rChip = createEl('span', 'chip ledger-inline-chip', truncate(shortRes, 18));
+            rChip.title = String(a.resume || '');
+            meta.appendChild(rChip);
+          }
+          if (hasNotes) {
+            const nChip = createEl('span', 'chip', 'Notes');
+            nChip.title = String(a.notes);
+            meta.appendChild(nChip);
+          }
           tdRole.appendChild(meta);
         }
         tr.appendChild(tdRole);
@@ -5292,7 +5984,7 @@
         tr.appendChild(createEl('td', '', a.track || '—'));
 
         // 5. ATS
-        const tdAts = document.createElement('td');
+        const tdAts = createEl('td', 'col-ats');
         tdAts.appendChild(createEl('span', 'chip', a.ats || '—'));
         tr.appendChild(tdAts);
 
@@ -5305,8 +5997,7 @@
         tr.appendChild(tdLoc);
 
         // 7. Resume
-        const tdRes = document.createElement('td');
-        const shortRes = (a.resume || '').replace(/^resume-/, '').replace(/\.pdf$/i, '');
+        const tdRes = createEl('td', 'col-resume');
         if (shortRes) {
           const chip = createEl('span', 'chip', truncate(shortRes, 20));
           chip.title = String(a.resume || '');
@@ -5482,11 +6173,23 @@
       crumb.textContent = TAB_BREADCRUMBS[nextTab] || nextTab;
     }
     closeMobileDrawer();
+    if (!opts || !opts.preserveScroll) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
     if (nextTab === 'browser') {
       loadBrowserScripts();
       scheduleBrowserViewport();
     } else {
       postBrowserViewport(false);
+    }
+    if (nextTab === 'vault' && state.mode === 'local_live') {
+      ensureLiveVaultEnvelopeLoaded();
+    }
+    if (nextTab === 'swarm') {
+      const chatLog = $('swarm-chat-log');
+      if (chatLog) {
+        requestAnimationFrame(() => { chatLog.scrollTop = chatLog.scrollHeight; });
+      }
     }
     if (!opts || !opts.skipHistory) {
       syncUrlHash(nextTab, true);
@@ -5509,6 +6212,7 @@
       const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
       const next = cur === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
+      updateThemeToggleUi();
       try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
     });
 
@@ -5694,6 +6398,11 @@
     });
 
     $('practice-code').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runPracticeSolution();
+        return;
+      }
       if (e.key === 'Tab') {
         e.preventDefault();
         const ta = e.target;
@@ -5763,6 +6472,17 @@
       }
     });
 
+    $('practice-screenshot-toggle').addEventListener('click', () => {
+      setPracticeScreenshotOpen(!state.practiceScreenshotOpen);
+    });
+
+    $('practice-screenshot-text').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        analyzePracticeScreenshot();
+      }
+    });
+
     $('practice-solve-btn').addEventListener('click', analyzePracticeScreenshot);
 
     // Live Sync Toggle + Stateful History/Scroll Listeners
@@ -5800,6 +6520,13 @@
       sendSwarmChat('chat');
     });
 
+    $('swarm-chat-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        sendSwarmChat('chat');
+      }
+    });
+
     $('swarm-dispatch-btn').addEventListener('click', () => {
       sendSwarmChat('spawn_antigravity');
     });
@@ -5808,7 +6535,18 @@
       btn.addEventListener('click', () => {
         const prompt = btn.getAttribute('data-swarm-prompt') || '';
         const action = btn.getAttribute('data-swarm-action') || 'chat';
-        if (prompt) sendSwarmChat(action, prompt);
+        if (!prompt) return;
+        if (action === 'prefill_spawn') {
+          const inputEl = $('swarm-chat-input');
+          if (inputEl) {
+            inputEl.value = prompt;
+            inputEl.focus();
+            inputEl.setSelectionRange(prompt.length, prompt.length);
+          }
+          showSwarmFeedback('Pre-filled swarm dispatch prompt — edit if needed, then click "Dispatch to Antigravity Swarm".', false);
+          return;
+        }
+        sendSwarmChat(action, prompt);
       });
     });
 
@@ -5865,14 +6603,30 @@
 
     $('answers-copy-swarm').addEventListener('click', copyVerifiedAnswersForSwarm);
 
+    const setAnswerStatusFilter = (st) => {
+      state.answersFilters.status = st;
+      if ($('answers-status-filter')) $('answers-status-filter').value = st;
+      saveUiState();
+      renderAnswersView();
+    };
+    $('answers-stat-needs-input').addEventListener('click', () => setAnswerStatusFilter('needs_input'));
+    $('answers-stat-verified').addEventListener('click', () => setAnswerStatusFilter('verified'));
+    $('answers-stat-total').addEventListener('click', () => setAnswerStatusFilter('all'));
+
     // Responsive Grouped Sidebar Rail & Mobile Drawer controls
     $('nav-collapse-toggle').addEventListener('click', toggleSidebarCollapse);
     $('nav-drawer-toggle').addEventListener('click', () => {
+      if (window.innerWidth >= 960) return;
       if (state.mobileDrawerOpen) closeMobileDrawer();
       else openMobileDrawer();
     });
     $('nav-drawer-close').addEventListener('click', closeMobileDrawer);
     $('nav-drawer-backdrop').addEventListener('click', closeMobileDrawer);
+    window.addEventListener('resize', () => {
+      if (window.innerWidth >= 960 && state.mobileDrawerOpen) {
+        closeMobileDrawer();
+      }
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && state.mobileDrawerOpen) {
         closeMobileDrawer();
@@ -5880,6 +6634,10 @@
     });
 
     // Active Deadlines & Assessments controls
+    $('deadlines-hide-completed-toggle').addEventListener('click', () => {
+      state.hideCompletedDeadlines = !state.hideCompletedDeadlines;
+      renderDeadlinesSection();
+    });
     $('assessment-add-toggle').addEventListener('click', () => {
       state.assessmentCreateOpen = !state.assessmentCreateOpen;
       $('assessment-create-form')?.classList.toggle('hidden', !state.assessmentCreateOpen);
@@ -6063,6 +6821,7 @@
     $('browser-script-pattern').disabled = lockedFields;
     $('browser-script-enabled').disabled = lockedFields;
     $('browser-script-source').readOnly = lockedFields;
+    $('browser-script-source').disabled = lockedFields;
     $('browser-save-script-btn').disabled = lockedFields;
     $('browser-delete-script-btn').disabled = lockedFields;
     renderBrowserScripts();
@@ -6081,16 +6840,26 @@
       $(id).disabled = false;
     }
     $('browser-script-source').readOnly = false;
+    $('browser-script-source').disabled = false;
     renderBrowserScripts();
   }
 
   async function loadBrowserScripts() {
     const note = $('browser-shell-note');
+    const goBtn = $('browser-go-btn');
+    const urlInput = $('browser-url');
     const desktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (goBtn) {
+      goBtn.disabled = !desktop;
+      goBtn.title = desktop ? 'Open URL in embedded Tauri webview' : 'Embedded webview requires HuntOS desktop shell (hunt-desktop --ui)';
+    }
+    if (urlInput) {
+      urlInput.disabled = !desktop;
+    }
     if (note) {
       note.textContent = desktop
         ? 'Document-start injection is active in this desktop shell. The built-in script stays enabled for every http(s) page.'
-        : 'Script injection runs in the HuntOS desktop shell (hunt-desktop --ui). This page can still edit scripts stored in the local database.';
+        : 'Embedded webview requires the HuntOS desktop shell (hunt-desktop --ui). In local web mode, Open is disabled — you can still inspect and edit saved page scripts on the right.';
     }
     try {
       const payload = await browserRequest('browser_list_scripts', {}, { path: '/api/browser/scripts', method: 'GET' });
@@ -6137,6 +6906,11 @@
 
   async function openBrowserUrl(event) {
     event.preventDefault();
+    const desktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (!desktop) {
+      setBrowserStatus('Embedded webview requires launching HuntOS desktop (hunt-desktop --ui).', true);
+      return;
+    }
     const url = $('browser-url').value.trim();
     state.browserUrl = url;
     try {
