@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod crypto;
 pub mod pii;
 pub mod sqlite;
 pub mod tracker_io;
@@ -9,11 +10,16 @@ use std::collections::BTreeMap;
 use hunt_domain::{ApplicationStatus, CompanySlug, DomainError, OpportunityId, PolicyViolation};
 use thiserror::Error;
 
+pub use crypto::{
+    decrypt_vault_json, derive_aes256_key, encrypt_vault_json, encrypt_vault_with_params,
+    EncryptedVaultEnvelope, VAULT_CIPHER_ID, VAULT_ENVELOPE_VERSION, VAULT_IV_LEN, VAULT_KDF_ID,
+    VAULT_PBKDF2_ITERATIONS, VAULT_SALT_LEN,
+};
 pub use pii::{
     validate_public_opportunity, validate_public_record, validate_public_text, PiiKind,
     PiiViolation,
 };
-pub use sqlite::SqliteStore;
+pub use sqlite::{EncryptedVaultReport, SqliteStore, VaultSnapshotPayload};
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
     KindSplitStats, PipelineStats, ResumeCount, StatusCount, TotalsStats, TrackCount,
@@ -55,6 +61,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("filesystem error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("vault encryption error: {0}")]
+    Crypto(String),
     #[error("store backend error: {0}")]
     Backend(String),
 }
@@ -515,5 +523,134 @@ mod tests {
             })
         ));
         assert!(!tmp_dir.exists());
+    }
+
+    #[test]
+    fn encrypted_vault_roundtrip_wrong_passphrase_tamper_and_rfc_vector() {
+        // Cross-verify PBKDF2-HMAC-SHA256 against RFC 7914 / standard test vector:
+        // password="password", salt="salt", iterations=1, dkLen=32
+        let derived = derive_aes256_key("password", b"salt", 1);
+        let derived_hex: String = derived.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            derived_hex,
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+
+        // Deterministic AES-256-GCM vector round-trip with fixed salt/IV
+        let salt = [0x11_u8; VAULT_SALT_LEN];
+        let iv = [0x22_u8; VAULT_IV_LEN];
+        let plaintext = r#"{"secret_note":"zero-plaintext-on-disk","count":42}"#;
+        let det = encrypt_vault_with_params(plaintext, "test-passphrase-vector", salt, iv, 1_000)
+            .expect("deterministic encrypt");
+        assert_eq!(det.version, VAULT_ENVELOPE_VERSION);
+        assert_eq!(det.kdf, VAULT_KDF_ID);
+        assert_eq!(det.cipher, VAULT_CIPHER_ID);
+        assert_eq!(det.iterations, 1_000);
+        let det_dec = decrypt_vault_json(&det, "test-passphrase-vector").expect("det decrypt");
+        assert_eq!(det_dec, plaintext);
+
+        // Full 210,000-iteration production WebCrypto envelope round-trip
+        let envelope =
+            encrypt_vault_json(plaintext, "strong-passphrase-2026").expect("encrypt vault");
+        assert_eq!(envelope.iterations, VAULT_PBKDF2_ITERATIONS);
+        let envelope_json = serde_json::to_string(&envelope).expect("serialize envelope");
+        assert!(!envelope_json.contains("zero-plaintext-on-disk"));
+
+        let decrypted =
+            decrypt_vault_json(&envelope, "strong-passphrase-2026").expect("decrypt vault");
+        assert_eq!(decrypted, plaintext);
+
+        // Empty passphrase rejected fail-closed
+        assert!(matches!(
+            encrypt_vault_json(plaintext, ""),
+            Err(StoreError::Crypto(_))
+        ));
+        assert!(matches!(
+            decrypt_vault_json(&envelope, ""),
+            Err(StoreError::Crypto(_))
+        ));
+
+        // Wrong passphrase rejected fail-closed
+        assert!(matches!(
+            decrypt_vault_json(&envelope, "wrong-passphrase"),
+            Err(StoreError::Crypto(_))
+        ));
+
+        // Tampered ciphertext rejected fail-closed by AES-GCM tag
+        let mut tampered = envelope;
+        let mut chars: Vec<char> = tampered.ciphertext_b64.chars().collect();
+        chars[0] = if chars[0] == 'A' { 'B' } else { 'A' };
+        tampered.ciphertext_b64 = chars.into_iter().collect();
+        assert!(matches!(
+            decrypt_vault_json(&tampered, "strong-passphrase-2026"),
+            Err(StoreError::Crypto(_))
+        ));
+    }
+
+    #[test]
+    fn zero_pii_export_gate_rejects_all_forbidden_classes_before_writing_files() {
+        let cases = [
+            (
+                format!("Reach {}@example.test", "candidate"),
+                PiiKind::EmailAddress,
+            ),
+            (
+                format!("Call ({}) {}-{}", "555", "010", "0199"),
+                PiiKind::PhoneNumber,
+            ),
+            (
+                format!("Office at {} Main {}", "1234", "St"),
+                PiiKind::StreetAddress,
+            ),
+            (
+                format!("token={}1234567890abcdef", "ghp_"),
+                PiiKind::SecretTokenPrefix,
+            ),
+        ];
+
+        for (idx, (bad_note, expected_kind)) in cases.into_iter().enumerate() {
+            let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+            let opp = Opportunity {
+                id: OpportunityId::parse(format!("pii-case-{idx}")).expect("id"),
+                company_slug: CompanySlug::parse("acme").expect("slug"),
+                company_name: "Acme".to_owned(),
+                role: "Systems Engineer".to_owned(),
+                req_id: format!("REQ-{idx}"),
+                ats: AtsPlatform::Greenhouse,
+                track: RoleTrack::RustAndSystems,
+                kind: OpportunityKind::FullTime {
+                    level: None,
+                    compensation_range: None,
+                },
+                location: "US Remote".to_owned(),
+                remote_eligible: true,
+                resume: String::new(),
+                url: "https://example.org/jobs/1".to_owned(),
+                wave: "Test".to_owned(),
+                status: ApplicationStatus::Queued,
+                applied_date: None,
+                submitted_via: SubmittedVia::Pending,
+                notes: bad_note,
+            };
+            store.upsert_opportunity(&opp).expect("local upsert");
+
+            let out_dir = std::env::temp_dir().join(format!(
+                "hunt-store-pii-failclosed-{}-{idx}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&out_dir);
+
+            let err = store
+                .export_public_snapshot(&out_dir, 100, "Test", "2026-12-14T23:59:00Z")
+                .expect_err("export must fail closed on PII");
+            assert!(matches!(
+                err,
+                StoreError::PiiDetected(PiiViolation { kind, .. }) if kind == expected_kind
+            ));
+            assert!(
+                !out_dir.join("applications.json").exists(),
+                "applications.json must not be created when PII gate rejects"
+            );
+        }
     }
 }

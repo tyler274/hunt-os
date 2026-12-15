@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HuntOS — Job Search Telemetry &amp; Encrypted Vault</title>
+  <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f17'/%3E%3Cpath d='M5 18h5l3-8 4 13 3-8h7' fill='none' stroke='%2310b981' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-row">
+          <span class="beacon" aria-hidden="true"></span>
+          <h1>HuntOS</h1>
+          <span id="last-updated" class="pill tabular">Loading…</span>
+          <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
+        </div>
+        <p id="campaign-subtitle" class="subtitle">Local-First Job Search Operating System</p>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="active-filter-chip" class="filter-chip hidden" type="button" title="Clear all active filters">
+          <span id="active-filter-label">Filtered</span>
+          <span aria-hidden="true">&times;</span>
+        </button>
+        <button id="export-csv-btn" class="btn" type="button">Export CSV</button>
+        <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle theme" title="Toggle Dark / Light theme">
+          <span id="theme-icon" aria-hidden="true">☀</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="container nav-tabs" role="tablist" aria-label="Primary views">
+      <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">Overview</button>
+      <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">Ledger</button>
+      <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
+      <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
+        <span>Encrypted Vault</span>
+        <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="container main">
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- Hero KPI Strip -->
+    <section class="kpi-grid" aria-label="Pipeline key metrics">
+      <article class="kpi-card kpi-clickable" data-kpi-status="submitted" tabindex="0" role="button">
+        <div class="kpi-head">
+          <span class="kpi-label">Submitted</span>
+          <button id="kpi-interview-pill" class="interview-pill hidden" type="button">★ Interviews: 0</button>
+        </div>
+        <div class="kpi-value-row">
+          <span id="kpi-submitted" class="kpi-val tabular">—</span>
+          <span id="kpi-submitted-pct" class="kpi-delta tabular"></span>
+        </div>
+        <p id="kpi-submitted-sub" class="kpi-sub tabular">— unique companies</p>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Daily Velocity</span>
+          <span id="kpi-goal-date" class="kpi-tag tabular">—</span>
+        </div>
+        <div class="goal-wrap">
+          <div id="kpi-goal-ring" class="goal-ring" aria-hidden="true"></div>
+          <div class="goal-meta">
+            <div class="kpi-value-row">
+              <span id="kpi-today" class="kpi-val tabular">—</span>
+              <span id="kpi-goal-denom" class="kpi-denom tabular">/ 100</span>
+            </div>
+            <div class="progress-track"><div id="kpi-goal-bar" class="progress-fill"></div></div>
+            <p id="kpi-goal-sub" class="kpi-sub tabular">0% of daily goal</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="kpi-card kpi-clickable" data-kpi-status="action_group" tabindex="0" role="button">
+        <div class="kpi-head">
+          <span class="kpi-label">Action Ready</span>
+          <span class="dot dot-ready"></span>
+        </div>
+        <div class="kpi-value-row"><span id="kpi-action" class="kpi-val tabular">—</span></div>
+        <p id="kpi-action-sub" class="kpi-sub tabular">— ready · — action needed</p>
+      </article>
+
+      <article class="kpi-card kpi-clickable" data-kpi-tab="contracts" tabindex="0" role="button">
+        <div class="kpi-head">
+          <span class="kpi-label">W-2 vs. B2B</span>
+          <span class="dot dot-b2b"></span>
+        </div>
+        <div class="kpi-value-row"><span id="kpi-kind-split" class="kpi-val tabular">—</span></div>
+        <p id="kpi-kind-sub" class="kpi-sub tabular">W-2 Full-Time · B2B Contracting</p>
+      </article>
+
+      <article class="kpi-card kpi-clickable" data-kpi-status="queued" tabindex="0" role="button">
+        <div class="kpi-head">
+          <span class="kpi-label">Verified Queue</span>
+          <span class="dot dot-queued"></span>
+        </div>
+        <div class="kpi-value-row"><span id="kpi-queued" class="kpi-val tabular">—</span></div>
+        <p id="kpi-queued-sub" class="kpi-sub tabular">HTTP-200 verified openings</p>
+      </article>
+    </section>
+
+    <!-- Tab 1: Overview & Interactive Pure-SVG Charts -->
+    <section id="panel-overview" class="tab-panel">
+      <div class="charts-grid">
+        <article class="card span-7">
+          <div class="card-head">
+            <div>
+              <h2>Daily Velocity vs. Goal</h2>
+              <p class="card-desc">Daily submissions, cumulative trajectory, and target threshold</p>
+            </div>
+            <div id="legend-velocity" class="legend"></div>
+          </div>
+          <div id="chart-velocity" class="chart-box"></div>
+        </article>
+
+        <article class="card span-5">
+          <div class="card-head">
+            <div>
+              <h2>Conversion Funnel</h2>
+              <p class="card-desc">Queued &rarr; Ready &rarr; Submitted &rarr; Interview &rarr; Offer</p>
+            </div>
+          </div>
+          <div id="chart-funnel" class="chart-box"></div>
+        </article>
+
+        <article class="card span-6">
+          <div class="card-head">
+            <div>
+              <h2>Role Track Distribution</h2>
+              <p class="card-desc">Click any track bar to filter the application ledger</p>
+            </div>
+            <div id="legend-tracks" class="legend"></div>
+          </div>
+          <div id="chart-tracks" class="chart-box"></div>
+        </article>
+
+        <article class="card span-6">
+          <div class="card-head">
+            <div>
+              <h2>ATS Platform &amp; Friction</h2>
+              <p class="card-desc">Auto-submitted vs. 1-click/user vs. manual/queued — click to filter</p>
+            </div>
+            <div id="legend-ats" class="legend"></div>
+          </div>
+          <div id="chart-ats" class="chart-box"></div>
+        </article>
+
+        <article class="card span-12">
+          <div class="card-head">
+            <div>
+              <h2>Top Companies (Top 15)</h2>
+              <p class="card-desc">Click any company bar to filter the application ledger</p>
+            </div>
+            <div id="legend-companies" class="legend"></div>
+          </div>
+          <div id="chart-companies" class="chart-box"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Tab 2: Application Ledger -->
+    <section id="panel-ledger" class="tab-panel hidden">
+      <div class="card ledger-card">
+        <div class="card-head">
+          <div>
+            <h2>Application Ledger</h2>
+            <p id="ledger-subtitle" class="card-desc tabular">Loading…</p>
+          </div>
+          <div class="inline-actions">
+            <button id="clear-filters-btn" class="btn btn-ghost hidden" type="button">Reset Filters</button>
+            <button id="export-csv-ledger" class="btn" type="button">Export Filtered CSV</button>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <input id="search-input" class="search-input" type="search" placeholder="Search company, role, req ID, location, resume, notes… (/)" autocomplete="off" spellcheck="false">
+          <div class="select-row">
+            <select id="filter-track" aria-label="Filter by track"><option value="">All Tracks</option></select>
+            <select id="filter-ats" aria-label="Filter by ATS"><option value="">All ATS</option></select>
+            <select id="filter-company" aria-label="Filter by company"><option value="">All Companies</option></select>
+          </div>
+        </div>
+
+        <div id="status-pills" class="status-pills" role="tablist" aria-label="Filter by status"></div>
+
+        <div class="table-wrap">
+          <table id="ledger-table">
+            <thead>
+              <tr>
+                <th data-sort="appliedDate"><button type="button" class="th-btn">Date <span class="sort-ind"></span></button></th>
+                <th data-sort="company"><button type="button" class="th-btn">Company <span class="sort-ind"></span></button></th>
+                <th data-sort="role"><button type="button" class="th-btn">Role &amp; Req ID <span class="sort-ind"></span></button></th>
+                <th data-sort="track"><button type="button" class="th-btn">Track <span class="sort-ind"></span></button></th>
+                <th data-sort="ats"><button type="button" class="th-btn">ATS <span class="sort-ind"></span></button></th>
+                <th data-sort="location"><button type="button" class="th-btn">Location <span class="sort-ind"></span></button></th>
+                <th data-sort="resume"><button type="button" class="th-btn">Resume <span class="sort-ind"></span></button></th>
+                <th data-sort="status"><button type="button" class="th-btn">Status <span class="sort-ind"></span></button></th>
+                <th class="col-link">Link</th>
+              </tr>
+            </thead>
+            <tbody id="ledger-tbody">
+              <tr><td colspan="9" class="empty-cell">Loading application ledger…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="ledger-footer">
+          <span id="ledger-summary" class="footer-meta tabular">—</span>
+          <div class="inline-actions">
+            <button id="page-prev" class="btn btn-sm" type="button">Prev</button>
+            <span id="page-info" class="footer-meta tabular">Page 1 / 1</span>
+            <button id="page-next" class="btn btn-sm" type="button">Next</button>
+            <button id="toggle-show-all" class="btn btn-sm" type="button">Show All</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: W-2 vs B2B Contracting View -->
+    <section id="panel-contracts" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>B2B Contracting Pipeline (Dabney.moe)</h2>
+            <p id="contracts-subtitle" class="card-desc">1099 / C2C / Retainer / Fractional engagements tracked alongside W-2 search</p>
+          </div>
+        </div>
+        <div id="contracts-summary" class="contracts-strip"></div>
+        <div id="contracts-list" class="contracts-grid"></div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Client-Side WebCrypto AES-256-GCM Encrypted Vault -->
+    <section id="panel-vault" class="tab-panel hidden">
+      <div class="card vault-card">
+        <div class="card-head">
+          <div>
+            <h2>Encrypted Sync Vault (WebCrypto AES-256-GCM)</h2>
+            <p class="card-desc">Decrypts <code>./data/encrypted-vault.json</code> locally in browser memory via PBKDF2-SHA256 + AES-256-GCM — zero backend servers</p>
+          </div>
+          <button id="vault-lock-btn" class="btn hidden" type="button">Lock Vault</button>
+        </div>
+
+        <div id="vault-locked-view" class="vault-form-wrap">
+          <p id="vault-availability" class="card-desc">Checking for <code>./data/encrypted-vault.json</code>…</p>
+          <form id="vault-unlock-form" class="vault-form">
+            <label class="field-label" for="vault-passphrase">Vault Passphrase</label>
+            <div class="vault-input-row">
+              <input id="vault-passphrase" class="search-input" type="password" placeholder="Enter passphrase to decrypt locally…" autocomplete="off">
+              <button id="vault-unlock-btn" class="btn btn-primary" type="submit">Unlock Vault</button>
+            </div>
+            <div class="vault-file-row">
+              <label class="field-label-inline" for="vault-file-input">Or load a local encrypted-vault.json:</label>
+              <input id="vault-file-input" type="file" accept=".json,application/json">
+            </div>
+            <p id="vault-error" class="vault-error hidden" role="alert"></p>
+          </form>
+        </div>
+
+        <div id="vault-unlocked-view" class="vault-unlocked hidden">
+          <div class="vault-columns">
+            <section>
+              <h3>Recruiter Threads (Email &amp; LinkedIn)</h3>
+              <div id="vault-threads" class="stack-list"></div>
+            </section>
+            <section>
+              <h3>Interview Prep Packs</h3>
+              <div id="vault-prep-packs" class="stack-list"></div>
+            </section>
+          </div>
+          <section class="vault-notes-section">
+            <h3>Private Notes &amp; Opportunity Context</h3>
+            <div id="vault-private-notes" class="stack-list"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span>HuntOS · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
+    <span id="footer-meta" class="tabular"></span>
+  </footer>
+
+  <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
