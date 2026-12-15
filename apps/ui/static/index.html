@@ -44,6 +44,10 @@
     <nav class="container nav-tabs" role="tablist" aria-label="Primary views">
       <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">Overview</button>
       <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">Ledger</button>
+      <button id="tab-discover" type="button" role="tab" class="nav-tab" data-tab="discover" aria-selected="false">
+        <span>Discover</span>
+        <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
+      </button>
       <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
       <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
         <span>Recruiter Threads</span>
@@ -258,6 +262,73 @@
       </div>
     </section>
 
+    <!-- Tab 2b: Live Multi-ATS Discovery -->
+    <section id="panel-discover" class="tab-panel hidden">
+      <div class="card discover-card">
+        <div class="card-head">
+          <div>
+            <h2>Live Multi-ATS Discovery</h2>
+            <p id="discover-subtitle" class="card-desc">Scan supported ATS boards and evaluate RecruiterLock, 30-day RollingCap, and duplicate guards before queueing</p>
+          </div>
+          <span id="discover-mode-pill" class="pill tabular">Static Mode</span>
+        </div>
+
+        <div id="discover-static-notice" class="info-callout" role="note">
+          <div class="info-callout-title">Live ATS Discovery Requires Local Server</div>
+          <p class="card-desc">
+            This dashboard is running in read-only Static GitHub Pages mode. Start <code>hunt serve</code> or <code>hunt demo</code> (<code>./scripts/run-demo.sh</code>) locally to scan live ATS boards, evaluate fail-closed policy guards, and queue verified roles directly into SQLite.
+          </p>
+        </div>
+
+        <div id="discover-live-wrap" class="discover-live-wrap hidden">
+          <form id="discover-form" class="discover-form" novalidate>
+            <div class="discover-field discover-field-ats">
+              <label class="field-label" for="discover-ats">ATS Platform</label>
+              <select id="discover-ats" class="discover-select" aria-label="ATS platform">
+                <option value="greenhouse">Greenhouse</option>
+                <option value="ashby">Ashby</option>
+                <option value="lever">Lever</option>
+                <option value="smartrecruiters">SmartRecruiters</option>
+                <option value="workday">Workday</option>
+                <option value="usajobs">USAJOBS</option>
+              </select>
+            </div>
+            <div class="discover-field discover-field-board">
+              <label class="field-label" for="discover-board">Board Slug</label>
+              <input id="discover-board" class="search-input discover-input" type="text" placeholder="anduril" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="discover-field discover-field-query">
+              <label class="field-label" for="discover-query">Keyword (Optional)</label>
+              <input id="discover-query" class="search-input discover-input" type="text" placeholder="rust, systems, gpu…" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="discover-field discover-field-action">
+              <button id="discover-submit" class="btn btn-primary discover-submit-btn" type="submit">Scan ATS Board</button>
+            </div>
+          </form>
+
+          <div id="discover-status" class="discover-status hidden" role="status"></div>
+
+          <div class="table-wrap">
+            <table id="discover-table">
+              <thead>
+                <tr>
+                  <th class="col-plain">Company</th>
+                  <th class="col-plain">Role</th>
+                  <th class="col-plain">Location</th>
+                  <th class="col-plain">Engagement</th>
+                  <th class="col-plain">Policy Guard</th>
+                  <th class="col-plain col-action">Action</th>
+                </tr>
+              </thead>
+              <tbody id="discover-tbody">
+                <tr><td colspan="6" class="empty-cell">Choose an ATS platform and board slug, then click Scan ATS Board.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Tab 3: W-2 vs B2B Contracting View -->
     <section id="panel-contracts" class="tab-panel hidden">
       <div class="card">
@@ -284,6 +355,30 @@
         </div>
         <div id="threads-feedback" class="vault-feedback hidden" role="status"></div>
         <div id="live-threads-list" class="stack-list"></div>
+
+        <div id="thread-composer-static-note" class="readonly-note hidden" role="note">
+          Read-only static mode: composing human-gated reply drafts requires running <code>hunt serve</code> or <code>hunt demo</code> locally.
+        </div>
+
+        <section id="thread-draft-composer" class="draft-composer hidden" aria-label="Human-gated reply draft composer">
+          <div class="draft-composer-head">
+            <div class="draft-composer-title">
+              <h3>Draft Reply (Human-Gated)</h3>
+              <span id="draft-selected-label" class="chip">Select a thread above</span>
+            </div>
+            <span class="safety-pill-amber">Requires Explicit Human Approval &mdash; Zero Auto-Send</span>
+          </div>
+          <form id="thread-draft-form" class="draft-form" novalidate>
+            <label class="field-label" for="draft-subject">Subject (Optional)</label>
+            <input id="draft-subject" class="search-input" type="text" placeholder="Optional subject (e.g., Re: Technical Interview Availability)" autocomplete="off">
+            <label class="field-label" for="draft-body">Reply Draft Body</label>
+            <textarea id="draft-body" class="draft-textarea" rows="4" placeholder="Write a reply draft for human review. Saved strictly as DRAFT — never auto-sent…"></textarea>
+            <div class="draft-actions">
+              <span class="card-desc">Persists to local SQLite as <code>approval_state = draft</code>. Zero automatic email or LinkedIn dispatch.</span>
+              <button id="draft-save-btn" class="btn btn-primary" type="submit">Save Draft (Never Auto-Sends)</button>
+            </div>
+          </form>
+        </section>
       </div>
     </section>
 

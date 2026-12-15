@@ -5,17 +5,28 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hunt_ats::{
+    discover_opportunities, AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport,
+    UreqTransport,
+};
 use hunt_comms::{render_interview_pack_markdown, ReplyDispatcher};
-use hunt_domain::{CompanySlug, OpportunityId, ReplyApprovalState};
+use hunt_domain::{
+    slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel,
+    MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
+    RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
+};
 use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, TrackerLedgerFile};
 use serde_json::{json, Value};
 
+use crate::demo::demo_discovery_catalog;
 use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED_AT};
+
+static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub const DEFAULT_SERVE_PORT: u16 = 8787;
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
@@ -355,11 +366,25 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
         return api_policy_check(config, query.unwrap_or(""));
     }
 
+    if raw_path == "/api/discover" && req.method == "POST" {
+        return api_discover(config, &req.body);
+    }
+
+    if raw_path == "/api/opportunities/queue" && req.method == "POST" {
+        return api_queue_opportunity(config, &req.body);
+    }
+
     if let Some(rest) = raw_path.strip_prefix("/api/threads/") {
         if let Some(tid_segment) = rest.strip_suffix("/approve") {
             if req.method == "POST" {
                 let thread_id = percent_decode(tid_segment);
                 return api_approve_thread_draft(config, &thread_id, &req.body);
+            }
+        }
+        if let Some(tid_segment) = rest.strip_suffix("/draft-reply") {
+            if req.method == "POST" {
+                let thread_id = percent_decode(tid_segment);
+                return api_draft_thread_reply(config, &thread_id, &req.body);
             }
         }
     }
@@ -604,6 +629,646 @@ fn api_approve_thread_draft(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum QueuePolicyDecision {
+    Allowed { reason: String },
+    AlreadyTracked { reason: String },
+    BlockedRecruiterLock { reason: String },
+    BlockedRollingCap { reason: String },
+}
+
+impl QueuePolicyDecision {
+    fn allowed(&self) -> bool {
+        matches!(self, Self::Allowed { .. })
+    }
+
+    fn decision_str(&self) -> &'static str {
+        match self {
+            Self::Allowed { .. } => "allowed",
+            Self::AlreadyTracked { .. } => "already_tracked",
+            Self::BlockedRecruiterLock { .. } => "blocked_recruiter_lock",
+            Self::BlockedRollingCap { .. } => "blocked_rolling_cap",
+        }
+    }
+
+    fn reason(&self) -> &str {
+        match self {
+            Self::Allowed { reason }
+            | Self::AlreadyTracked { reason }
+            | Self::BlockedRecruiterLock { reason }
+            | Self::BlockedRollingCap { reason } => reason,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "allowed": self.allowed(),
+            "decision": self.decision_str(),
+            "reason": self.reason()
+        })
+    }
+}
+
+/// Single owning policy + duplicate check shared by `POST /api/discover` and
+/// `POST /api/opportunities/queue` so discovery badges and queueing enforcement never drift.
+fn evaluate_queue_policy(
+    store: &SqliteStore,
+    company_slug: &CompanySlug,
+    opp_id: &OpportunityId,
+    req_id: &str,
+) -> Result<QueuePolicyDecision, StoreError> {
+    let company_opps = store.list_opportunities_by_company(company_slug)?;
+    let trimmed_req = req_id.trim();
+    if let Some(existing) = company_opps.iter().find(|opp| {
+        opp.id == *opp_id
+            || (!trimmed_req.is_empty()
+                && !opp.req_id.trim().is_empty()
+                && opp.req_id.trim().eq_ignore_ascii_case(trimmed_req))
+    }) {
+        return Ok(QueuePolicyDecision::AlreadyTracked {
+            reason: format!(
+                "Already tracked as '{}' (req_id={}, status={})",
+                existing.id,
+                existing.req_id,
+                existing.status.as_tracker_str()
+            ),
+        });
+    }
+
+    match store.check_submission_policy(company_slug, opp_id) {
+        Ok(()) => Ok(QueuePolicyDecision::Allowed {
+            reason: "Passed recruiter-lock, rolling-cap, and duplicate checks".to_owned(),
+        }),
+        Err(StoreError::Policy(violation)) => {
+            let reason = violation.to_string();
+            let decision = match violation {
+                PolicyViolation::RecruiterLockActive { .. } => {
+                    QueuePolicyDecision::BlockedRecruiterLock { reason }
+                }
+                PolicyViolation::RollingCapReached { .. } => {
+                    QueuePolicyDecision::BlockedRollingCap { reason }
+                }
+                PolicyViolation::DuplicateOpportunity { .. } => {
+                    QueuePolicyDecision::AlreadyTracked { reason }
+                }
+            };
+            Ok(decision)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn api_discover(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let transport = UreqTransport::new();
+    api_discover_with_transport(config, body, &transport)
+}
+
+fn api_discover_with_transport(
+    config: &LocalServerConfig,
+    body: &[u8],
+    transport: &dyn HttpTransport,
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let Some(ats_raw) = parsed.get("ats").and_then(Value::as_str) else {
+        return HttpResponse::json_error(400, "Bad Request", "missing required field 'ats'");
+    };
+    let ats_key = ats_raw.trim().to_ascii_lowercase();
+    let Some(ats_platform) = parse_discover_ats(&ats_key) else {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!(
+                "unsupported ats '{ats_raw}'; expected greenhouse, ashby, lever, smartrecruiters, workday, or usajobs"
+            ),
+        );
+    };
+
+    let board = parsed
+        .get("board")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if board.is_empty() {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "missing required non-empty field 'board'",
+        );
+    }
+
+    let query = parsed
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let locations: Vec<String> = match parsed.get("location") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let verify_liveness = parsed
+        .get("verify_liveness")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let limit = parsed
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(20_usize, |n| usize::try_from(n).unwrap_or(20))
+        .clamp(1, 100);
+
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let (mode, discovered) = if config.demo_info.is_some() {
+        match demo_discovery_catalog(ats_platform, query.as_deref(), &locations, limit) {
+            Ok(opps) => ("demo", opps),
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+            }
+        }
+    } else {
+        let api_limit = u16::try_from(limit).unwrap_or(20);
+        let target = match ats_key.as_str() {
+            "greenhouse" => DiscoveryTarget::Greenhouse {
+                board: board.to_owned(),
+            },
+            "ashby" => DiscoveryTarget::Ashby {
+                board: board.to_owned(),
+            },
+            "lever" => DiscoveryTarget::Lever {
+                board: board.to_owned(),
+            },
+            "smartrecruiters" => DiscoveryTarget::SmartRecruiters {
+                board: board.to_owned(),
+                query: query.clone(),
+                limit: api_limit,
+                offset: 0,
+            },
+            "workday" => {
+                match DiscoveryTarget::parse_workday_board(
+                    board,
+                    query.clone().unwrap_or_default(),
+                    api_limit,
+                ) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        return HttpResponse::json_error(400, "Bad Request", err.to_string());
+                    }
+                }
+            }
+            "usajobs" => DiscoveryTarget::Usajobs {
+                query: query.clone().unwrap_or_else(|| board.to_owned()),
+                location: locations.first().cloned(),
+                results_per_page: api_limit,
+            },
+            _ => {
+                return HttpResponse::json_error(400, "Bad Request", "unsupported ats");
+            }
+        };
+
+        let filter = DiscoveryFilter {
+            query: query.clone(),
+            locations,
+            verify_liveness,
+            limit: Some(limit),
+            ..DiscoveryFilter::default()
+        };
+
+        match discover_opportunities(transport, &target, &filter) {
+            Ok(report) => ("live", report.opportunities),
+            Err(err @ (AtsError::InvalidTarget { .. } | AtsError::InsecureUrl { .. })) => {
+                return HttpResponse::json_error(400, "Bad Request", err.to_string());
+            }
+            Err(err) => {
+                return HttpResponse::json_error(502, "Bad Gateway", err.to_string());
+            }
+        }
+    };
+
+    let mut results = Vec::with_capacity(discovered.len());
+    for opp in discovered {
+        let decision = match evaluate_queue_policy(&store, &opp.company_slug, &opp.id, &opp.req_id)
+        {
+            Ok(d) => d,
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+            }
+        };
+        let engagement_kind = if opp.kind.is_contract_b2b() {
+            "contract_b2b"
+        } else {
+            "w2_full_time"
+        };
+        results.push(json!({
+            "id": opp.id,
+            "company": opp.company_name,
+            "company_slug": opp.company_slug,
+            "role": opp.role,
+            "req_id": opp.req_id,
+            "ats": ats_platform_wire_str(opp.ats),
+            "location": opp.location,
+            "url": opp.url,
+            "track": opp.track.as_str(),
+            "engagement_kind": engagement_kind,
+            "policy": decision.to_json()
+        }));
+    }
+
+    HttpResponse::json_ok(&json!({
+        "mode": mode,
+        "ats": ats_key,
+        "board": board,
+        "results": results
+    }))
+}
+
+fn api_queue_opportunity(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let company = match required_non_empty_str(&parsed, "company") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let role = match required_non_empty_str(&parsed, "role") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let req_id = match required_non_empty_str(&parsed, "req_id") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let url = match required_non_empty_str(&parsed, "url") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let company_slug = match parsed
+        .get("company_slug")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match CompanySlug::parse(raw).or_else(|_| slugify_company(raw)) {
+            Ok(slug) => slug,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        None => match slugify_company(company) {
+            Ok(slug) => slug,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+    };
+
+    let ats = match parsed
+        .get("ats")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match parse_ats_platform_flexible(raw) {
+            Some(p) => p,
+            None => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    format!("unsupported ats platform '{raw}'"),
+                );
+            }
+        },
+        None => AtsPlatform::Custom,
+    };
+
+    let engagement_kind = match parsed
+        .get("engagement_kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None | Some("w2_full_time") => OpportunityKind::FullTime {
+            level: None,
+            compensation_range: None,
+        },
+        Some("contract_b2b") => OpportunityKind::ContractB2B {
+            billing_entity: "Independent B2B".to_owned(),
+            rate_range: None,
+            engagement_model: EngagementModel::Hourly,
+            sow_stage: SowStage::Lead,
+        },
+        Some(other) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                format!(
+                    "unsupported engagement_kind '{other}'; expected w2_full_time or contract_b2b"
+                ),
+            );
+        }
+    };
+
+    let track = match parsed
+        .get("track")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match RoleTrack::parse(raw) {
+            Ok(t) => t,
+            Err(_) if engagement_kind.is_contract_b2b() => RoleTrack::B2bConsulting,
+            Err(_) => RoleTrack::RustAndSystems,
+        },
+        None if engagement_kind.is_contract_b2b() => RoleTrack::B2bConsulting,
+        None => RoleTrack::RustAndSystems,
+    };
+
+    let location = parsed
+        .get("location")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("US Remote")
+        .to_owned();
+
+    let opp_id = match parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match OpportunityId::parse(raw) {
+            Ok(id) => id,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        None => match build_opportunity_id(&company_slug, req_id) {
+            Ok(id) => id,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err),
+        },
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let decision = match evaluate_queue_policy(&store, &company_slug, &opp_id, req_id) {
+        Ok(d) => d,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if !decision.allowed() {
+        return HttpResponse::json(
+            409,
+            "Conflict",
+            &json!({
+                "error": decision.reason(),
+                "decision": decision.decision_str()
+            }),
+        );
+    }
+
+    let remote_eligible = location.to_ascii_lowercase().contains("remote");
+    let opp = Opportunity {
+        id: opp_id.clone(),
+        company_slug,
+        company_name: company.to_owned(),
+        role: role.to_owned(),
+        req_id: req_id.to_owned(),
+        ats,
+        track,
+        kind: engagement_kind,
+        location,
+        remote_eligible,
+        resume: String::new(),
+        url: url.to_owned(),
+        wave: "Discovered Queue".to_owned(),
+        status: ApplicationStatus::Queued,
+        applied_date: None,
+        submitted_via: SubmittedVia::Pending,
+        notes: "Queued via live discovery".to_owned(),
+    };
+
+    if let Err(err) = store.upsert_opportunity(&opp) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    HttpResponse::json(
+        201,
+        "Created",
+        &json!({
+            "queued": true,
+            "id": opp.id,
+            "company": opp.company_name,
+            "role": opp.role,
+            "req_id": opp.req_id,
+            "status": opp.status.as_tracker_str()
+        }),
+    )
+}
+
+fn api_draft_thread_reply(
+    config: &LocalServerConfig,
+    thread_id: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let draft_body = match required_non_empty_str(&parsed, "body") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let thread = match store.get_recruiter_thread(thread_id) {
+        Ok(t) => t,
+        Err(StoreError::ThreadNotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("recruiter thread '{thread_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let explicit_subject = parsed
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let subject = explicit_subject.or_else(|| {
+        thread
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| m.subject.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.to_ascii_lowercase().starts_with("re:") {
+                    s.to_owned()
+                } else {
+                    format!("Re: {s}")
+                }
+            })
+    });
+
+    let seq = DRAFT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let message_id = format!("draft-{}-{seq}-{nanos}", thread.messages.len() + 1);
+
+    // Fail-closed invariant: ALWAYS persist strictly as `ReplyApprovalState::Draft` and NEVER
+    // approve or dispatch automatically.
+    let draft_msg = RecruiterMessage {
+        id: message_id.clone(),
+        company_slug: thread.company_slug,
+        opportunity_id: thread.opportunity_id,
+        sender_label: "Candidate".to_owned(),
+        channel: thread.channel,
+        direction: MessageDirection::Outbound,
+        subject,
+        body: draft_body.to_owned(),
+        timestamp: config.updated_at.clone(),
+        approval_state: ReplyApprovalState::Draft,
+    };
+
+    if let Err(err) = store.append_recruiter_message(thread_id, &draft_msg) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    HttpResponse::json(
+        201,
+        "Created",
+        &json!({
+            "thread_id": thread_id,
+            "message_id": message_id,
+            "approval_state": "draft",
+            "requires_explicit_human_approval": true,
+            "auto_send_blocked": true
+        }),
+    )
+}
+
+fn required_non_empty_str<'a>(obj: &'a Value, field: &str) -> Result<&'a str, String> {
+    obj.get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing required non-empty field '{field}'"))
+}
+
+fn parse_discover_ats(ats_lower: &str) -> Option<AtsPlatform> {
+    match ats_lower {
+        "greenhouse" => Some(AtsPlatform::Greenhouse),
+        "ashby" => Some(AtsPlatform::Ashby),
+        "lever" => Some(AtsPlatform::Lever),
+        "smartrecruiters" => Some(AtsPlatform::SmartRecruiters),
+        "workday" => Some(AtsPlatform::Workday),
+        "usajobs" => Some(AtsPlatform::Usajobs),
+        _ => None,
+    }
+}
+
+fn parse_ats_platform_flexible(raw: &str) -> Option<AtsPlatform> {
+    if let Ok(p) = AtsPlatform::parse(raw) {
+        return Some(p);
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "workday" => Some(AtsPlatform::Workday),
+        "ashby" => Some(AtsPlatform::Ashby),
+        "greenhouse" => Some(AtsPlatform::Greenhouse),
+        "lever" => Some(AtsPlatform::Lever),
+        "gem" => Some(AtsPlatform::Gem),
+        "icims" => Some(AtsPlatform::Icims),
+        "oxide" => Some(AtsPlatform::Oxide),
+        "amazon" => Some(AtsPlatform::Amazon),
+        "google" => Some(AtsPlatform::Google),
+        "bamboohr" => Some(AtsPlatform::BambooHr),
+        "smartrecruiters" => Some(AtsPlatform::SmartRecruiters),
+        "oracle cloud" | "oracle_cloud" | "oraclecloud" => Some(AtsPlatform::OracleCloud),
+        "rippling" => Some(AtsPlatform::Rippling),
+        "usajobs" => Some(AtsPlatform::Usajobs),
+        "custom" => Some(AtsPlatform::Custom),
+        _ => None,
+    }
+}
+
+fn ats_platform_wire_str(ats: AtsPlatform) -> &'static str {
+    match ats {
+        AtsPlatform::Greenhouse => "greenhouse",
+        AtsPlatform::Ashby => "ashby",
+        AtsPlatform::Lever => "lever",
+        AtsPlatform::SmartRecruiters => "smartrecruiters",
+        AtsPlatform::Workday => "workday",
+        AtsPlatform::Usajobs => "usajobs",
+        AtsPlatform::Gem => "gem",
+        AtsPlatform::Icims => "icims",
+        AtsPlatform::Oxide => "oxide",
+        AtsPlatform::Amazon => "amazon",
+        AtsPlatform::Google => "google",
+        AtsPlatform::BambooHr => "bamboohr",
+        AtsPlatform::OracleCloud => "oracle_cloud",
+        AtsPlatform::Rippling => "rippling",
+        AtsPlatform::Custom => "custom",
+    }
+}
+
+fn build_opportunity_id(company_slug: &CompanySlug, req_id: &str) -> Result<OpportunityId, String> {
+    let mut suffix = String::new();
+    let mut prev_dash = false;
+    for ch in req_id.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            suffix.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !suffix.is_empty() {
+            suffix.push('-');
+            prev_dash = true;
+        }
+    }
+    let clean_suffix = suffix.trim_matches('-');
+    if clean_suffix.is_empty() {
+        return Err("req_id must contain at least one ASCII alphanumeric character".to_owned());
+    }
+    let candidate = format!("{company_slug}-{clean_suffix}");
+    OpportunityId::parse(candidate).map_err(|err| err.to_string())
+}
+
 fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpResponse {
     // Reject obvious traversal / control characters before decoding.
     if raw_path.contains("..") || raw_path.contains('\\') || raw_path.contains('\0') {
@@ -761,5 +1426,191 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use hunt_domain::{CompanyPolicy, RecruiterChannel, RecruiterLock};
+
+    use super::*;
+
+    struct MockAtsTransport {
+        responses: BTreeMap<String, Value>,
+    }
+
+    impl HttpTransport for MockAtsTransport {
+        fn get_json(&self, url: &str, _headers: &[(&str, &str)]) -> Result<Value, AtsError> {
+            self.responses
+                .get(url)
+                .cloned()
+                .ok_or_else(|| AtsError::HttpStatus {
+                    method: "GET",
+                    url: url.to_owned(),
+                    status: 404,
+                })
+        }
+
+        fn post_json(
+            &self,
+            url: &str,
+            _body: &Value,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, AtsError> {
+            self.responses
+                .get(url)
+                .cloned()
+                .ok_or_else(|| AtsError::HttpStatus {
+                    method: "POST",
+                    url: url.to_owned(),
+                    status: 404,
+                })
+        }
+
+        fn head_status(&self, _url: &str) -> Result<u16, AtsError> {
+            Ok(200)
+        }
+    }
+
+    #[test]
+    fn live_discover_api_evaluates_sqlite_duplicates_and_company_policies() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let db_path = std::env::temp_dir().join(format!(
+            "hunt-live-discover-{}-{nanos}.db",
+            std::process::id()
+        ));
+
+        {
+            let mut store = SqliteStore::open(&db_path).expect("open db");
+            let tracked = Opportunity {
+                id: OpportunityId::parse("anduril-gh-101").expect("id"),
+                company_slug: CompanySlug::parse("anduril").expect("slug"),
+                company_name: "Anduril".to_owned(),
+                role: "Already Tracked Rust Engineer".to_owned(),
+                req_id: "GH-101".to_owned(),
+                ats: AtsPlatform::Greenhouse,
+                track: RoleTrack::RustAndSystems,
+                kind: OpportunityKind::FullTime {
+                    level: None,
+                    compensation_range: None,
+                },
+                location: "Costa Mesa, CA".to_owned(),
+                remote_eligible: false,
+                resume: String::new(),
+                url: "https://job-boards.greenhouse.io/anduril/jobs/101".to_owned(),
+                wave: "Wave 1".to_owned(),
+                status: ApplicationStatus::Submitted,
+                applied_date: Some("2026-12-14".to_owned()),
+                submitted_via: SubmittedVia::User1Click,
+                notes: String::new(),
+            };
+            store.upsert_opportunity(&tracked).expect("seed tracked");
+
+            let locked_slug = CompanySlug::parse("locked-corp").expect("slug");
+            store
+                .upsert_company_policy(&CompanyPolicy::new(
+                    locked_slug,
+                    None,
+                    RecruiterLock::Locked {
+                        channel: RecruiterChannel::AgencyOutreach,
+                        reason: "Active agency representation".to_owned(),
+                    },
+                ))
+                .expect("seed lock");
+        }
+
+        let mut responses = BTreeMap::new();
+        responses.insert(
+            "https://boards-api.greenhouse.io/v1/boards/anduril/jobs?content=true".to_owned(),
+            json!({
+                "jobs": [
+                    {
+                        "id": 101,
+                        "requisition_id": "GH-101",
+                        "title": "Already Tracked Rust Engineer",
+                        "absolute_url": "https://job-boards.greenhouse.io/anduril/jobs/101",
+                        "location": { "name": "Costa Mesa, CA" },
+                        "departments": [{ "name": "Systems" }],
+                        "content": "<p>Rust systems</p>"
+                    },
+                    {
+                        "id": 102,
+                        "requisition_id": "GH-102",
+                        "title": "Fresh Rust Compiler Engineer",
+                        "absolute_url": "https://job-boards.greenhouse.io/anduril/jobs/102",
+                        "location": { "name": "Seattle, WA (Remote)" },
+                        "departments": [{ "name": "Systems" }],
+                        "content": "<p>Rust LLVM</p>"
+                    }
+                ]
+            }),
+        );
+        responses.insert(
+            "https://boards-api.greenhouse.io/v1/boards/locked-corp/jobs?content=true".to_owned(),
+            json!({
+                "jobs": [
+                    {
+                        "id": 201,
+                        "requisition_id": "LC-201",
+                        "title": "Core Rust Systems Engineer",
+                        "absolute_url": "https://job-boards.greenhouse.io/locked-corp/jobs/201",
+                        "location": { "name": "New York, NY" },
+                        "departments": [{ "name": "Core" }],
+                        "content": "<p>Low latency Rust</p>"
+                    }
+                ]
+            }),
+        );
+        let transport = MockAtsTransport { responses };
+        let config = LocalServerConfig::new(db_path.clone(), None, 0);
+
+        let resp = api_discover_with_transport(
+            &config,
+            br#"{"ats":"greenhouse","board":"anduril","query":"Rust","limit":10}"#,
+            &transport,
+        );
+        assert_eq!(resp.status_code, 200);
+        let payload: Value = serde_json::from_slice(&resp.body).expect("json");
+        assert_eq!(payload["mode"], json!("live"));
+        assert_eq!(payload["ats"], json!("greenhouse"));
+        assert_eq!(payload["board"], json!("anduril"));
+        let results = payload["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 2);
+
+        let r101 = results
+            .iter()
+            .find(|r| r["req_id"] == json!("GH-101"))
+            .expect("GH-101");
+        assert_eq!(r101["policy"]["allowed"], json!(false));
+        assert_eq!(r101["policy"]["decision"], json!("already_tracked"));
+
+        let r102 = results
+            .iter()
+            .find(|r| r["req_id"] == json!("GH-102"))
+            .expect("GH-102");
+        assert_eq!(r102["policy"]["allowed"], json!(true));
+        assert_eq!(r102["policy"]["decision"], json!("allowed"));
+
+        let locked_resp = api_discover_with_transport(
+            &config,
+            br#"{"ats":"greenhouse","board":"locked-corp"}"#,
+            &transport,
+        );
+        assert_eq!(locked_resp.status_code, 200);
+        let locked_payload: Value = serde_json::from_slice(&locked_resp.body).expect("json");
+        assert_eq!(
+            locked_payload["results"][0]["policy"]["decision"],
+            json!("blocked_recruiter_lock")
+        );
+        assert_eq!(
+            locked_payload["results"][0]["policy"]["allowed"],
+            json!(false)
+        );
+
+        let _ = fs::remove_file(&db_path);
     }
 }

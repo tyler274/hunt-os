@@ -822,3 +822,147 @@ fn demo_threads() -> Result<Vec<RecruiterThread>, CliError> {
 
     Ok(vec![apex_thread, helios_thread, kestrel_thread])
 }
+
+/// Deterministic zero-PII discovery catalog returned by `POST /api/discover` in `--demo` mode.
+///
+/// Includes:
+/// - 1 role blocked by `RecruiterLock` (`apex-quant-labs`)
+/// - 1 role blocked by 30-day `RollingCap` (`nimbus-cloud`)
+/// - 1 already-tracked duplicate role (`helios-silicon` / `JR88201`)
+/// - 3 clean `Allowed` roles spanning W-2 Full-Time and `ContractB2B` engagements
+pub(crate) fn demo_discovery_catalog(
+    ats: AtsPlatform,
+    query: Option<&str>,
+    locations: &[String],
+    limit: usize,
+) -> Result<Vec<Opportunity>, CliError> {
+    let mut catalog = vec![
+        make_w2(W2Seed {
+            id: "helios-silicon-mlir-02",
+            company_slug: "helios-silicon",
+            company_name: "Helios Silicon",
+            role: "Staff MLIR & GPU Runtime Engineer",
+            req_id: "JR88242",
+            ats,
+            track: RoleTrack::GpuAndSilicon,
+            comp: "$205k-$310k",
+            location: "Santa Clara, CA (Remote)",
+            remote: true,
+            resume: "resume-demo-gpu-silicon.pdf",
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Clean demo discovery candidate",
+        })?,
+        make_w2(W2Seed {
+            id: "veritas-genomics-rust-02",
+            company_slug: "veritas-genomics",
+            company_name: "Veritas Genomics",
+            role: "Principal Clinical Rust Systems Engineer",
+            req_id: "VG-4088",
+            ats,
+            track: RoleTrack::HealthcareAndGenomics,
+            comp: "$195k-$275k",
+            location: "San Francisco, CA (Remote)",
+            remote: true,
+            resume: "resume-demo-health-ai.pdf",
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Clean demo discovery candidate",
+        })?,
+        make_b2b(B2bSeed {
+            id: "prism-labs-b2b-01",
+            company_slug: "prism-labs",
+            company_name: "Prism Labs",
+            role: "Fractional Rust & TLA+ Systems Architect (B2B)",
+            req_id: "B2B-P101",
+            ats,
+            entity: "Studio B2B LLC",
+            rate: "$210-$240/hr",
+            model: EngagementModel::Fractional,
+            sow: SowStage::Lead,
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Clean B2B contract discovery candidate",
+        })?,
+        make_w2(W2Seed {
+            id: "apex-quant-labs-direct-99",
+            company_slug: "apex-quant-labs",
+            company_name: "Apex Quant Labs",
+            role: "Principal Ultra-Low-Latency Rust Engine SWE",
+            req_id: "AQ-999",
+            ats,
+            track: RoleTrack::FinanceAndFintech,
+            comp: "$240k-$360k",
+            location: "New York, NY",
+            remote: false,
+            resume: "resume-demo-rust-systems.pdf",
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Should be blocked by active RecruiterLock",
+        })?,
+        make_w2(W2Seed {
+            id: "nimbus-cloud-4th-role",
+            company_slug: "nimbus-cloud",
+            company_name: "Nimbus Cloud",
+            role: "Principal Multi-Cluster Scheduler Engineer",
+            req_id: "NC-1004",
+            ats,
+            track: RoleTrack::CloudAndObservability,
+            comp: "$195k-$270k",
+            location: "Seattle, WA (Remote)",
+            remote: true,
+            resume: "resume-demo-cloud-obs.pdf",
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Should be blocked by 3/3 30-day RollingCap",
+        })?,
+        make_w2(W2Seed {
+            id: "helios-silicon-gpu-01",
+            company_slug: "helios-silicon",
+            company_name: "Helios Silicon",
+            role: "Senior GPU Compiler & Kernel Engineer",
+            req_id: "JR88201",
+            ats,
+            track: RoleTrack::GpuAndSilicon,
+            comp: "$195k-$295k",
+            location: "Santa Clara, CA",
+            remote: true,
+            resume: "resume-demo-gpu-silicon.pdf",
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            via: SubmittedVia::Pending,
+            notes: "Already tracked duplicate role",
+        })?,
+    ];
+
+    if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+        let q_lower = q.to_ascii_lowercase();
+        catalog.retain(|opp| {
+            opp.role.to_ascii_lowercase().contains(&q_lower)
+                || opp.company_name.to_ascii_lowercase().contains(&q_lower)
+                || opp.location.to_ascii_lowercase().contains(&q_lower)
+                || opp.req_id.to_ascii_lowercase().contains(&q_lower)
+                || (q_lower.contains("b2b") && opp.kind.is_contract_b2b())
+        });
+    }
+
+    let loc_filters: Vec<String> = locations
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !loc_filters.is_empty() {
+        catalog.retain(|opp| {
+            let loc = opp.location.to_ascii_lowercase();
+            loc_filters.iter().any(|f| loc.contains(f))
+        });
+    }
+
+    catalog.truncate(limit);
+    Ok(catalog)
+}

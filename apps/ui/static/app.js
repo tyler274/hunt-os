@@ -46,6 +46,10 @@
     liveContracts: null,
     liveThreads: [],
     livePrepPacks: [],
+    discoverResults: [],
+    discoverMode: '',
+    discoverQueuedKeys: new Set(),
+    selectedThreadId: '',
     stats: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
@@ -81,6 +85,34 @@
   function truncate(text, max) {
     const s = String(text ?? '');
     return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  }
+
+  function createEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  const POLICY_META = {
+    allowed: { label: 'Allowed', cls: 'policy-allowed' },
+    blocked_recruiter_lock: { label: 'RecruiterLock', cls: 'policy-blocked_recruiter_lock' },
+    blocked_rolling_cap: { label: 'RollingCap', cls: 'policy-blocked_rolling_cap' },
+    already_tracked: { label: 'Already Tracked', cls: 'policy-already_tracked' },
+  };
+
+  function discoverItemKey(item) {
+    const slug = String(item?.company_slug || item?.company || '').trim().toLowerCase();
+    const req = String(item?.req_id || item?.id || '').trim().toLowerCase();
+    return `${slug}::${req}`;
+  }
+
+  function showThreadsFeedback(message, isError) {
+    const feedback = $('threads-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
   }
 
   function isContractB2B(app) {
@@ -276,7 +308,6 @@
   }
 
   async function approveLiveDraft(threadId, messageId) {
-    const feedback = $('threads-feedback');
     try {
       const resp = await fetch(`/api/threads/${encodeURIComponent(threadId)}/approve`, {
         method: 'POST',
@@ -290,16 +321,230 @@
       if (!resp.ok) {
         throw new Error(body.error || body.message || `HTTP ${resp.status}`);
       }
-      if (feedback) {
-        feedback.textContent = `Draft approved for thread ${threadId} (staged for manual or gated dispatch; never auto-sent).`;
-        feedback.classList.remove('hidden');
-      }
+      showThreadsFeedback(
+        `Draft approved for thread ${threadId} (staged for manual or gated dispatch; never auto-sent).`,
+        false
+      );
       await refreshLiveThreads();
     } catch (err) {
-      if (feedback) {
-        feedback.textContent = `Approval failed: ${err.message || err}`;
-        feedback.classList.remove('hidden');
+      showThreadsFeedback(`Approval failed: ${err.message || err}`, true);
+    }
+  }
+
+  async function submitDraftReply() {
+    if (state.mode !== 'local_live') return;
+    const threadId = state.selectedThreadId;
+    if (!threadId) {
+      showThreadsFeedback('Select a recruiter thread before saving a reply draft.', true);
+      return;
+    }
+
+    const bodyInput = $('draft-body');
+    const subjectInput = $('draft-subject');
+    const saveBtn = $('draft-save-btn');
+    const body = bodyInput ? bodyInput.value.trim() : '';
+    const subject = subjectInput ? subjectInput.value.trim() : '';
+
+    if (!body) {
+      showThreadsFeedback('Reply draft body cannot be empty.', true);
+      if (bodyInput) bodyInput.focus();
+      return;
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving Draft…';
+    }
+
+    try {
+      const payload = { body };
+      if (subject) payload.subject = subject;
+      const resp = await fetch(`/api/threads/${encodeURIComponent(threadId)}/draft-reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const resBody = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(resBody.error || resBody.message || `HTTP ${resp.status}`);
       }
+
+      if (bodyInput) bodyInput.value = '';
+      if (subjectInput) subjectInput.value = '';
+      const approvalState = resBody.approval_state || 'draft';
+      showThreadsFeedback(
+        `Draft saved to thread ${resBody.thread_id || threadId} (approval_state: ${approvalState} — requires explicit human approval, auto-send blocked).`,
+        false
+      );
+      await refreshLiveThreads();
+    } catch (err) {
+      showThreadsFeedback(`Failed to save draft reply: ${err.message || err}`, true);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Draft (Never Auto-Sends)';
+      }
+    }
+  }
+
+  async function refreshLivePipelineData() {
+    if (state.mode !== 'local_live') return;
+    const [appsRes, statsRes, contractsRes] = await Promise.allSettled([
+      fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    if (appsRes.status === 'fulfilled' && appsRes.value) {
+      const ledger = appsRes.value;
+      const preStats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+      state.meta = {
+        campaignName: ledger.campaignName || preStats?.campaignName || state.meta.campaignName,
+        updatedAt: ledger.updatedAt || preStats?.updatedAt || state.meta.updatedAt,
+        dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
+      };
+      state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
+      state.stats = computeStats(state.applications, state.meta, preStats);
+    }
+    if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
+      state.liveContracts = contractsRes.value;
+    }
+
+    populateDropdowns();
+    renderHeaderAndKpis();
+    renderCharts();
+    renderLedger();
+    renderContracts();
+  }
+
+  function setDiscoverStatus(message, variant) {
+    const statusEl = $('discover-status');
+    if (!statusEl) return;
+    statusEl.textContent = String(message || '');
+    statusEl.className = 'discover-status';
+    if (variant === 'ok') statusEl.classList.add('is-ok');
+    else if (variant === 'error') statusEl.classList.add('is-error');
+    if (!message) statusEl.classList.add('hidden');
+  }
+
+  async function runAtsDiscovery() {
+    if (state.mode !== 'local_live') return;
+    const atsEl = $('discover-ats');
+    const boardEl = $('discover-board');
+    const queryEl = $('discover-query');
+    const submitBtn = $('discover-submit');
+
+    const ats = atsEl ? atsEl.value.trim() : 'greenhouse';
+    const board = boardEl ? boardEl.value.trim() : '';
+    const query = queryEl ? queryEl.value.trim() : '';
+
+    if (!board) {
+      const example = state.demoInfo?.demo ? 'helios-silicon' : 'anduril';
+      setDiscoverStatus(`Enter a board slug (for example: ${example}) before scanning.`, 'error');
+      if (boardEl) boardEl.focus();
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Scanning…';
+    }
+    setDiscoverStatus(`Scanning ${ats} board "${board}" and evaluating policy guards…`, '');
+
+    try {
+      const discoverPayload = { ats, board, limit: 20 };
+      if (query) discoverPayload.query = query;
+      const resp = await fetch('/api/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(discoverPayload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      const results = Array.isArray(body.results) ? body.results : [];
+      state.discoverResults = results;
+      state.discoverMode = body.mode || (state.demoInfo?.demo ? 'demo' : 'live');
+
+      const allowedCount = results.filter((r) => r && r.policy && r.policy.allowed === true).length;
+      const guardedCount = results.length - allowedCount;
+      setDiscoverStatus(
+        `Scanned ${body.ats || ats} / ${body.board || board} (${state.discoverMode} mode): ${results.length} role(s) found — ${allowedCount} allowed, ${guardedCount} policy-guarded.`,
+        'ok'
+      );
+      renderDiscoverView();
+    } catch (err) {
+      setDiscoverStatus(`Discovery scan failed: ${err.message || err}`, 'error');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Scan ATS Board';
+      }
+    }
+  }
+
+  async function queueDiscoveredRole(item, btn) {
+    if (state.mode !== 'local_live' || !item) return;
+    const key = discoverItemKey(item);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Queueing…';
+    }
+
+    try {
+      const queuePayload = {
+        company: item.company || '',
+        company_slug: item.company_slug || '',
+        role: item.role || '',
+        req_id: item.req_id || '',
+        ats: item.ats || '',
+        location: item.location || '',
+        url: item.url || '',
+        engagement_kind: item.engagement_kind || 'w2_full_time',
+      };
+      if (item.track) queuePayload.track = item.track;
+      const resp = await fetch('/api/opportunities/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(queuePayload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = body.error || body.message || `HTTP ${resp.status}`;
+        if (resp.status === 409 && body.decision) {
+          item.policy = {
+            allowed: false,
+            decision: body.decision,
+            reason: errMsg,
+          };
+          renderDiscoverResults();
+        } else if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Queue Role';
+        }
+        setDiscoverStatus(`Queue blocked (${resp.status}): ${errMsg}`, 'error');
+        return;
+      }
+
+      state.discoverQueuedKeys.add(key);
+      if (btn) {
+        btn.textContent = 'Queued ✓';
+        btn.className = 'btn btn-sm btn-queued';
+        btn.disabled = true;
+      }
+      setDiscoverStatus(
+        `Queued ${body.company || item.company} — ${body.role || item.role} (${body.req_id || item.req_id || body.id || 'queued'}) into local SQLite ledger.`,
+        'ok'
+      );
+      await refreshLivePipelineData();
+    } catch (err) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Queue Role';
+      }
+      setDiscoverStatus(`Queue request failed: ${err.message || err}`, 'error');
     }
   }
 
@@ -490,6 +735,8 @@
         'Unable to load ./data/applications.json. Serve this directory over HTTP (e.g., python3 -m http.server -d docs 8080) or run `hunt serve`.';
       banner.classList.remove('hidden');
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
+      renderDiscoverView();
+      renderThreadsView();
       return;
     }
 
@@ -697,9 +944,184 @@
     renderHeaderAndKpis();
     renderCharts();
     renderLedger();
+    renderDiscoverView();
     renderContracts();
     renderThreadsView();
     renderPrepView();
+  }
+
+  function renderDiscoverView() {
+    const isLive = state.mode === 'local_live';
+    const isDemo = Boolean(state.demoInfo && state.demoInfo.demo);
+    const modePill = $('discover-mode-pill');
+    const staticNotice = $('discover-static-notice');
+    const liveWrap = $('discover-live-wrap');
+    const boardInput = $('discover-board');
+    const countPill = $('discover-count-pill');
+
+    if (modePill) {
+      if (isLive) {
+        modePill.textContent = isDemo ? 'Demo Discovery Catalog' : 'Live Local ATS';
+        modePill.className = 'pill pill-vault-unlocked tabular';
+      } else {
+        modePill.textContent = 'Static Mode';
+        modePill.className = 'pill tabular';
+      }
+    }
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+    if (boardInput) {
+      boardInput.placeholder = isDemo ? 'helios-silicon' : 'anduril';
+    }
+    if (countPill) {
+      countPill.textContent = String(state.discoverResults.length);
+      countPill.classList.toggle('hidden', state.discoverResults.length === 0);
+    }
+
+    if (isLive) {
+      renderDiscoverResults();
+    }
+  }
+
+  function renderDiscoverResults() {
+    const tbody = $('discover-tbody');
+    if (!tbody) return;
+    tbody.replaceChildren();
+
+    if (!state.discoverResults.length) {
+      const tr = document.createElement('tr');
+      const td = createEl(
+        'td',
+        'empty-cell',
+        state.discoverMode
+          ? 'No roles matched that ATS board and keyword filter.'
+          : 'Choose an ATS platform and board slug, then click Scan ATS Board.'
+      );
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const item of state.discoverResults) {
+      if (!item || typeof item !== 'object') continue;
+      const tr = document.createElement('tr');
+
+      // Col 1: Company
+      const tdCompany = document.createElement('td');
+      tdCompany.appendChild(createEl('strong', '', item.company || 'Unknown'));
+      if (item.company_slug) {
+        const meta = createEl('div', 'role-meta');
+        meta.appendChild(createEl('span', 'chip', item.company_slug));
+        tdCompany.appendChild(meta);
+      }
+      tr.appendChild(tdCompany);
+
+      // Col 2: Role + req_id + ATS + safe external link
+      const tdRole = document.createElement('td');
+      tdRole.appendChild(createEl('div', '', item.role || '—'));
+      const roleMeta = createEl('div', 'role-meta');
+      if (item.req_id) roleMeta.appendChild(createEl('span', 'chip', item.req_id));
+      if (item.ats) roleMeta.appendChild(createEl('span', 'chip', item.ats));
+      const href = safeUrl(item.url);
+      if (href) {
+        const link = createEl('a', 'link-a', 'Open Posting');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        roleMeta.appendChild(link);
+      }
+      if (roleMeta.childNodes.length) tdRole.appendChild(roleMeta);
+      tr.appendChild(tdRole);
+
+      // Col 3: Location
+      tr.appendChild(createEl('td', '', item.location || '—'));
+
+      // Col 4: Engagement kind badge
+      const tdKind = document.createElement('td');
+      const isB2B = item.engagement_kind === 'contract_b2b';
+      tdKind.appendChild(
+        createEl('span', `kind-badge ${isB2B ? 'kind-b2b' : 'kind-w2'}`, isB2B ? 'ContractB2B' : 'W-2')
+      );
+      tr.appendChild(tdKind);
+
+      // Col 5: Policy Guard badge + reason
+      const tdPolicy = document.createElement('td');
+      const policy = item.policy && typeof item.policy === 'object'
+        ? item.policy
+        : { allowed: false, decision: 'blocked_rolling_cap', reason: 'Policy status unavailable' };
+      const decisionKey = String(policy.decision || (policy.allowed ? 'allowed' : 'blocked_rolling_cap'));
+      const meta = POLICY_META[decisionKey] || (policy.allowed
+        ? POLICY_META.allowed
+        : { label: decisionKey, cls: 'policy-blocked_rolling_cap' });
+      const badge = createEl('span', `policy-badge ${meta.cls}`, meta.label);
+      if (policy.reason) badge.title = String(policy.reason);
+      tdPolicy.appendChild(badge);
+      if (policy.reason) {
+        tdPolicy.appendChild(createEl('div', 'discover-reason', policy.reason));
+      }
+      tr.appendChild(tdPolicy);
+
+      // Col 6: Inline Queue Role button
+      const tdAction = createEl('td', 'col-action');
+      const key = discoverItemKey(item);
+      const isQueued = state.discoverQueuedKeys.has(key);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+
+      if (isQueued) {
+        btn.className = 'btn btn-sm btn-queued';
+        btn.textContent = 'Queued ✓';
+        btn.disabled = true;
+      } else if (policy.allowed === true) {
+        btn.className = 'btn btn-primary btn-sm';
+        btn.textContent = 'Queue Role';
+        btn.addEventListener('click', () => queueDiscoveredRole(item, btn));
+      } else {
+        btn.className = 'btn btn-sm';
+        btn.textContent = 'Queue Role';
+        btn.disabled = true;
+        btn.title = String(policy.reason || 'Blocked by policy guard');
+      }
+      tdAction.appendChild(btn);
+      tr.appendChild(tdAction);
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderThreadComposer(threads) {
+    const isLive = state.mode === 'local_live';
+    const staticNote = $('thread-composer-static-note');
+    const composer = $('thread-draft-composer');
+    const selectedLabel = $('draft-selected-label');
+    const saveBtn = $('draft-save-btn');
+
+    if (!isLive) {
+      if (staticNote) staticNote.classList.remove('hidden');
+      if (composer) composer.classList.add('hidden');
+      return;
+    }
+
+    if (staticNote) staticNote.classList.add('hidden');
+    if (!composer) return;
+
+    const list = Array.isArray(threads) ? threads : [];
+    const selected = list.find((th) => (th.thread_id || th.threadId || '') === state.selectedThreadId);
+    if (!selected) {
+      composer.classList.add('hidden');
+      return;
+    }
+
+    composer.classList.remove('hidden');
+    const company = selected.company_slug || selected.companySlug || 'Company';
+    const counterpart = selected.counterpart_label || selected.counterpartLabel || 'Recruiter';
+    const channel = selected.channel || 'email';
+    if (selectedLabel) {
+      selectedLabel.textContent = `${company} · ${counterpart} (${channel})`;
+    }
+    if (saveBtn) saveBtn.disabled = false;
   }
 
   function renderThreadsView() {
@@ -714,57 +1136,118 @@
     countPill.textContent = String(threads.length);
     countPill.classList.toggle('hidden', threads.length === 0);
 
+    if (isLive) {
+      const validIds = new Set(threads.map((th) => th.thread_id || th.threadId || '').filter(Boolean));
+      if (!state.selectedThreadId || !validIds.has(state.selectedThreadId)) {
+        const first = threads.find((th) => th.thread_id || th.threadId);
+        state.selectedThreadId = first ? first.thread_id || first.threadId : '';
+      }
+    } else {
+      state.selectedThreadId = '';
+    }
+
+    listEl.replaceChildren();
+
     if (!threads.length) {
-      listEl.innerHTML = isLive
-        ? '<div class="vault-item">No recruiter threads in local SQLite yet. Run <code>hunt sync-gmail</code> to reconcile Email and LinkedIn threads.</div>'
-        : '<div class="vault-item">Recruiter threads are private. Start <code>hunt serve</code> locally or unlock your Encrypted Vault tab to view Email and LinkedIn threads.</div>';
+      const emptyBox = createEl('div', 'vault-item');
+      if (isLive) {
+        emptyBox.appendChild(document.createTextNode('No recruiter threads in local SQLite yet. Run '));
+        emptyBox.appendChild(createEl('code', '', 'hunt sync-gmail'));
+        emptyBox.appendChild(document.createTextNode(' to reconcile Email and LinkedIn threads.'));
+      } else {
+        emptyBox.appendChild(document.createTextNode('Recruiter threads are private. Start '));
+        emptyBox.appendChild(createEl('code', '', 'hunt serve'));
+        emptyBox.appendChild(document.createTextNode(' locally or unlock your Encrypted Vault tab to view Email and LinkedIn threads.'));
+      }
+      listEl.appendChild(emptyBox);
+      renderThreadComposer(threads);
       return;
     }
 
-    listEl.innerHTML = threads
-      .map((th) => {
-        const threadId = th.thread_id || th.threadId || '';
-        const company = th.company_slug || th.companySlug || 'Company';
-        const counterpart = th.counterpart_label || th.counterpartLabel || 'Recruiter';
-        const channel = th.channel || 'email';
-        const msgs = Array.isArray(th.messages) ? th.messages : [];
-        return `
-          <article class="vault-item">
-            <div class="vault-item-head">
-              <span>${esc(company)} · ${esc(counterpart)}</span>
-              <span class="chip">${esc(channel)}</span>
-            </div>
-            ${msgs
-              .map((m) => {
-                const approvalObj = m.approval_state || m.approvalState || {};
-                const st = typeof approvalObj === 'string' ? approvalObj : approvalObj.state || 'recorded';
-                const isDraft = st === 'draft';
-                const msgId = m.id || '';
-                const approveBtn = isLive && isDraft
-                  ? `<button type="button" class="btn btn-primary btn-sm approve-draft-btn" data-thread-id="${esc(threadId)}" data-msg-id="${esc(msgId)}">Approve Draft Reply</button>`
-                  : '';
-                return `
-                  <div class="vault-msg vault-msg-row">
-                    <div>
-                      <strong>${esc(m.direction || '')} [${esc(st)}]</strong>
-                      ${m.subject ? `<span> — ${esc(m.subject)}</span>` : ''}
-                      <div>${esc(m.body || '')}</div>
-                    </div>
-                    ${approveBtn}
-                  </div>`;
-              })
-              .join('')}
-          </article>`;
-      })
-      .join('');
+    for (const th of threads) {
+      const threadId = th.thread_id || th.threadId || '';
+      const company = th.company_slug || th.companySlug || 'Company';
+      const counterpart = th.counterpart_label || th.counterpartLabel || 'Recruiter';
+      const channel = th.channel || 'email';
+      const msgs = Array.isArray(th.messages) ? th.messages : [];
+      const isSelected = isLive && Boolean(threadId) && threadId === state.selectedThreadId;
 
-    listEl.querySelectorAll('.approve-draft-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tid = btn.getAttribute('data-thread-id') || '';
-        const mid = btn.getAttribute('data-msg-id') || '';
-        if (tid) approveLiveDraft(tid, mid);
-      });
-    });
+      const card = createEl(
+        'article',
+        `vault-item thread-card${isLive && threadId ? ' is-selectable' : ''}${isSelected ? ' is-selected' : ''}`
+      );
+
+      if (isLive && threadId) {
+        card.addEventListener('click', () => {
+          if (state.selectedThreadId !== threadId) {
+            state.selectedThreadId = threadId;
+            renderThreadsView();
+          }
+        });
+      }
+
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', `${company} · ${counterpart}`));
+
+      const headActions = createEl('div', 'thread-head-actions');
+      headActions.appendChild(createEl('span', 'chip', channel));
+      if (isLive && threadId) {
+        const selectBtn = createEl(
+          'button',
+          `btn btn-sm${isSelected ? ' btn-primary' : ''}`,
+          isSelected ? 'Selected for Draft' : 'Select Thread'
+        );
+        selectBtn.type = 'button';
+        selectBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.selectedThreadId = threadId;
+          renderThreadsView();
+          const bodyInput = $('draft-body');
+          if (bodyInput) bodyInput.focus();
+        });
+        headActions.appendChild(selectBtn);
+      }
+      head.appendChild(headActions);
+      card.appendChild(head);
+
+      for (const m of msgs) {
+        const approvalObj = m.approval_state || m.approvalState || {};
+        const stRaw = typeof approvalObj === 'string' ? approvalObj : approvalObj.state || 'recorded';
+        const stNorm = String(stRaw || 'recorded').toLowerCase();
+        const isDraft = stNorm === 'draft';
+        const msgId = m.id || '';
+
+        const row = createEl('div', 'vault-msg vault-msg-row');
+        const contentWrap = document.createElement('div');
+        const metaLine = document.createElement('div');
+        metaLine.appendChild(createEl('strong', '', m.direction || ''));
+
+        const stateCls = ['draft', 'approved', 'sent'].includes(stNorm) ? `msg-state-${stNorm}` : 'msg-state-recorded';
+        metaLine.appendChild(createEl('span', `msg-state-badge ${stateCls}`, stNorm.toUpperCase()));
+        if (m.subject) {
+          metaLine.appendChild(createEl('span', '', ` — ${m.subject}`));
+        }
+        contentWrap.appendChild(metaLine);
+        contentWrap.appendChild(createEl('div', '', m.body || ''));
+        row.appendChild(contentWrap);
+
+        if (isLive && isDraft) {
+          const approveBtn = createEl('button', 'btn btn-primary btn-sm approve-draft-btn', 'Approve Draft Reply');
+          approveBtn.type = 'button';
+          approveBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (threadId) approveLiveDraft(threadId, msgId);
+          });
+          row.appendChild(approveBtn);
+        }
+
+        card.appendChild(row);
+      }
+
+      listEl.appendChild(card);
+    }
+
+    renderThreadComposer(threads);
   }
 
   function renderPrepView() {
@@ -1300,7 +1783,7 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'contracts', 'threads', 'prep', 'vault']) {
+    for (const key of ['overview', 'ledger', 'discover', 'contracts', 'threads', 'prep', 'vault']) {
       $(`panel-${key}`).classList.toggle('hidden', key !== tab);
     }
   }
@@ -1415,6 +1898,16 @@
     });
 
     $('threads-refresh-btn').addEventListener('click', refreshLiveThreads);
+
+    $('discover-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      runAtsDiscovery();
+    });
+
+    $('thread-draft-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitDraftReply();
+    });
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {

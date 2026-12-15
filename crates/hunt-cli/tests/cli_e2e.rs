@@ -1823,3 +1823,290 @@ fn hunt_cli_sync_gmail_reconciles_ats_receipts_and_security_codes_without_inflat
     assert!(!thread_companies.contains(&"mail"));
     assert!(!thread_companies.contains(&"us"));
 }
+
+fn post_json_http(
+    addr: SocketAddr,
+    path: &str,
+    payload: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::to_string(payload).expect("serialize request json");
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let (status, resp_body) = tcp_http_request(addr, &req);
+    let parsed: serde_json::Value = serde_json::from_str(&resp_body).expect("valid JSON response");
+    (status, parsed)
+}
+
+#[test]
+fn hunt_demo_discover_queue_and_draft_reply_apis_enforce_policy_and_human_approval_invariants() {
+    let tmp = TempDirGuard::new("hunt-cli-discover-draft-api");
+    let ui_dir = tmp.path.join("ui");
+    let db_path = tmp.path.join("demo.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(db_path.clone()),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = handle.addr();
+
+    // 1a. POST /api/discover rejects invalid ATS and blank board with 400 Bad Request
+    let (s_bad_ats, _) = post_json_http(
+        addr,
+        "/api/discover",
+        &serde_json::json!({ "ats": "unknown-ats", "board": "helios-silicon" }),
+    );
+    assert_eq!(s_bad_ats, 400);
+
+    let (s_blank_board, _) = post_json_http(
+        addr,
+        "/api/discover",
+        &serde_json::json!({ "ats": "greenhouse", "board": "   " }),
+    );
+    assert_eq!(s_blank_board, 400);
+
+    // 1b. POST /api/discover in demo mode returns deterministic zero-PII showcase covering
+    // RecruiterLock, RollingCap, Already Tracked, and 3 clean Allowed W-2 + ContractB2B roles.
+    let (s_disc, disc) = post_json_http(
+        addr,
+        "/api/discover",
+        &serde_json::json!({
+            "ats": "greenhouse",
+            "board": "helios-silicon",
+            "limit": 20
+        }),
+    );
+    assert_eq!(s_disc, 200);
+    assert_eq!(disc["mode"], serde_json::json!("demo"));
+    assert_eq!(disc["ats"], serde_json::json!("greenhouse"));
+    assert_eq!(disc["board"], serde_json::json!("helios-silicon"));
+    let results = disc["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 6);
+
+    let by_req = |req_id: &str| {
+        results
+            .iter()
+            .find(|r| r["req_id"] == serde_json::json!(req_id))
+            .expect("expected req_id in demo discovery catalog")
+    };
+    assert_eq!(
+        by_req("AQ-999")["policy"]["allowed"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        by_req("AQ-999")["policy"]["decision"],
+        serde_json::json!("blocked_recruiter_lock")
+    );
+    assert_eq!(
+        by_req("NC-1004")["policy"]["allowed"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        by_req("NC-1004")["policy"]["decision"],
+        serde_json::json!("blocked_rolling_cap")
+    );
+    assert_eq!(
+        by_req("JR88201")["policy"]["allowed"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        by_req("JR88201")["policy"]["decision"],
+        serde_json::json!("already_tracked")
+    );
+    assert_eq!(
+        by_req("JR88242")["policy"]["allowed"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        by_req("JR88242")["engagement_kind"],
+        serde_json::json!("w2_full_time")
+    );
+    assert_eq!(
+        by_req("VG-4088")["policy"]["allowed"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        by_req("B2B-P101")["policy"]["allowed"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        by_req("B2B-P101")["engagement_kind"],
+        serde_json::json!("contract_b2b")
+    );
+
+    // 2a. POST /api/opportunities/queue rejects missing required fields with 400
+    let (s_q_bad, _) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({ "company": "Helios Silicon", "role": "", "req_id": "JR88242", "url": "https://example.org/1" }),
+    );
+    assert_eq!(s_q_bad, 400);
+
+    // 2b. POST /api/opportunities/queue fails closed with 409 Conflict on RecruiterLock, RollingCap, and Duplicate
+    let (s_q_lock, q_lock) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({
+            "company": "Apex Quant Labs",
+            "company_slug": "apex-quant-labs",
+            "role": "Principal Ultra-Low-Latency Rust Engine SWE",
+            "req_id": "AQ-999",
+            "ats": "greenhouse",
+            "location": "New York, NY",
+            "url": "https://example.org/jobs/aq-999",
+            "engagement_kind": "w2_full_time"
+        }),
+    );
+    assert_eq!(s_q_lock, 409);
+    assert_eq!(
+        q_lock["decision"],
+        serde_json::json!("blocked_recruiter_lock")
+    );
+
+    let (s_q_cap, q_cap) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({
+            "company": "Nimbus Cloud",
+            "company_slug": "nimbus-cloud",
+            "role": "Principal Multi-Cluster Scheduler Engineer",
+            "req_id": "NC-1004",
+            "ats": "greenhouse",
+            "location": "Seattle, WA",
+            "url": "https://example.org/jobs/nc-1004",
+            "engagement_kind": "w2_full_time"
+        }),
+    );
+    assert_eq!(s_q_cap, 409);
+    assert_eq!(q_cap["decision"], serde_json::json!("blocked_rolling_cap"));
+
+    let (s_q_dup, q_dup) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({
+            "company": "Helios Silicon",
+            "company_slug": "helios-silicon",
+            "role": "Senior GPU Compiler & Kernel Engineer",
+            "req_id": "JR88201",
+            "ats": "workday",
+            "location": "Santa Clara, CA",
+            "url": "https://example.org/jobs/jr88201",
+            "engagement_kind": "w2_full_time"
+        }),
+    );
+    assert_eq!(s_q_dup, 409);
+    assert_eq!(q_dup["decision"], serde_json::json!("already_tracked"));
+
+    // 2c. POST /api/opportunities/queue persists clean Allowed B2B role with 201 Created,
+    // and immediately blocks a second queue attempt as 409 already_tracked!
+    let (s_q_ok, q_ok) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({
+            "company": "Prism Labs",
+            "company_slug": "prism-labs",
+            "role": "Fractional Rust & TLA+ Systems Architect (B2B)",
+            "req_id": "B2B-P101",
+            "ats": "greenhouse",
+            "location": "US Remote",
+            "url": "https://example.org/contracts/prism-labs-b2b-01",
+            "track": "B2B Consulting",
+            "engagement_kind": "contract_b2b"
+        }),
+    );
+    assert_eq!(s_q_ok, 201);
+    assert_eq!(q_ok["queued"], serde_json::json!(true));
+    assert_eq!(q_ok["status"], serde_json::json!("queued"));
+    assert_eq!(q_ok["req_id"], serde_json::json!("B2B-P101"));
+
+    let (s_q_dup2, q_dup2) = post_json_http(
+        addr,
+        "/api/opportunities/queue",
+        &serde_json::json!({
+            "company": "Prism Labs",
+            "company_slug": "prism-labs",
+            "role": "Fractional Rust & TLA+ Systems Architect (B2B)",
+            "req_id": "B2B-P101",
+            "ats": "greenhouse",
+            "location": "US Remote",
+            "url": "https://example.org/contracts/prism-labs-b2b-01",
+            "engagement_kind": "contract_b2b"
+        }),
+    );
+    assert_eq!(s_q_dup2, 409);
+    assert_eq!(q_dup2["decision"], serde_json::json!("already_tracked"));
+
+    // Re-running POST /api/discover immediately reflects B2B-P101 as `already_tracked`!
+    let (s_disc2, disc2) = post_json_http(
+        addr,
+        "/api/discover",
+        &serde_json::json!({ "ats": "greenhouse", "board": "helios-silicon", "query": "Prism" }),
+    );
+    assert_eq!(s_disc2, 200);
+    assert_eq!(disc2["results"].as_array().expect("arr").len(), 1);
+    assert_eq!(
+        disc2["results"][0]["policy"]["decision"],
+        serde_json::json!("already_tracked")
+    );
+
+    // 3a. POST /api/threads/<id>/draft-reply rejects blank body (400) and unknown thread (404)
+    let (s_d_blank, _) = post_json_http(
+        addr,
+        "/api/threads/thread-apex-quant-labs-inmail/draft-reply",
+        &serde_json::json!({ "body": "   " }),
+    );
+    assert_eq!(s_d_blank, 400);
+
+    let (s_d_404, _) = post_json_http(
+        addr,
+        "/api/threads/thread-does-not-exist/draft-reply",
+        &serde_json::json!({ "body": "Checking in on timeline." }),
+    );
+    assert_eq!(s_d_404, 404);
+
+    // 3b. POST /api/threads/<id>/draft-reply saves strictly as Draft (never approved/sent!)
+    let (s_d_ok, d_ok) = post_json_http(
+        addr,
+        "/api/threads/thread-apex-quant-labs-inmail/draft-reply",
+        &serde_json::json!({
+            "body": "Happy to meet Thursday afternoon to discuss Rust allocator verification.",
+            "subject": "Re: Low-Latency Rust Core Systems at Apex Quant Labs",
+            "approval_state": "sent"
+        }),
+    );
+    assert_eq!(s_d_ok, 201);
+    assert_eq!(
+        d_ok["thread_id"],
+        serde_json::json!("thread-apex-quant-labs-inmail")
+    );
+    assert_eq!(d_ok["approval_state"], serde_json::json!("draft"));
+    assert_eq!(
+        d_ok["requires_explicit_human_approval"],
+        serde_json::json!(true)
+    );
+    assert_eq!(d_ok["auto_send_blocked"], serde_json::json!(true));
+    let created_msg_id = d_ok["message_id"].as_str().expect("message_id").to_owned();
+
+    // Confirm SQLite persisted the outbound message strictly in ReplyApprovalState::Draft
+    let store = SqliteStore::open(&db_path).expect("reopen demo db");
+    let thread = store
+        .get_recruiter_thread("thread-apex-quant-labs-inmail")
+        .expect("load thread");
+    let saved_msg = thread
+        .messages
+        .iter()
+        .find(|m| m.id == created_msg_id)
+        .expect("saved draft message present");
+    assert_eq!(saved_msg.direction, MessageDirection::Outbound);
+    assert_eq!(saved_msg.approval_state, ReplyApprovalState::Draft);
+    assert!(saved_msg.body.contains("Thursday afternoon"));
+
+    handle.shutdown();
+}
