@@ -9,12 +9,15 @@ use hunt_domain::DomainError;
 use hunt_store::StoreError;
 use thiserror::Error;
 
-pub use classifier::{classify_inbound_message, ClassifiedMessage, RawInboundMessage};
+pub use classifier::{
+    classify_inbound_message, extract_bare_email, is_self_sent_message, ClassifiedMessage,
+    RawInboundMessage,
+};
 pub use interview_prep::{generate_interview_pack, render_interview_pack_markdown};
 pub use messaging::{EnvSecretStore, ReplyDispatcher, ReplyRoute, ReplyTransport, SecretStore};
 pub use reconciler::{
-    reconcile_inbound_message, reconcile_inbound_message_with_config, ReconcileConfig,
-    ReconcileOutcome,
+    reconcile_inbound_message, reconcile_inbound_message_with_config, IgnoreReason,
+    ReconcileConfig, ReconcileOutcome,
 };
 
 /// Typed errors produced by closed-loop communications reconciliation and gated reply dispatch.
@@ -283,6 +286,7 @@ mod tests {
         let config = ReconcileConfig {
             fact_graph: sample_fact_graph(),
             resume_sha256_by_artifact: sha_map,
+            ..ReconcileConfig::default()
         };
 
         // Ashby interview invite
@@ -605,5 +609,137 @@ mod tests {
             classified.linkedin_thread_url.as_deref(),
             Some("https://www.linkedin.com/messaging/thread/2-abc123XYZ/")
         );
+    }
+
+    #[test]
+    fn newsletters_linkedin_impressions_and_self_sent_emails_never_create_recruiter_threads() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let databricks = sample_submitted_opp(
+            "databricks-6544383002",
+            "Databricks",
+            "Senior Database Engine SWE",
+            "6544383002",
+            AtsPlatform::Greenhouse,
+            RoleTrack::RustAndSystems,
+            "2026-12-13",
+        );
+        store
+            .upsert_opportunity(&databricks)
+            .expect("seed databricks");
+
+        let mut self_addresses = std::collections::BTreeSet::new();
+        let candidate_email = synthetic_addr("candidate", "example.com");
+        self_addresses.insert(candidate_email.clone());
+        let config = ReconcileConfig {
+            self_addresses,
+            ..ReconcileConfig::default()
+        };
+
+        // 1. Recruiter newsletter mentioning tracked company "Databricks" with List-Unsubscribe + "Tech Recap"
+        let mut newsletter_headers = BTreeMap::new();
+        newsletter_headers.insert(
+            "List-Unsubscribe".to_owned(),
+            "<https://example.org/unsubscribe>".to_owned(),
+        );
+        let newsletter = RawInboundMessage {
+            message_id: "news-001".to_owned(),
+            from_address: format!("Tech Digest <{}>", synthetic_addr("digest", "example.org")),
+            reply_to: None,
+            subject: "Weekly Tech Recap: Databricks engineering updates".to_owned(),
+            snippet: "Top stories in our Tech Recap newsletter".to_owned(),
+            body_text: "Databricks announced new lakehouse benchmarks in this weekly roundup."
+                .to_owned(),
+            received_at: "2026-12-15T08:00:00Z".to_owned(),
+            received_at_epoch: 1_797_350_400,
+            headers: newsletter_headers,
+        };
+        let news_res =
+            reconcile_inbound_message_with_config(&mut store, &newsletter, &config).expect("news");
+        assert_eq!(
+            news_res,
+            ReconcileOutcome::FilteredIgnored {
+                message_id: "news-001".to_owned(),
+                reason: IgnoreReason::AutomatedBulkNewsletter,
+            }
+        );
+
+        // 2. LinkedIn automated post-impressions notification from notifications-noreply
+        let li_notif = RawInboundMessage {
+            message_id: "li-impr-002".to_owned(),
+            from_address: format!(
+                "LinkedIn <{}>",
+                synthetic_addr("notifications-noreply", "linkedin.com")
+            ),
+            reply_to: None,
+            subject: "Your posts got 21 impressions last week".to_owned(),
+            snippet: "See who engaged with your posts".to_owned(),
+            body_text: "Your posts got 21 impressions on LinkedIn.".to_owned(),
+            received_at: "2026-12-15T08:15:00Z".to_owned(),
+            received_at_epoch: 1_797_351_300,
+            headers: BTreeMap::new(),
+        };
+        let notif_res =
+            reconcile_inbound_message_with_config(&mut store, &li_notif, &config).expect("notif");
+        assert_eq!(
+            notif_res,
+            ReconcileOutcome::FilteredIgnored {
+                message_id: "li-impr-002".to_owned(),
+                reason: IgnoreReason::AutomatedBulkNewsletter,
+            }
+        );
+
+        // 3. Candidate's own self-sent email is skipped and never creates a spurious thread
+        let self_sent = RawInboundMessage {
+            message_id: "self-003".to_owned(),
+            from_address: format!("Candidate <{candidate_email}>"),
+            reply_to: None,
+            subject: "Re: Availability for Databricks screen".to_owned(),
+            snippet: "Tuesday afternoon works great for me".to_owned(),
+            body_text: "Tuesday afternoon works great for me.".to_owned(),
+            received_at: "2026-12-15T08:30:00Z".to_owned(),
+            received_at_epoch: 1_797_352_200,
+            headers: BTreeMap::new(),
+        };
+        let self_res =
+            reconcile_inbound_message_with_config(&mut store, &self_sent, &config).expect("self");
+        assert_eq!(
+            self_res,
+            ReconcileOutcome::FilteredIgnored {
+                message_id: "self-003".to_owned(),
+                reason: IgnoreReason::SelfSentAccount,
+            }
+        );
+
+        assert!(store.list_recruiter_threads().expect("threads").is_empty());
+
+        // 4. Real hit-reply LinkedIn recruiter message (even with List-Unsubscribe) DOES create a thread!
+        let hit_reply_addr = synthetic_addr("hit-reply", "linkedin.com");
+        let mut li_reply_headers = BTreeMap::new();
+        li_reply_headers.insert(
+            "List-Unsubscribe".to_owned(),
+            "<https://example.org/li-unsub>".to_owned(),
+        );
+        let real_reply = RawInboundMessage {
+            message_id: "li-real-004".to_owned(),
+            from_address: format!("Technical Recruiter <{hit_reply_addr}>"),
+            reply_to: Some(hit_reply_addr),
+            subject: "Message replied: Senior Database Engine SWE at Databricks".to_owned(),
+            snippet: "Let us schedule a 30-minute intro".to_owned(),
+            body_text: "Thread: https://www.linkedin.com/messaging/thread/2-real999/".to_owned(),
+            received_at: "2026-12-15T09:00:00Z".to_owned(),
+            received_at_epoch: 1_797_354_000,
+            headers: li_reply_headers,
+        };
+        let real_res =
+            reconcile_inbound_message_with_config(&mut store, &real_reply, &config).expect("real");
+        assert!(matches!(
+            real_res,
+            ReconcileOutcome::Reconciled {
+                classified,
+                thread_id: Some(_),
+                ..
+            } if classified.channel == CommunicationChannel::LinkedInInMail
+        ));
+        assert_eq!(store.list_recruiter_threads().expect("threads").len(), 1);
     }
 }

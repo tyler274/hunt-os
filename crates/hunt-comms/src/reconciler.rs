@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use hunt_ats::sha256_file;
@@ -10,15 +10,26 @@ use hunt_domain::{
 };
 use hunt_store::SqliteStore;
 
-use crate::classifier::{classify_inbound_message, ClassifiedMessage, RawInboundMessage};
+use crate::classifier::{
+    classify_inbound_message, is_self_sent_message, ClassifiedMessage, RawInboundMessage,
+};
 use crate::interview_prep::generate_interview_pack;
 use crate::CommsError;
 
-/// Optional context supplied to closed-loop reconciliation (FactGraph and precomputed PDF SHA-256 digests).
+/// Optional context supplied to closed-loop reconciliation (FactGraph, precomputed PDF SHA-256
+/// digests, and candidate self-sent email addresses to exclude from inbound recruiter threads).
 #[derive(Debug, Clone, Default)]
 pub struct ReconcileConfig {
     pub fact_graph: FactGraph,
     pub resume_sha256_by_artifact: BTreeMap<String, String>,
+    pub self_addresses: BTreeSet<String>,
+}
+
+/// Reason why a non-duplicate inbound message was filtered without mutating the ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreReason {
+    AutomatedBulkNewsletter,
+    SelfSentAccount,
 }
 
 /// Outcome of reconciling one inbound email or LinkedIn notification against SQLite.
@@ -26,6 +37,11 @@ pub struct ReconcileConfig {
 pub enum ReconcileOutcome {
     /// Inbound `message_id` was already ingested earlier; zero database writes occurred.
     DuplicateIgnored { message_id: String },
+    /// Message was ignored as a newsletter/automated digest or candidate self-sent email.
+    FilteredIgnored {
+        message_id: String,
+        reason: IgnoreReason,
+    },
     /// Inbound message was classified, persisted, and reconciled against matching ledger records.
     Reconciled {
         classified: Box<ClassifiedMessage>,
@@ -63,7 +79,21 @@ pub fn reconcile_inbound_message_with_config(
         });
     }
 
+    if is_self_sent_message(raw, &config.self_addresses) {
+        return Ok(ReconcileOutcome::FilteredIgnored {
+            message_id: trimmed_msg_id.to_owned(),
+            reason: IgnoreReason::SelfSentAccount,
+        });
+    }
+
     let classified = classify_inbound_message(raw);
+    if classified.is_automated_bulk {
+        return Ok(ReconcileOutcome::FilteredIgnored {
+            message_id: trimmed_msg_id.to_owned(),
+            reason: IgnoreReason::AutomatedBulkNewsletter,
+        });
+    }
+
     let opportunities = store.list_opportunities()?;
     let matched_opp = match_opportunity(&opportunities, &classified, raw);
 
