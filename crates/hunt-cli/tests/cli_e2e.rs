@@ -3795,11 +3795,15 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         "up_stdout: {up_stdout}"
     );
     assert!(
-        up_stdout.contains("schema_version=2 applied=1/1"),
+        up_stdout.contains("schema_version=2 applied=2/2"),
         "up_stdout: {up_stdout}"
     );
     assert!(
         up_stdout.contains("m20261215_000001_initial_schema: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000002_apply_orchestration: Applied"),
         "up_stdout: {up_stdout}"
     );
 
@@ -3826,4 +3830,328 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         status_stdout.contains("m20261215_000001_initial_schema: Applied"),
         "status_stdout: {status_stdout}"
     );
+    assert!(
+        status_stdout.contains("m20261215_000002_apply_orchestration: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+}
+
+#[test]
+fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_privacy() {
+    let tmp = TempDirGuard::new("hunt-cli-apply-orchestration");
+    let ui_dir = tmp.path.join("ui");
+    let live_db = tmp.path.join("live.db");
+    let pages_out = tmp.path.join("pages-out");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('ok');").expect("js");
+
+    // Seed 1 RecruiterLock-blocked opportunity + 1 clean queued Greenhouse opportunity
+    {
+        let mut store = SqliteStore::open(&live_db).expect("open db");
+        let locked_slug = CompanySlug::parse("locked-quant").expect("slug");
+        store
+            .upsert_company_policy(&CompanyPolicy::new(
+                locked_slug.clone(),
+                None,
+                RecruiterLock::Locked {
+                    channel: RecruiterChannel::AgencyOutreach,
+                    reason: "Active agency representation".to_owned(),
+                },
+            ))
+            .expect("seed recruiter lock");
+
+        let locked_opp = Opportunity {
+            id: OpportunityId::parse("locked-quant-gh-1").expect("id"),
+            company_slug: locked_slug,
+            company_name: "Locked Quant".to_owned(),
+            role: "Rust Core Engineer".to_owned(),
+            req_id: "LQ-1".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: String::new(),
+            url: "https://boards.greenhouse.io/lockedquant/jobs/1".to_owned(),
+            wave: "Apply Test".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "Should be blocked by RecruiterLock".to_owned(),
+        };
+        store.upsert_opportunity(&locked_opp).expect("seed locked");
+
+        let clean_opp = Opportunity {
+            id: OpportunityId::parse("clean-systems-gh-2").expect("id"),
+            company_slug: CompanySlug::parse("clean-systems").expect("slug"),
+            company_name: "Clean Systems".to_owned(),
+            role: "Senior Rust Systems Engineer".to_owned(),
+            req_id: "CS-2".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: String::new(),
+            url: "https://boards.greenhouse.io/cleansystems/jobs/2".to_owned(),
+            wave: "Apply Test".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "Clean queued role".to_owned(),
+        };
+        store.upsert_opportunity(&clean_opp).expect("seed clean");
+    }
+
+    let handle = start_local_server(LocalServerConfig::new(
+        live_db.clone(),
+        Some(ui_dir.clone()),
+        0,
+    ))
+    .expect("start live server");
+    let addr = handle.addr();
+
+    // 1. GET / PUT /api/apply/profile (local-only profile.local.json alongside DB)
+    let (s_p0, b_p0) = tcp_http_request(
+        addr,
+        "GET /api/apply/profile HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_p0, 200);
+    let p0: serde_json::Value = serde_json::from_str(&b_p0).expect("profile0");
+    assert_eq!(p0["configured"], serde_json::json!(false));
+
+    let (s_p_bad, _) = http_json_with_method(
+        addr,
+        "PUT",
+        "/api/apply/profile",
+        &serde_json::json!(["not-an-object"]),
+    );
+    assert_eq!(s_p_bad, 400);
+
+    let profile_sentinel = "LOCAL_ONLY_APPLY_PROFILE_SENTINEL_7391";
+    let (s_p_ok, p_saved) = http_json_with_method(
+        addr,
+        "PUT",
+        "/api/apply/profile",
+        &serde_json::json!({
+            "first_name": "Alex",
+            "last_name": profile_sentinel,
+            "email": "candidate@example.test",
+            "location": "US Remote",
+            "work_authorized": true,
+            "requires_sponsorship": false
+        }),
+    );
+    assert_eq!(s_p_ok, 200);
+    assert_eq!(p_saved["configured"], serde_json::json!(true));
+    assert_eq!(
+        p_saved["profile"]["last_name"],
+        serde_json::json!(profile_sentinel)
+    );
+    assert!(tmp.path.join("profile.local.json").is_file());
+
+    // 2. POST /api/apply/runs validation (400 on empty ids or bad mode)
+    let (s_bad_empty, _) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({ "opportunity_ids": [], "mode": "dry_run" }),
+    );
+    assert_eq!(s_bad_empty, 400);
+
+    let (s_bad_mode, _) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({ "opportunity_ids": ["clean-systems-gh-2"], "mode": "yolo" }),
+    );
+    assert_eq!(s_bad_mode, 400);
+
+    // 3. POST /api/apply/runs enforces RecruiterLock -> preflight_blocked while clean opp stays pending
+    let (s_create, created) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({
+            "opportunity_ids": ["locked-quant-gh-1", "clean-systems-gh-2"],
+            "mode": "dry_run"
+        }),
+    );
+    assert_eq!(s_create, 201);
+    let run_id = created["run"]["id"].as_str().expect("run id").to_owned();
+    let items = created["run"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+
+    let locked_item = items
+        .iter()
+        .find(|i| i["opportunity_id"] == serde_json::json!("locked-quant-gh-1"))
+        .expect("locked item");
+    assert_eq!(
+        locked_item["status"],
+        serde_json::json!("preflight_blocked")
+    );
+    assert!(locked_item["last_message"]
+        .as_str()
+        .expect("msg")
+        .contains("Pre-flight policy block"));
+
+    let clean_item = items
+        .iter()
+        .find(|i| i["opportunity_id"] == serde_json::json!("clean-systems-gh-2"))
+        .expect("clean item");
+    assert_eq!(clean_item["status"], serde_json::json!("pending"));
+    let clean_item_id = clean_item["id"].as_str().expect("clean item id").to_owned();
+
+    // 4. POST /api/apply/runs/<id>/start executes real python3 apply_runner.py in dry_run mode
+    let (s_start, started) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{run_id}/start"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_start, 200, "start response: {started}");
+    assert_eq!(started["launched"], serde_json::json!(true));
+    assert_eq!(started["run"]["id"], serde_json::json!(run_id));
+
+    // 5. POST /api/apply/runs/<id>/provide-code validates code (400/404) & persists valid code
+    let (s_code_bad, _) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{run_id}/provide-code"),
+        &serde_json::json!({ "item_id": clean_item_id, "code": "!!" }),
+    );
+    assert_eq!(s_code_bad, 400);
+
+    let (s_code_404, _) = post_json_http(
+        addr,
+        "/api/apply/runs/missing-run-404/provide-code",
+        &serde_json::json!({ "item_id": clean_item_id, "code": "A7K9P2M4" }),
+    );
+    assert_eq!(s_code_404, 404);
+
+    let code_sentinel = "Z9X8C7V6";
+    let (s_code_ok, code_resp) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{run_id}/provide-code"),
+        &serde_json::json!({ "item_id": clean_item_id, "code": code_sentinel }),
+    );
+    assert_eq!(s_code_ok, 200, "provide-code response: {code_resp}");
+
+    // 6. GET /api/apply/runs returns runs, capabilities, and local-only storage_notice
+    let (s_list, b_list) = tcp_http_request(
+        addr,
+        "GET /api/apply/runs HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_list, 200);
+    let list_json: serde_json::Value = serde_json::from_str(&b_list).expect("runs list");
+    assert_eq!(list_json["runs"].as_array().expect("runs").len(), 1);
+    assert_eq!(
+        list_json["capabilities"]["profile_configured"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        list_json["storage_notice"],
+        serde_json::json!(
+            "Local-only SQLite + ~/.hunt-os/profile.local.json — never exported to public GitHub Pages"
+        )
+    );
+
+    // 7. CRITICAL PRIVACY INVARIANT: `hunt publish-pages` exports ZERO text from apply_runs,
+    //    apply_run_items, provided_code, or profile.local.json!
+    let publish = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            live_db.to_str().expect("utf8 db"),
+            "--out",
+            pages_out.to_str().expect("utf8 out"),
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+        ])
+        .output()
+        .expect("run hunt publish-pages");
+    assert!(
+        publish.status.success(),
+        "publish-pages failed: {}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    for rel in [
+        "applications.json",
+        "stats.json",
+        "data/applications.json",
+        "data/stats.json",
+        "index.html",
+    ] {
+        let content = fs::read_to_string(pages_out.join(rel)).expect("read published file");
+        for forbidden in [
+            profile_sentinel,
+            code_sentinel,
+            run_id.as_str(),
+            "apply_runs",
+            "apply_run_items",
+            "profile.local.json",
+        ] {
+            assert!(
+                !content.contains(forbidden),
+                "published file {rel} leaked private apply sentinel '{forbidden}'!"
+            );
+        }
+    }
+
+    // 8. POST /api/apply/runs/<id>/cancel cancels cleanly (200) and 404 on unknown
+    let (s_cancel_404, _) = post_json_http(
+        addr,
+        "/api/apply/runs/missing-run-404/cancel",
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_cancel_404, 404);
+
+    let (s_cancel_ok, cancel_json) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{run_id}/cancel"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_cancel_ok, 200);
+    assert_eq!(cancel_json["run"]["status"], serde_json::json!("cancelled"));
+
+    handle.shutdown();
+
+    // 9. Verify --demo mode seeds 1 synthetic demo apply run with 4 actionable states + provide-code resume
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let demo_addr = demo_handle.addr();
+
+    let (s_dr, b_dr) = tcp_http_request(
+        demo_addr,
+        "GET /api/apply/runs HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_dr, 200);
+    let dr_json: serde_json::Value = serde_json::from_str(&b_dr).expect("demo runs");
+    let demo_runs = dr_json["runs"].as_array().expect("demo runs arr");
+    assert_eq!(demo_runs.len(), 1);
+    assert_eq!(demo_runs[0]["id"], serde_json::json!("demo-apply-run-01"));
+    assert_eq!(demo_runs[0]["items"].as_array().expect("items").len(), 4);
+
+    let (s_demo_code, demo_code_json) = post_json_http(
+        demo_addr,
+        "/api/apply/runs/demo-apply-run-01/provide-code",
+        &serde_json::json!({ "item_id": "demo-apply-item-3", "code": "DEMO1234" }),
+    );
+    assert_eq!(s_demo_code, 200);
+    let resumed_item = demo_code_json["run"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|i| i["id"] == serde_json::json!("demo-apply-item-3"))
+        .expect("item 3");
+    assert_eq!(resumed_item["status"], serde_json::json!("confirmed"));
+    demo_handle.shutdown();
 }

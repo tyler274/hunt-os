@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,12 +24,13 @@ use hunt_domain::{
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, Assessment, AssessmentKind,
-    AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical,
-    BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
-    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
-    PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage,
-    SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
+    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyItemUpdate,
+    ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind, AssessmentPatch,
+    AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical, BrowserScriptFilter,
+    CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea, NewBrowserScript,
+    NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage, SwarmMessageRole,
+    TrackerApplicationRow, TrackerLedgerFile,
 };
 use serde_json::{json, Value};
 
@@ -42,6 +43,11 @@ use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED
 static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static PRACTICE_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static SWARM_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static APPLY_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static APPLY_CAPABILITIES_CACHE: OnceLock<(bool, bool)> = OnceLock::new();
+const APPLY_DRY_RUN_TIMEOUT: Duration = Duration::from_secs(30);
+const APPLY_STORAGE_NOTICE: &str =
+    "Local-only SQLite + ~/.hunt-os/profile.local.json — never exported to public GitHub Pages";
 const PRACTICE_CASE_TIMEOUT: Duration = Duration::from_secs(5);
 const PRACTICE_COMPILE_TIMEOUT: Duration = Duration::from_secs(15);
 const SWARM_LS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -529,6 +535,43 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
                 return api_delete_b2b_lead(config, &lead_id);
             }
         }
+    }
+
+    if raw_path == "/api/apply/runs" && req.method == "GET" {
+        return api_list_apply_runs(config);
+    }
+
+    if raw_path == "/api/apply/runs" && req.method == "POST" {
+        return api_create_apply_run(config, &req.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/apply/runs/") {
+        if let Some(id_segment) = rest.strip_suffix("/start") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let run_id = percent_decode(id_segment);
+                return api_start_apply_run(config, &run_id);
+            }
+        }
+        if let Some(id_segment) = rest.strip_suffix("/provide-code") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let run_id = percent_decode(id_segment);
+                return api_provide_apply_code(config, &run_id, &req.body);
+            }
+        }
+        if let Some(id_segment) = rest.strip_suffix("/cancel") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let run_id = percent_decode(id_segment);
+                return api_cancel_apply_run(config, &run_id);
+            }
+        }
+    }
+
+    if raw_path == "/api/apply/profile" && req.method == "GET" {
+        return api_get_apply_profile(config);
+    }
+
+    if raw_path == "/api/apply/profile" && req.method == "PUT" {
+        return api_put_apply_profile(config, &req.body);
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/practice/problems/") {
@@ -4998,6 +5041,626 @@ fn build_b2b_pitch_draft(lead: &B2bLead, custom_focus: Option<&str>) -> (String,
     );
 
     (subject, body)
+}
+
+fn resolve_apply_profile_path(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("profile.local.json")
+}
+
+fn resolve_apply_orchestrator_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("HUNT_ORCHESTRATOR_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let candidate = Path::new(trimmed);
+            if candidate
+                .join("hunt_orchestrator/apply_runner.py")
+                .is_file()
+            {
+                return fs::canonicalize(candidate).ok();
+            }
+        }
+    }
+    [
+        Path::new("orchestrator"),
+        Path::new("../orchestrator"),
+        Path::new("../../orchestrator"),
+        Path::new("../../../orchestrator"),
+    ]
+    .into_iter()
+    .find(|p| p.join("hunt_orchestrator/apply_runner.py").is_file())
+    .and_then(|p| fs::canonicalize(p).ok())
+}
+
+fn probe_python_and_playwright() -> (bool, bool) {
+    *APPLY_CAPABILITIES_CACHE.get_or_init(|| {
+        let output = ProcessCommand::new("python3")
+            .args([
+                "-c",
+                "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('playwright') else 42)",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match output {
+            Ok(st) if st.success() => (true, true),
+            Ok(st) if st.code() == Some(42) => (true, false),
+            Ok(_) => (true, false),
+            Err(_) => (false, false),
+        }
+    })
+}
+
+fn load_apply_profile_json(profile_path: &Path) -> (bool, Value) {
+    let Ok(raw) = fs::read_to_string(profile_path) else {
+        return (false, json!({}));
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Object(map)) => {
+            let configured = map.values().any(|v| match v {
+                Value::String(s) => !s.trim().is_empty(),
+                Value::Bool(_) | Value::Number(_) => true,
+                _ => false,
+            });
+            (configured, Value::Object(map))
+        }
+        _ => (false, json!({})),
+    }
+}
+
+fn api_list_apply_runs(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let runs = match store.list_apply_runs() {
+        Ok(r) => r,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let verified_answers_count = store
+        .list_candidate_answers(None, Some(AnswerStatus::Verified))
+        .map_or(0, |(_, summary)| summary.verified);
+    let profile_path = resolve_apply_profile_path(&config.db_path);
+    let (profile_configured, _) = load_apply_profile_json(&profile_path);
+    let (python_available, playwright_available) = if config.demo_info.is_some() {
+        (true, false)
+    } else {
+        probe_python_and_playwright()
+    };
+    let resume_dir = resolve_live_resume_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    HttpResponse::json_ok(&json!({
+        "runs": runs,
+        "capabilities": {
+            "playwright_available": playwright_available,
+            "python_available": python_available,
+            "profile_configured": profile_configured,
+            "verified_answers_count": verified_answers_count,
+            "resume_dir": resume_dir
+        },
+        "storage_notice": APPLY_STORAGE_NOTICE
+    }))
+}
+
+fn api_create_apply_run(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let Some(raw_ids) = parsed.get("opportunity_ids").and_then(Value::as_array) else {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "field 'opportunity_ids' must be a non-empty array of strings",
+        );
+    };
+    let mut unique_ids = Vec::new();
+    for entry in raw_ids {
+        let Some(s) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "every entry in 'opportunity_ids' must be a non-empty string",
+            );
+        };
+        if !unique_ids.iter().any(|existing: &String| existing == s) {
+            unique_ids.push(s.to_owned());
+        }
+    }
+    if unique_ids.is_empty() {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "field 'opportunity_ids' must contain at least one opportunity id",
+        );
+    }
+
+    let mode = match parsed.get("mode") {
+        None | Some(Value::Null) => ApplyMode::DryRun,
+        Some(Value::String(raw)) => match ApplyMode::parse(raw) {
+            Ok(m) => m,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'mode' must be a string");
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let seq = APPLY_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let run_id = format!("apply-{seq}-{nanos}");
+    let resume_dir = resolve_live_resume_dir();
+    let explicit_resume_dir_env = std::env::var("HUNT_RESUME_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+
+    let mut items = Vec::with_capacity(unique_ids.len());
+    for (idx, opp_id_raw) in unique_ids.iter().enumerate() {
+        let opp_id = match OpportunityId::parse(opp_id_raw) {
+            Ok(id) => id,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        };
+        let opp = match store.get_opportunity(&opp_id) {
+            Ok(o) => o,
+            Err(StoreError::NotFound(_)) => {
+                return HttpResponse::json_error(
+                    404,
+                    "Not Found",
+                    format!("opportunity '{opp_id}' not found"),
+                );
+            }
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+            }
+        };
+
+        let mut status = ApplyItemStatus::Pending;
+        let mut last_message = "Pre-flight safety checks passed.".to_owned();
+        let mut resolved_resume_path = opp.resume.trim().to_owned();
+
+        // Single-owner Rust Pre-Flight Safety Gate:
+        // 1. Company policy (RecruiterLock, 30-day RollingCap, DuplicateOpportunity)
+        match store.check_submission_policy(&opp.company_slug, &opp.id) {
+            Ok(()) => {}
+            Err(StoreError::Policy(violation)) => {
+                status = ApplyItemStatus::PreflightBlocked;
+                last_message = format!("Pre-flight policy block: {violation}");
+            }
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+            }
+        }
+
+        // 2. Duplicate already-submitted guard when no company policy already blocked it
+        if status == ApplyItemStatus::Pending
+            && matches!(
+                opp.status,
+                ApplicationStatus::Submitted
+                    | ApplicationStatus::Interview
+                    | ApplicationStatus::PriorActive
+            )
+        {
+            status = ApplyItemStatus::PreflightBlocked;
+            last_message = format!(
+                "Pre-flight duplicate guard: opportunity is already tracked as '{}'",
+                opp.status.as_tracker_str()
+            );
+        }
+
+        // 3. Resume path resolution & 1-page PDF hard gate when resume directory is present
+        if status == ApplyItemStatus::Pending && !resolved_resume_path.is_empty() {
+            if let Some(ref dir) = resume_dir {
+                if !is_safe_resume_filename(&resolved_resume_path) {
+                    status = ApplyItemStatus::PreflightBlocked;
+                    last_message = format!(
+                        "Pre-flight resume block: unsafe resume filename '{resolved_resume_path}'"
+                    );
+                } else {
+                    let candidate = dir.join(&resolved_resume_path);
+                    match fs::canonicalize(&candidate) {
+                        Ok(canon) if canon.starts_with(dir) && canon.is_file() => {
+                            match inspect_pdf_file(&canon) {
+                                Ok(inspection) => {
+                                    let defects = collect_resume_defects(&inspection.report);
+                                    if defects.is_empty() {
+                                        resolved_resume_path = canon.display().to_string();
+                                    } else {
+                                        status = ApplyItemStatus::PreflightBlocked;
+                                        last_message = format!(
+                                            "Pre-flight 1-page resume gate failed: {}",
+                                            defects.join("; ")
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    status = ApplyItemStatus::PreflightBlocked;
+                                    last_message =
+                                        format!("Pre-flight resume inspection failed: {err}");
+                                }
+                            }
+                        }
+                        _ if explicit_resume_dir_env => {
+                            status = ApplyItemStatus::PreflightBlocked;
+                            last_message = format!(
+                                "Pre-flight resume missing under HUNT_RESUME_DIR: '{resolved_resume_path}'"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        items.push(ApplyRunItem {
+            id: format!("{run_id}-item-{}", idx + 1),
+            run_id: run_id.clone(),
+            opportunity_id: opp.id.as_str().to_owned(),
+            company: opp.company_name.clone(),
+            role: opp.role.clone(),
+            ats: opp.ats.as_str().to_ascii_lowercase(),
+            apply_url: opp.url.clone(),
+            resume_path: resolved_resume_path,
+            status,
+            missing_questions: Vec::new(),
+            provided_code: None,
+            confirmation_url: None,
+            last_message,
+            updated_at: String::new(),
+        });
+    }
+
+    match store.create_apply_run(&run_id, mode, &items) {
+        Ok(created) => HttpResponse::json(201, "Created", &json!({ "run": created })),
+        Err(StoreError::InvalidApplyRun(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn spawn_apply_runner_process(
+    config: &LocalServerConfig,
+    run_id: &str,
+    mode: ApplyMode,
+    provide_code: Option<(&str, &str)>,
+) -> Result<bool, String> {
+    let Some(orch_dir) = resolve_apply_orchestrator_dir() else {
+        return Err("orchestrator/hunt_orchestrator/apply_runner.py not found".to_owned());
+    };
+    let profile_path = resolve_apply_profile_path(&config.db_path);
+    let resume_dir = resolve_live_resume_dir();
+
+    let mut cmd = ProcessCommand::new("python3");
+    cmd.args(["-m", "hunt_orchestrator.apply_runner"])
+        .arg("--db")
+        .arg(&config.db_path)
+        .arg("--run-id")
+        .arg(run_id)
+        .arg("--mode")
+        .arg(mode.as_str())
+        .arg("--profile")
+        .arg(&profile_path)
+        .env("PYTHONPATH", &orch_dir)
+        .stdin(Stdio::null());
+
+    if let Some(ref dir) = resume_dir {
+        cmd.arg("--resume-dir").arg(dir);
+    }
+    if let Some((item_id, code)) = provide_code {
+        cmd.args(["--provide-code", item_id, code]);
+    }
+
+    if mode == ApplyMode::DryRun {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| format!("failed to launch python3 apply_runner: {err}"))?;
+        let deadline = Instant::now() + APPLY_DRY_RUN_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        return Ok(true);
+                    }
+                    let mut stderr_buf = String::new();
+                    if let Some(mut err_pipe) = child.stderr.take() {
+                        let _ = err_pipe.read_to_string(&mut stderr_buf);
+                    }
+                    return Err(format!(
+                        "apply_runner dry_run exited with status {:?}: {}",
+                        status.code(),
+                        stderr_buf.trim()
+                    ));
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("apply_runner dry_run timed out".to_owned());
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("error waiting for apply_runner: {err}"));
+                }
+            }
+        }
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let _child = cmd
+            .spawn()
+            .map_err(|err| format!("failed to spawn python3 apply_runner: {err}"))?;
+        Ok(true)
+    }
+}
+
+fn api_start_apply_run(config: &LocalServerConfig, run_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let existing = match store.get_apply_run(run_id) {
+        Ok(r) => r,
+        Err(StoreError::ApplyRunNotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("apply run '{run_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    if config.demo_info.is_some() {
+        let pending_items: Vec<ApplyRunItem> = existing
+            .items
+            .iter()
+            .filter(|i| i.status == ApplyItemStatus::Pending)
+            .cloned()
+            .collect();
+        let mut latest = existing;
+        for (idx, item) in pending_items.iter().enumerate() {
+            let update = match idx {
+                0 => ApplyItemUpdate {
+                    status: ApplyItemStatus::Confirmed,
+                    missing_questions: Some(Vec::new()),
+                    confirmation_url: Some(format!(
+                        "https://example.org/jobs/{}/confirmation",
+                        item.opportunity_id
+                    )),
+                    clear_provided_code: true,
+                    last_message: "Demo simulation: pre-flight clean, application confirmed."
+                        .to_owned(),
+                },
+                1 => ApplyItemUpdate {
+                    status: ApplyItemStatus::NeedsInput,
+                    missing_questions: Some(vec![
+                        "What is your earliest available start date and notice period?".to_owned(),
+                    ]),
+                    confirmation_url: None,
+                    clear_provided_code: false,
+                    last_message:
+                        "Demo simulation: paused on unverified question — add to Answer Vault."
+                            .to_owned(),
+                },
+                2 => ApplyItemUpdate {
+                    status: ApplyItemStatus::CodeRequired,
+                    missing_questions: Some(Vec::new()),
+                    confirmation_url: None,
+                    clear_provided_code: false,
+                    last_message:
+                        "Demo simulation: awaiting 8-character email security code to resume."
+                            .to_owned(),
+                },
+                _ => ApplyItemUpdate {
+                    status: ApplyItemStatus::Drafted,
+                    missing_questions: Some(Vec::new()),
+                    confirmation_url: None,
+                    clear_provided_code: false,
+                    last_message: "Demo simulation: draft filled and paused before Submit."
+                        .to_owned(),
+                },
+            };
+            latest = match store.update_apply_item(run_id, &item.id, &update) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+                }
+            };
+        }
+        return HttpResponse::json_ok(&json!({ "run": latest, "launched": true }));
+    }
+
+    // Live mode: mark running before launching subprocess
+    if let Err(err) = store.update_apply_run_status(run_id, ApplyRunStatus::Running) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+    let mode = existing.run.mode;
+    drop(store);
+
+    if let Err(err) = spawn_apply_runner_process(config, run_id, mode, None) {
+        if let Ok(mut fallback_store) = SqliteStore::open(&config.db_path) {
+            let _ = fallback_store.update_apply_run_status(run_id, ApplyRunStatus::Failed);
+        }
+        return HttpResponse::json_error(500, "Internal Server Error", err);
+    }
+
+    let refreshed_store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match refreshed_store.get_apply_run(run_id) {
+        Ok(run) => HttpResponse::json_ok(&json!({ "run": run, "launched": true })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_provide_apply_code(config: &LocalServerConfig, run_id: &str, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+    let item_id = match required_non_empty_str(&parsed, "item_id") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let code = match required_non_empty_str(&parsed, "code") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let updated = match store.set_apply_item_code(run_id, &item_id, &code) {
+        Ok(r) => r,
+        Err(StoreError::ApplyRunNotFound(_)) | Err(StoreError::ApplyRunItemNotFound { .. }) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("apply run '{run_id}' or item '{item_id}' not found"),
+            );
+        }
+        Err(StoreError::InvalidApplyRun(msg)) => {
+            return HttpResponse::json_error(400, "Bad Request", msg);
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    if config.demo_info.is_some() {
+        let update = ApplyItemUpdate {
+            status: ApplyItemStatus::Confirmed,
+            missing_questions: None,
+            confirmation_url: Some(format!("https://example.org/confirmation/{item_id}")),
+            clear_provided_code: true,
+            last_message: "Security code accepted in demo mode; application confirmed.".to_owned(),
+        };
+        return match store.update_apply_item(run_id, &item_id, &update) {
+            Ok(confirmed_run) => HttpResponse::json_ok(&json!({ "run": confirmed_run })),
+            Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+        };
+    }
+
+    let mode = updated.run.mode;
+    drop(store);
+    if resolve_apply_orchestrator_dir().is_some() {
+        let _ = spawn_apply_runner_process(config, run_id, mode, Some((&item_id, &code)));
+    }
+
+    let refreshed_store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match refreshed_store.get_apply_run(run_id) {
+        Ok(run) => HttpResponse::json_ok(&json!({ "run": run })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_cancel_apply_run(config: &LocalServerConfig, run_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.cancel_apply_run(run_id) {
+        Ok(run) => HttpResponse::json_ok(&json!({ "run": run })),
+        Err(StoreError::ApplyRunNotFound(_)) => {
+            HttpResponse::json_error(404, "Not Found", format!("apply run '{run_id}' not found"))
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_get_apply_profile(config: &LocalServerConfig) -> HttpResponse {
+    let profile_path = resolve_apply_profile_path(&config.db_path);
+    let (configured, profile) = load_apply_profile_json(&profile_path);
+    HttpResponse::json_ok(&json!({
+        "configured": configured,
+        "profile": profile
+    }))
+}
+
+fn api_put_apply_profile(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+    let profile_obj = match parsed {
+        Value::Object(mut top) => match top.remove("profile") {
+            Some(Value::Object(nested)) => Value::Object(nested),
+            Some(_) => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    "field 'profile' must be a JSON object",
+                );
+            }
+            None => Value::Object(top),
+        },
+        _ => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "profile payload must be a JSON object",
+            );
+        }
+    };
+
+    let profile_path = resolve_apply_profile_path(&config.db_path);
+    if let Some(parent) = profile_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                return HttpResponse::json_error(
+                    500,
+                    "Internal Server Error",
+                    format!("failed to create profile directory: {err}"),
+                );
+            }
+        }
+    }
+    let serialized = match serde_json::to_string_pretty(&profile_obj) {
+        Ok(s) => format!("{s}\n"),
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if let Err(err) = fs::write(&profile_path, serialized) {
+        return HttpResponse::json_error(
+            500,
+            "Internal Server Error",
+            format!("failed to save local profile: {err}"),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o600));
+    }
+
+    let (configured, saved) = load_apply_profile_json(&profile_path);
+    HttpResponse::json_ok(&json!({
+        "configured": configured,
+        "profile": saved
+    }))
 }
 
 #[cfg(test)]
