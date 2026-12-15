@@ -1871,6 +1871,151 @@ td.col-action { text-align: right; white-space: nowrap; }
   cursor: pointer;
 }
 
+/* Reusable Candidate Answer Vault */
+.answers-card { display: flex; flex-direction: column; gap: 12px; }
+.answers-live-wrap { display: flex; flex-direction: column; gap: 12px; }
+
+.answers-stats-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.answers-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.answers-create-form {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(245, 196, 81, 0.36);
+  background: linear-gradient(180deg, rgba(245, 196, 81, 0.06), var(--surface-alt));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.answers-create-form h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.answers-form-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) 170px 160px;
+  gap: 10px;
+}
+
+.answers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
+}
+
+.answer-card {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.answer-card.is-verified {
+  border-color: rgba(16, 185, 129, 0.4);
+  box-shadow: inset 3px 0 0 0 var(--c-submitted);
+}
+
+.answer-card.is-needs_input {
+  border-color: rgba(245, 196, 81, 0.42);
+  box-shadow: inset 3px 0 0 0 var(--c-gold);
+}
+
+.answer-card.is-skip_always {
+  border-color: var(--border);
+  box-shadow: inset 3px 0 0 0 var(--c-queued);
+}
+
+.answer-status-verified {
+  background: var(--c-submitted-soft);
+  color: var(--c-submitted);
+  border: 1px solid rgba(16, 185, 129, 0.48);
+}
+
+.answer-status-needs_input {
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+  border: 1px solid rgba(245, 196, 81, 0.48);
+}
+
+.answer-status-skip_always {
+  background: var(--c-queued-soft);
+  color: var(--muted);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+}
+
+.answer-pattern {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.answer-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.answer-placeholder {
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--c-gold);
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px dashed rgba(245, 196, 81, 0.42);
+  background: rgba(245, 196, 81, 0.05);
+}
+
+.answer-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.answer-inline-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--c-declined);
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--c-declined-soft);
+  border-color: var(--c-declined);
+}
+
 /* B2B Contracts */
 .contracts-strip { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .contracts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
@@ -1999,4 +2144,7 @@ td.col-action { text-align: right; white-space: nowrap; }
   .browser-layout { grid-template-columns: 1fr; }
   .swarm-workspace { grid-template-columns: 1fr; }
   .swarm-improve-grid { grid-template-columns: 1fr; }
+  .answers-form-grid { grid-template-columns: 1fr; }
+  .answers-grid { grid-template-columns: 1fr; }
+  .answer-inline-grid { grid-template-columns: 1fr; }
 }

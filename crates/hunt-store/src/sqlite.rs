@@ -175,6 +175,128 @@ CREATE INDEX IF NOT EXISTS idx_self_improvement_proposals_seq
     ON self_improvement_proposals (seq DESC);
 "#;
 
+const CANDIDATE_ANSWERS_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS candidate_answers (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    question_pattern TEXT NOT NULL,
+    answer_text TEXT NOT NULL,
+    status TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_candidate_answers_category_status
+    ON candidate_answers (category, status);
+"#;
+
+/// Category grouping for reusable local-only candidate ATS answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerCategory {
+    Engineering,
+    Compliance,
+    Compensation,
+    Relocation,
+    Accreditation,
+    Motivation,
+    Custom,
+}
+
+impl AnswerCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Engineering => "engineering",
+            Self::Compliance => "compliance",
+            Self::Compensation => "compensation",
+            Self::Relocation => "relocation",
+            Self::Accreditation => "accreditation",
+            Self::Motivation => "motivation",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "engineering" => Ok(Self::Engineering),
+            "compliance" => Ok(Self::Compliance),
+            "compensation" => Ok(Self::Compensation),
+            "relocation" => Ok(Self::Relocation),
+            "accreditation" => Ok(Self::Accreditation),
+            "motivation" => Ok(Self::Motivation),
+            "custom" => Ok(Self::Custom),
+            other => Err(StoreError::InvalidCandidateAnswer(format!(
+                "invalid answer category '{other}'; expected engineering, compliance, compensation, relocation, accreditation, motivation, or custom"
+            ))),
+        }
+    }
+}
+
+/// Verification state of a reusable candidate answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerStatus {
+    Verified,
+    NeedsInput,
+    SkipAlways,
+}
+
+impl AnswerStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::NeedsInput => "needs_input",
+            Self::SkipAlways => "skip_always",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "verified" => Ok(Self::Verified),
+            "needs_input" => Ok(Self::NeedsInput),
+            "skip_always" => Ok(Self::SkipAlways),
+            other => Err(StoreError::InvalidCandidateAnswer(format!(
+                "invalid answer status '{other}'; expected verified, needs_input, or skip_always"
+            ))),
+        }
+    }
+}
+
+/// Local-only reusable candidate answer record stored strictly in SQLite (never exported publicly).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateAnswer {
+    pub id: String,
+    pub category: AnswerCategory,
+    pub question_pattern: String,
+    pub answer_text: String,
+    pub status: AnswerStatus,
+    pub notes: String,
+    pub hit_count: u32,
+    pub updated_at: String,
+}
+
+/// Partial update patch for `SqliteStore::update_candidate_answer`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateAnswerPatch {
+    pub category: Option<AnswerCategory>,
+    pub question_pattern: Option<String>,
+    pub answer_text: Option<String>,
+    pub status: Option<AnswerStatus>,
+    pub notes: Option<String>,
+    pub hit_count: Option<u32>,
+    pub updated_at: Option<String>,
+}
+
+/// Aggregate vault counters returned alongside `GET /api/answers`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerSummary {
+    pub total: usize,
+    pub verified: usize,
+    pub needs_input: usize,
+    pub skip_always: usize,
+}
+
 /// Speaker role for persisted Swarm Co-Pilot chat transcript rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -579,6 +701,9 @@ impl SqliteStore {
             .map_err(StoreError::Sqlite)?;
         self.conn
             .execute_batch(SWARM_HUB_TABLES)
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute_batch(CANDIDATE_ANSWERS_TABLES)
             .map_err(StoreError::Sqlite)?;
         Ok(())
     }
@@ -1598,6 +1723,432 @@ impl SqliteStore {
         Ok(out)
     }
 
+    /// Seeds the 15 highest-frequency recurring ATS question templates when `candidate_answers`
+    /// is empty (idempotent: zero-PII, blank `answer_text`, `status = NeedsInput`).
+    pub fn seed_default_candidate_answers_if_empty(&mut self) -> Result<usize, StoreError> {
+        let existing: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM candidate_answers", [], |row| {
+                row.get(0)
+            })
+            .map_err(StoreError::Sqlite)?;
+        if existing > 0 {
+            return Ok(0);
+        }
+
+        let updated_at = format!("{}T00:00:00Z", today_iso_utc());
+        let templates: [(&str, AnswerCategory, &str, &str, u32); 15] = [
+            (
+                "preferred_programming_language",
+                AnswerCategory::Engineering,
+                "What is your primary/preferred programming language for technical interviews and production systems?",
+                "Used on technical screening & ATS skill questionnaires.",
+                16,
+            ),
+            (
+                "relocation_target_cities",
+                AnswerCategory::Relocation,
+                "Which cities/regions are you open to relocating or commuting to, and do you require relocation assistance?",
+                "Frequently asked on Workday, Greenhouse, and Ashby hybrid/onsite roles.",
+                15,
+            ),
+            (
+                "compensation_strategy",
+                AnswerCategory::Compensation,
+                "What are your base salary / total compensation expectations or B2B hourly consulting rate range?",
+                "Keep concise range or negotiation framing; swarm pauses if blank.",
+                15,
+            ),
+            (
+                "itar_ear_us_person",
+                AnswerCategory::Compliance,
+                "Are you a U.S. Person as defined by ITAR/EAR export control regulations?",
+                "Common across aerospace, defense, robotics, and silicon employers.",
+                14,
+            ),
+            (
+                "notice_period_and_earliest_start",
+                AnswerCategory::Relocation,
+                "What is your notice period and earliest available start date?",
+                "Appears on almost every Greenhouse, Lever, and Ashby form.",
+                14,
+            ),
+            (
+                "former_federal_contractor_nuance",
+                AnswerCategory::Compliance,
+                "Have you previously worked as a U.S. federal government employee or federal contractor?",
+                "Asked on defense, healthcare, and public-sector Workday portals.",
+                13,
+            ),
+            (
+                "kubernetes_iac_cloud_years",
+                AnswerCategory::Engineering,
+                "How many years of production experience do you have with Kubernetes, Terraform/OpenTofu, and cloud infrastructure?",
+                "Standard quantitative drop-down or short-answer prompt.",
+                13,
+            ),
+            (
+                "top_three_technical_accomplishments",
+                AnswerCategory::Engineering,
+                "Describe your top 2-3 most impactful technical projects or engineering accomplishments.",
+                "Must remain 100% fact-grounded in verified resume/repo evidence.",
+                12,
+            ),
+            (
+                "outside_projects_ip_disclosure",
+                AnswerCategory::Compliance,
+                "Do you maintain open-source or outside engineering projects that should be listed on a prior-inventions schedule?",
+                "Common during onboarding and late-stage ATS compliance steps.",
+                11,
+            ),
+            (
+                "non_compete_and_prior_employers",
+                AnswerCategory::Compliance,
+                "Are you currently bound by any non-compete, non-solicitation, or prior-employer restrictions?",
+                "Frequent on quant, fintech, and enterprise ATS questionnaires.",
+                11,
+            ),
+            (
+                "hipaa_healthcare_regulated_systems",
+                AnswerCategory::Compliance,
+                "Describe your experience building HIPAA / zero-PHI or otherwise regulated clinical/data systems.",
+                "Recurring prompt across health-tech, genomics, and bio-AI roles.",
+                10,
+            ),
+            (
+                "finra_sec_financial_licenses",
+                AnswerCategory::Accreditation,
+                "Do you hold any active FINRA/SEC registrations or securities licenses (or have prior broker-dealer affiliations)?",
+                "Asked by quantitative trading, wealth-tech, and fintech firms.",
+                9,
+            ),
+            (
+                "unreal_engine_and_game_graphics_depth",
+                AnswerCategory::Engineering,
+                "Describe your hands-on depth with GPU compute, Vulkan/WebGPU, shaders, or real-time game engines (Unreal/custom).",
+                "Asked on AAA studio, simulation, and graphics engineering applications.",
+                8,
+            ),
+            (
+                "embedded_firmware_and_rtos_depth",
+                AnswerCategory::Engineering,
+                "Describe your experience with bare-metal/RTOS firmware, FPGA/hardware bring-up, or low-level Linux kernel/drivers.",
+                "Asked on robotics, silicon, aerospace, and hardware-adjacent roles.",
+                7,
+            ),
+            (
+                "why_this_company_framework",
+                AnswerCategory::Motivation,
+                "Why are you interested in this company and team? (Reusable factual framing)",
+                "Template structure for tailoring company-specific motivation answers.",
+                6,
+            ),
+        ];
+
+        for (id, category, pattern, notes, hit_count) in templates {
+            let row = CandidateAnswer {
+                id: id.to_owned(),
+                category,
+                question_pattern: pattern.to_owned(),
+                answer_text: String::new(),
+                status: AnswerStatus::NeedsInput,
+                notes: notes.to_owned(),
+                hit_count,
+                updated_at: updated_at.clone(),
+            };
+            let _ = self.upsert_candidate_answer(&row)?;
+        }
+        Ok(templates.len())
+    }
+
+    /// Lists local-only candidate answers with optional category/status filters plus full-vault
+    /// `AnswerSummary` counters.
+    pub fn list_candidate_answers(
+        &self,
+        category: Option<AnswerCategory>,
+        status: Option<AnswerStatus>,
+    ) -> Result<(Vec<CandidateAnswer>, AnswerSummary), StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
+                FROM candidate_answers
+                ORDER BY hit_count DESC, id ASC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let cat_raw: String = row.get(1)?;
+                let question_pattern: String = row.get(2)?;
+                let answer_text: String = row.get(3)?;
+                let status_raw: String = row.get(4)?;
+                let notes: String = row.get(5)?;
+                let hit_i64: i64 = row.get(6)?;
+                let updated_at: String = row.get(7)?;
+                Ok((
+                    id,
+                    cat_raw,
+                    question_pattern,
+                    answer_text,
+                    status_raw,
+                    notes,
+                    hit_i64,
+                    updated_at,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut summary = AnswerSummary::default();
+        let mut filtered = Vec::new();
+        for item in rows {
+            let (
+                id,
+                cat_raw,
+                question_pattern,
+                answer_text,
+                status_raw,
+                notes,
+                hit_i64,
+                updated_at,
+            ) = item.map_err(StoreError::Sqlite)?;
+            let parsed_cat = AnswerCategory::parse(&cat_raw)?;
+            let parsed_status = AnswerStatus::parse(&status_raw)?;
+            summary.total += 1;
+            match parsed_status {
+                AnswerStatus::Verified => summary.verified += 1,
+                AnswerStatus::NeedsInput => summary.needs_input += 1,
+                AnswerStatus::SkipAlways => summary.skip_always += 1,
+            }
+            if category.is_some_and(|c| c != parsed_cat) {
+                continue;
+            }
+            if status.is_some_and(|s| s != parsed_status) {
+                continue;
+            }
+            filtered.push(CandidateAnswer {
+                id,
+                category: parsed_cat,
+                question_pattern,
+                answer_text,
+                status: parsed_status,
+                notes,
+                hit_count: u32::try_from(hit_i64).unwrap_or(0),
+                updated_at,
+            });
+        }
+        Ok((filtered, summary))
+    }
+
+    /// Loads a single candidate answer by ID (`StoreError::AnswerNotFound` if absent).
+    pub fn get_candidate_answer(&self, id: &str) -> Result<CandidateAnswer, StoreError> {
+        let found = self
+            .conn
+            .query_row(
+                r#"
+                SELECT id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
+                FROM candidate_answers
+                WHERE id = ?1
+                "#,
+                params![id],
+                |row| {
+                    let id: String = row.get(0)?;
+                    let cat_raw: String = row.get(1)?;
+                    let question_pattern: String = row.get(2)?;
+                    let answer_text: String = row.get(3)?;
+                    let status_raw: String = row.get(4)?;
+                    let notes: String = row.get(5)?;
+                    let hit_i64: i64 = row.get(6)?;
+                    let updated_at: String = row.get(7)?;
+                    Ok((
+                        id,
+                        cat_raw,
+                        question_pattern,
+                        answer_text,
+                        status_raw,
+                        notes,
+                        hit_i64,
+                        updated_at,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+
+        match found {
+            Some((
+                id,
+                cat_raw,
+                question_pattern,
+                answer_text,
+                status_raw,
+                notes,
+                hit_i64,
+                updated_at,
+            )) => Ok(CandidateAnswer {
+                id,
+                category: AnswerCategory::parse(&cat_raw)?,
+                question_pattern,
+                answer_text,
+                status: AnswerStatus::parse(&status_raw)?,
+                notes,
+                hit_count: u32::try_from(hit_i64).unwrap_or(0),
+                updated_at,
+            }),
+            None => Err(StoreError::AnswerNotFound(id.to_owned())),
+        }
+    }
+
+    /// Inserts or replaces a local-only `CandidateAnswer`, enforcing domain invariants (non-empty
+    /// `question_pattern`, and non-empty `answer_text` whenever `status == Verified`).
+    pub fn upsert_candidate_answer(
+        &mut self,
+        answer: &CandidateAnswer,
+    ) -> Result<CandidateAnswer, StoreError> {
+        let pattern = answer.question_pattern.trim();
+        validate_candidate_answer_invariants(pattern, &answer.answer_text, answer.status)?;
+
+        let clean_id = slugify_answer_id(if answer.id.trim().is_empty() {
+            pattern
+        } else {
+            &answer.id
+        });
+        if clean_id.is_empty() {
+            return Err(StoreError::InvalidCandidateAnswer(
+                "answer id/question_pattern must contain ASCII alphanumeric characters".to_owned(),
+            ));
+        }
+
+        let updated_at = if answer.updated_at.trim().is_empty() {
+            format!("{}T00:00:00Z", today_iso_utc())
+        } else {
+            answer.updated_at.trim().to_owned()
+        };
+
+        let normalized = CandidateAnswer {
+            id: clean_id,
+            category: answer.category,
+            question_pattern: pattern.to_owned(),
+            answer_text: answer.answer_text.trim().to_owned(),
+            status: answer.status,
+            notes: answer.notes.trim().to_owned(),
+            hit_count: answer.hit_count,
+            updated_at,
+        };
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO candidate_answers (
+                    id, category, question_pattern, answer_text, status, notes, hit_count, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(id) DO UPDATE SET
+                    category = excluded.category,
+                    question_pattern = excluded.question_pattern,
+                    answer_text = excluded.answer_text,
+                    status = excluded.status,
+                    notes = excluded.notes,
+                    hit_count = excluded.hit_count,
+                    updated_at = excluded.updated_at
+                "#,
+                params![
+                    &normalized.id,
+                    normalized.category.as_str(),
+                    &normalized.question_pattern,
+                    &normalized.answer_text,
+                    normalized.status.as_str(),
+                    &normalized.notes,
+                    i64::from(normalized.hit_count),
+                    &normalized.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(normalized)
+    }
+
+    /// Partially updates an existing `CandidateAnswer`, enforcing `Verified => non-empty answer_text`.
+    pub fn update_candidate_answer(
+        &mut self,
+        id: &str,
+        patch: &CandidateAnswerPatch,
+    ) -> Result<CandidateAnswer, StoreError> {
+        let mut current = self.get_candidate_answer(id)?;
+        if let Some(cat) = patch.category {
+            current.category = cat;
+        }
+        if let Some(ref pattern) = patch.question_pattern {
+            current.question_pattern = pattern.trim().to_owned();
+        }
+        if let Some(ref text) = patch.answer_text {
+            current.answer_text = text.trim().to_owned();
+        }
+        if let Some(status) = patch.status {
+            current.status = status;
+        }
+        if let Some(ref notes) = patch.notes {
+            current.notes = notes.trim().to_owned();
+        }
+        if let Some(hits) = patch.hit_count {
+            current.hit_count = hits;
+        }
+        current.updated_at = patch
+            .updated_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}T00:00:00Z", today_iso_utc()));
+
+        validate_candidate_answer_invariants(
+            &current.question_pattern,
+            &current.answer_text,
+            current.status,
+        )?;
+
+        self.conn
+            .execute(
+                r#"
+                UPDATE candidate_answers
+                SET category = ?2,
+                    question_pattern = ?3,
+                    answer_text = ?4,
+                    status = ?5,
+                    notes = ?6,
+                    hit_count = ?7,
+                    updated_at = ?8
+                WHERE id = ?1
+                "#,
+                params![
+                    &current.id,
+                    current.category.as_str(),
+                    &current.question_pattern,
+                    &current.answer_text,
+                    current.status.as_str(),
+                    &current.notes,
+                    i64::from(current.hit_count),
+                    &current.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(current)
+    }
+
+    /// Deletes a candidate answer by ID (`StoreError::AnswerNotFound` if absent).
+    pub fn delete_candidate_answer(&mut self, id: &str) -> Result<(), StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM candidate_answers WHERE id = ?1", params![id])
+            .map_err(StoreError::Sqlite)?;
+        if deleted == 0 {
+            return Err(StoreError::AnswerNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
     pub fn upsert_recruiter_thread(&mut self, thread: &RecruiterThread) -> Result<(), StoreError> {
         let channel_str = serde_json::to_string(&thread.channel).map_err(StoreError::Json)?;
@@ -2580,4 +3131,40 @@ fn slugify_practice_id(raw: &str) -> String {
         }
     }
     out.trim_matches('-').chars().take(64).collect()
+}
+
+fn validate_candidate_answer_invariants(
+    question_pattern: &str,
+    answer_text: &str,
+    status: AnswerStatus,
+) -> Result<(), StoreError> {
+    if question_pattern.trim().is_empty() {
+        return Err(StoreError::InvalidCandidateAnswer(
+            "question_pattern must be non-empty".to_owned(),
+        ));
+    }
+    if status == AnswerStatus::Verified && answer_text.trim().is_empty() {
+        return Err(StoreError::InvalidCandidateAnswer(
+            "answer_text must be non-empty when status is 'verified'".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn slugify_answer_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if (ch == '_' || ch == '-') && !prev_sep && !out.is_empty() {
+            out.push(ch);
+            prev_sep = true;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    out.trim_matches(['_', '-']).chars().take(64).collect()
 }

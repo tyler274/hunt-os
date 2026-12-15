@@ -24,7 +24,8 @@ use hunt_domain::{
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, BrowserScriptFilter, ImprovementTargetArea, NewBrowserScript,
+    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, BrowserScriptFilter,
+    CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea, NewBrowserScript,
     NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase,
     SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage, SwarmMessageRole,
     TrackerApplicationRow, TrackerLedgerFile,
@@ -135,8 +136,9 @@ impl Drop for LocalServerHandle {
 /// Starts the loopback `127.0.0.1:<port>` server in a background thread and returns its bound
 /// address and clean shutdown handle (ideal for tests using `port: 0`).
 pub fn start_local_server(config: LocalServerConfig) -> Result<LocalServerHandle, CliError> {
-    // Validate SQLite DB opens cleanly before binding the listener.
-    let _ = SqliteStore::open(&config.db_path)?;
+    // Validate SQLite DB opens cleanly and seed default zero-PII ATS answer templates if empty.
+    let mut store = SqliteStore::open(&config.db_path)?;
+    let _ = store.seed_default_candidate_answers_if_empty()?;
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = TcpListener::bind(bind_addr).map_err(|err| {
@@ -161,7 +163,8 @@ pub fn start_local_server(config: LocalServerConfig) -> Result<LocalServerHandle
 
 /// Runs the loopback `127.0.0.1:<port>` server on the current thread (used by `hunt serve`).
 pub fn serve_blocking(config: LocalServerConfig) -> Result<(), CliError> {
-    let _ = SqliteStore::open(&config.db_path)?;
+    let mut store = SqliteStore::open(&config.db_path)?;
+    let _ = store.seed_default_candidate_answers_if_empty()?;
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     let listener = TcpListener::bind(bind_addr).map_err(|err| {
         CliError::InvalidArgs(format!("failed to bind loopback {bind_addr}: {err}"))
@@ -451,6 +454,26 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/swarm/self-improve" && req.method == "POST" {
         return api_swarm_self_improve(config, &req.body);
+    }
+
+    if raw_path == "/api/answers" && req.method == "GET" {
+        return api_list_answers(config, query.unwrap_or(""));
+    }
+
+    if raw_path == "/api/answers" && req.method == "POST" {
+        return api_create_answer(config, &req.body);
+    }
+
+    if let Some(id_segment) = raw_path.strip_prefix("/api/answers/") {
+        if !id_segment.is_empty() && !id_segment.contains('/') {
+            let answer_id = percent_decode(id_segment);
+            if req.method == "PATCH" {
+                return api_update_answer(config, &answer_id, &req.body);
+            }
+            if req.method == "DELETE" {
+                return api_delete_answer(config, &answer_id);
+            }
+        }
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/practice/problems/") {
@@ -3900,6 +3923,293 @@ fn truncate_label(raw: &str, max_chars: usize) -> String {
         let mut s: String = cleaned.chars().take(max_chars.saturating_sub(1)).collect();
         s.push('…');
         s
+    }
+}
+
+const ANSWERS_STORAGE_NOTICE: &str =
+    "Local-only SQLite + encrypted Vault — never exported to public GitHub Pages";
+
+fn api_list_answers(config: &LocalServerConfig, query: &str) -> HttpResponse {
+    let params = parse_query_params(query);
+    let category = match params
+        .get("category")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        Some(raw) => match AnswerCategory::parse(raw) {
+            Ok(c) => Some(c),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        None => None,
+    };
+    let status = match params
+        .get("status")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        Some(raw) => match AnswerStatus::parse(raw) {
+            Ok(s) => Some(s),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        None => None,
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let _ = store.seed_default_candidate_answers_if_empty();
+
+    match store.list_candidate_answers(category, status) {
+        Ok((answers, summary)) => HttpResponse::json_ok(&json!({
+            "answers": answers,
+            "summary": summary,
+            "storage_notice": ANSWERS_STORAGE_NOTICE
+        })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_create_answer(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let question_pattern = match required_non_empty_str(&parsed, "question_pattern") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let category_raw = parsed
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom");
+    let category = match AnswerCategory::parse(category_raw) {
+        Ok(c) => c,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let status_raw = parsed
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("needs_input");
+    let status = match AnswerStatus::parse(status_raw) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let answer_text = parsed
+        .get("answer_text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let notes = parsed
+        .get("notes")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let hit_count = parsed
+        .get("hit_count")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1);
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let explicit_id = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let candidate_id = match explicit_id {
+        Some(id) => id,
+        None => {
+            let base = slugify_answer_route_id(&question_pattern);
+            let mut chosen = base.clone();
+            let mut suffix = 2_usize;
+            while store.get_candidate_answer(&chosen).is_ok() {
+                chosen = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            chosen
+        }
+    };
+
+    let row = CandidateAnswer {
+        id: candidate_id,
+        category,
+        question_pattern,
+        answer_text,
+        status,
+        notes,
+        hit_count,
+        updated_at: format!("{}T00:00:00Z", today_iso_utc()),
+    };
+
+    match store.upsert_candidate_answer(&row) {
+        Ok(saved) => HttpResponse::json(201, "Created", &json!({ "answer": saved })),
+        Err(StoreError::InvalidCandidateAnswer(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_update_answer(config: &LocalServerConfig, answer_id: &str, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let category = match parsed.get("category") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match AnswerCategory::parse(raw) {
+            Ok(c) => Some(c),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'category' must be a string",
+            );
+        }
+    };
+
+    let status = match parsed.get("status") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match AnswerStatus::parse(raw) {
+            Ok(s) => Some(s),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'status' must be a string");
+        }
+    };
+
+    let question_pattern = match parsed.get("question_pattern") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'question_pattern' must be a string",
+            );
+        }
+    };
+
+    let answer_text = match parsed.get("answer_text") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'answer_text' must be a string",
+            );
+        }
+    };
+
+    let notes = match parsed.get("notes") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'notes' must be a string");
+        }
+    };
+
+    let hit_count = match parsed.get("hit_count") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'hit_count' must be a non-negative integer",
+            );
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let patch = CandidateAnswerPatch {
+        category,
+        question_pattern,
+        answer_text,
+        status,
+        notes,
+        hit_count,
+        updated_at: Some(format!("{}T00:00:00Z", today_iso_utc())),
+    };
+
+    match store.update_candidate_answer(answer_id, &patch) {
+        Ok(updated) => HttpResponse::json_ok(&json!({ "answer": updated })),
+        Err(StoreError::AnswerNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("candidate answer '{answer_id}' not found"),
+        ),
+        Err(StoreError::InvalidCandidateAnswer(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_delete_answer(config: &LocalServerConfig, answer_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.delete_candidate_answer(answer_id) {
+        Ok(()) => HttpResponse::json_ok(&json!({
+            "deleted": true,
+            "id": answer_id
+        })),
+        Err(StoreError::AnswerNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("candidate answer '{answer_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn slugify_answer_route_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let cleaned: String = out.trim_matches('_').chars().take(56).collect();
+    if cleaned.is_empty() {
+        "custom_answer".to_owned()
+    } else {
+        cleaned
     }
 }
 

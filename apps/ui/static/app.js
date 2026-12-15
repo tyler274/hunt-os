@@ -10,6 +10,7 @@
     'ledger',
     'discover',
     'resumes',
+    'answers',
     'contracts',
     'threads',
     'prep',
@@ -68,6 +69,11 @@
     livePrepPacks: [],
     liveResumes: [],
     liveResumesMode: '',
+    candidateAnswers: [],
+    candidateAnswersSummary: null,
+    answersFilters: { search: '', category: 'all', status: 'all' },
+    answersCreateOpen: false,
+    editingAnswerId: '',
     practiceProblems: [],
     practiceFilter: 'all',
     selectedPracticeId: '',
@@ -184,6 +190,19 @@
         practiceDrafts: drafts,
         selectedThreadId: state.selectedThreadId || '',
         selectedPrepOppId: state.selectedPrepOpportunityId || '',
+        answersFilters: {
+          search: state.answersFilters.search || '',
+          category: state.answersFilters.category || 'all',
+          status: state.answersFilters.status || 'all',
+        },
+        answersCreateDraft: {
+          open: Boolean(state.answersCreateOpen),
+          question_pattern: $('answers-new-pattern')?.value || '',
+          category: $('answers-new-category')?.value || 'custom',
+          status: $('answers-new-status')?.value || 'needs_input',
+          answer_text: $('answers-new-text')?.value || '',
+          notes: $('answers-new-notes')?.value || '',
+        },
         liveSyncEnabled: Boolean(state.liveSyncEnabled),
         scrollY: Math.max(0, Math.round(window.scrollY || 0)),
       };
@@ -239,6 +258,42 @@
       }
       if (typeof saved.selectedThreadId === 'string') state.selectedThreadId = saved.selectedThreadId;
       if (typeof saved.selectedPrepOppId === 'string') state.selectedPrepOpportunityId = saved.selectedPrepOppId;
+      if (saved.answersFilters && typeof saved.answersFilters === 'object') {
+        state.answersFilters.search = typeof saved.answersFilters.search === 'string' ? saved.answersFilters.search : '';
+        if (['all', 'engineering', 'compliance', 'compensation', 'relocation', 'accreditation', 'motivation', 'custom'].includes(saved.answersFilters.category)) {
+          state.answersFilters.category = saved.answersFilters.category;
+        }
+        if (['all', 'verified', 'needs_input', 'skip_always'].includes(saved.answersFilters.status)) {
+          state.answersFilters.status = saved.answersFilters.status;
+        }
+        const aSearch = $('answers-search');
+        const aCat = $('answers-category-filter');
+        const aStat = $('answers-status-filter');
+        if (aSearch) aSearch.value = state.answersFilters.search;
+        if (aCat) aCat.value = state.answersFilters.category;
+        if (aStat) aStat.value = state.answersFilters.status;
+      }
+      if (saved.answersCreateDraft && typeof saved.answersCreateDraft === 'object') {
+        const d = saved.answersCreateDraft;
+        state.answersCreateOpen = Boolean(d.open);
+        const form = $('answers-create-form');
+        if (form) form.classList.toggle('hidden', !state.answersCreateOpen);
+        if (typeof d.question_pattern === 'string' && $('answers-new-pattern')) {
+          $('answers-new-pattern').value = d.question_pattern;
+        }
+        if (typeof d.category === 'string' && $('answers-new-category')) {
+          $('answers-new-category').value = d.category;
+        }
+        if (typeof d.status === 'string' && $('answers-new-status')) {
+          $('answers-new-status').value = d.status;
+        }
+        if (typeof d.answer_text === 'string' && $('answers-new-text')) {
+          $('answers-new-text').value = d.answer_text;
+        }
+        if (typeof d.notes === 'string' && $('answers-new-notes')) {
+          $('answers-new-notes').value = d.notes;
+        }
+      }
       if (typeof saved.liveSyncEnabled === 'boolean') state.liveSyncEnabled = saved.liveSyncEnabled;
       if (typeof saved.scrollY === 'number' && Number.isFinite(saved.scrollY) && saved.scrollY > 0) {
         state.pendingRestoreScrollY = Math.round(saved.scrollY);
@@ -308,11 +363,12 @@
     state.liveSyncInFlight = true;
     const savedScrollY = window.scrollY;
     try {
-      const [appsRes, statsRes, contractsRes, threadsRes] = await Promise.allSettled([
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes] = await Promise.allSettled([
         fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       ]);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
@@ -332,6 +388,10 @@
       if (threadsRes.status === 'fulfilled' && Array.isArray(threadsRes.value)) {
         state.liveThreads = threadsRes.value;
       }
+      if (answersRes.status === 'fulfilled' && answersRes.value && Array.isArray(answersRes.value.answers)) {
+        state.candidateAnswers = answersRes.value.answers;
+        state.candidateAnswersSummary = answersRes.value.summary || null;
+      }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
       populateDropdowns();
@@ -341,6 +401,7 @@
       renderLedger();
       renderContracts();
       renderThreadsView();
+      renderAnswersView({ preserveInlineEditor: true });
 
       if (Math.abs(window.scrollY - savedScrollY) > 4) {
         window.scrollTo(0, savedScrollY);
@@ -348,6 +409,457 @@
     } catch (_) {
     } finally {
       state.liveSyncInFlight = false;
+    }
+  }
+
+  // --- Reusable Candidate Answer Vault (Local-Only SQLite) -----------------
+  const ANSWER_STATUS_META = {
+    verified: { label: 'Verified', cls: 'answer-status-verified' },
+    needs_input: { label: 'Needs Input', cls: 'answer-status-needs_input' },
+    skip_always: { label: 'Skip Always', cls: 'answer-status-skip_always' },
+  };
+
+  const ANSWER_CATEGORIES = [
+    'engineering',
+    'compliance',
+    'compensation',
+    'relocation',
+    'accreditation',
+    'motivation',
+    'custom',
+  ];
+
+  function showAnswersFeedback(message, isError) {
+    const feedback = $('answers-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  async function fetchCandidateAnswers() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/answers', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.candidateAnswers = Array.isArray(body.answers) ? body.answers : [];
+      state.candidateAnswersSummary = body.summary || null;
+      renderAnswersView();
+    } catch (_) {}
+  }
+
+  async function createCandidateAnswer() {
+    if (state.mode !== 'local_live') return;
+    const patternEl = $('answers-new-pattern');
+    const catEl = $('answers-new-category');
+    const statusEl = $('answers-new-status');
+    const textEl = $('answers-new-text');
+    const notesEl = $('answers-new-notes');
+    const submitBtn = $('answers-new-submit');
+
+    const questionPattern = patternEl ? patternEl.value.trim() : '';
+    const category = catEl ? catEl.value.trim() : 'custom';
+    const status = statusEl ? statusEl.value.trim() : 'needs_input';
+    const answerText = textEl ? textEl.value : '';
+    const notes = notesEl ? notesEl.value.trim() : '';
+
+    if (!questionPattern) {
+      showAnswersFeedback('Question pattern is required.', true);
+      if (patternEl) patternEl.focus();
+      return;
+    }
+    if (status === 'verified' && !answerText.trim()) {
+      showAnswersFeedback('Status "Verified" requires non-empty answer text.', true);
+      if (textEl) textEl.focus();
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch('/api/answers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question_pattern: questionPattern,
+          category,
+          status,
+          answer_text: answerText,
+          notes,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      if (patternEl) patternEl.value = '';
+      if (catEl) catEl.value = 'custom';
+      if (statusEl) statusEl.value = 'needs_input';
+      if (textEl) textEl.value = '';
+      if (notesEl) notesEl.value = '';
+      state.answersCreateOpen = false;
+      $('answers-create-form')?.classList.add('hidden');
+      saveUiState();
+
+      showAnswersFeedback(`Saved reusable question "${body.answer?.question_pattern || questionPattern}".`, false);
+      await fetchCandidateAnswers();
+    } catch (err) {
+      showAnswersFeedback(`Failed to add question: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Question';
+      }
+    }
+  }
+
+  async function saveInlineAnswerEdit(answerId, patch, saveBtn) {
+    if (state.mode !== 'local_live' || !answerId) return;
+    if (patch.status === 'verified' && !String(patch.answer_text || '').trim()) {
+      showAnswersFeedback('Status "Verified" requires non-empty answer text.', true);
+      return;
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch(`/api/answers/${encodeURIComponent(answerId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      state.editingAnswerId = '';
+      showAnswersFeedback(`Updated "${body.answer?.question_pattern || answerId}" (${patch.status}).`, false);
+      await fetchCandidateAnswers();
+    } catch (err) {
+      showAnswersFeedback(`Update failed: ${err.message || err}`, true);
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save';
+      }
+    }
+  }
+
+  async function deleteCandidateAnswer(answerId, delBtn) {
+    if (state.mode !== 'local_live' || !answerId) return;
+    if (delBtn) {
+      delBtn.disabled = true;
+      delBtn.textContent = 'Deleting…';
+    }
+
+    try {
+      const resp = await fetch(`/api/answers/${encodeURIComponent(answerId)}`, {
+        method: 'DELETE',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      if (state.editingAnswerId === answerId) state.editingAnswerId = '';
+      showAnswersFeedback(`Deleted answer "${answerId}" from local SQLite vault.`, false);
+      await fetchCandidateAnswers();
+    } catch (err) {
+      showAnswersFeedback(`Delete failed: ${err.message || err}`, true);
+      if (delBtn) {
+        delBtn.disabled = false;
+        delBtn.textContent = 'Delete';
+      }
+    }
+  }
+
+  async function copyVerifiedAnswersForSwarm() {
+    const verified = state.candidateAnswers.filter(
+      (a) => a && String(a.status || '').toLowerCase() === 'verified' && String(a.answer_text || '').trim()
+    );
+    if (!verified.length) {
+      showAnswersFeedback('No verified answers yet. Edit and mark at least one answer as Verified first.', true);
+      return;
+    }
+
+    const byCategory = new Map();
+    for (const a of verified) {
+      const cat = String(a.category || 'custom');
+      if (!byCategory.has(cat)) byCategory.set(cat, []);
+      byCategory.get(cat).push(a);
+    }
+
+    const lines = [
+      '# Verified Candidate Answers (Local-Only Swarm Context)',
+      '',
+      'Use ONLY these verified answers verbatim or adapted faithfully. Pause on any question not covered below.',
+      '',
+    ];
+    for (const [cat, items] of Array.from(byCategory.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      lines.push(`## ${cat.charAt(0).toUpperCase()}${cat.slice(1)}`, '');
+      for (const item of items) {
+        lines.push(`- **${item.question_pattern}** (${item.id})`);
+        lines.push(`  - Answer: ${item.answer_text}`);
+        if (item.notes && String(item.notes).trim()) {
+          lines.push(`  - Notes: ${item.notes}`);
+        }
+      }
+      lines.push('');
+    }
+    const markdown = lines.join('\n');
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(markdown);
+        copied = true;
+      }
+    } catch (_) {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = markdown;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch (_) {
+        copied = false;
+      }
+    }
+
+    const copyBtn = $('answers-copy-swarm');
+    if (copied) {
+      showAnswersFeedback(`Copied ${verified.length} verified answer(s) as Markdown to clipboard for Swarm use.`, false);
+      if (copyBtn) {
+        copyBtn.textContent = 'Copied Verified Answers ✓';
+        setTimeout(() => {
+          if (copyBtn) copyBtn.textContent = 'Copy Verified Answers for Swarm';
+        }, 2200);
+      }
+    } else {
+      showAnswersFeedback('Clipboard write was blocked by browser permissions.', true);
+    }
+  }
+
+  function filteredCandidateAnswers() {
+    const f = state.answersFilters;
+    const q = String(f.search || '').trim().toLowerCase();
+    return state.candidateAnswers
+      .filter((a) => {
+        if (!a || typeof a !== 'object') return false;
+        if (f.category && f.category !== 'all' && String(a.category || '').toLowerCase() !== f.category) {
+          return false;
+        }
+        if (f.status && f.status !== 'all' && String(a.status || '').toLowerCase() !== f.status) {
+          return false;
+        }
+        if (q) {
+          const blob = [a.id, a.category, a.question_pattern, a.answer_text, a.notes].join(' ').toLowerCase();
+          if (!blob.includes(q)) return false;
+        }
+        return true;
+      })
+      .slice()
+      .sort((a, b) => Number(b.hit_count || 0) - Number(a.hit_count || 0) || String(a.question_pattern || '').localeCompare(String(b.question_pattern || '')));
+  }
+
+  function renderAnswersView(opts) {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('answers-static-notice');
+    const liveWrap = $('answers-live-wrap');
+    const countPill = $('answers-count-pill');
+    const statVerified = $('answers-stat-verified');
+    const statNeeds = $('answers-stat-needs-input');
+    const statTotal = $('answers-stat-total');
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+
+    const all = Array.isArray(state.candidateAnswers) ? state.candidateAnswers : [];
+    const summary = state.candidateAnswersSummary || {
+      total: all.length,
+      verified: all.filter((a) => String(a?.status || '').toLowerCase() === 'verified').length,
+      needs_input: all.filter((a) => String(a?.status || '').toLowerCase() === 'needs_input').length,
+    };
+
+    if (statVerified) statVerified.textContent = `Verified: ${isLive ? (summary.verified ?? 0) : 0}`;
+    if (statNeeds) statNeeds.textContent = `Needs Input: ${isLive ? (summary.needs_input ?? 0) : 0}`;
+    if (statTotal) statTotal.textContent = `Total: ${isLive ? (summary.total ?? all.length) : 0}`;
+    if (countPill) {
+      const totalCount = summary.total ?? all.length;
+      countPill.textContent = String(totalCount);
+      countPill.classList.toggle('hidden', !isLive || totalCount === 0);
+    }
+
+    if (!isLive) return;
+
+    // Never clobber an open inline editor during background 15s Live Sync.
+    if (opts && opts.preserveInlineEditor && state.editingAnswerId) {
+      return;
+    }
+
+    const listEl = $('answers-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const rows = filteredCandidateAnswers();
+    if (!rows.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No candidate answers match your current filter. Click "+ Add Question" to add one.')
+      );
+      return;
+    }
+
+    for (const ans of rows) {
+      const stKey = String(ans.status || 'needs_input').toLowerCase();
+      const stMeta = ANSWER_STATUS_META[stKey] || ANSWER_STATUS_META.needs_input;
+      const isEditing = Boolean(ans.id) && ans.id === state.editingAnswerId;
+
+      const card = createEl('article', `answer-card is-${stKey}`);
+      const top = document.createElement('div');
+
+      const head = createEl('div', 'vault-item-head');
+      const leftBadges = createEl('div', 'role-meta');
+      leftBadges.appendChild(createEl('span', 'chip', ans.category || 'custom'));
+      leftBadges.appendChild(createEl('span', `policy-badge ${stMeta.cls}`, stMeta.label));
+      head.appendChild(leftBadges);
+
+      const hits = Number(ans.hit_count || 0);
+      head.appendChild(createEl('span', 'chip tabular', `Seen in ${hits}x apps`));
+      top.appendChild(head);
+
+      top.appendChild(createEl('h4', 'answer-pattern', ans.question_pattern || ans.id));
+
+      if (isEditing) {
+        const editor = createEl('div', 'answer-inline-editor');
+
+        const grid = createEl('div', 'answer-inline-grid');
+        const catWrap = createEl('div', 'discover-field');
+        catWrap.appendChild(createEl('label', 'field-label', 'Category'));
+        const catSel = createEl('select', 'discover-select');
+        for (const cat of ANSWER_CATEGORIES) {
+          const opt = createEl('option', '', cat.charAt(0).toUpperCase() + cat.slice(1));
+          opt.value = cat;
+          catSel.appendChild(opt);
+        }
+        catSel.value = ANSWER_CATEGORIES.includes(ans.category) ? ans.category : 'custom';
+        catWrap.appendChild(catSel);
+        grid.appendChild(catWrap);
+
+        const stWrap = createEl('div', 'discover-field');
+        stWrap.appendChild(createEl('label', 'field-label', 'Status'));
+        const stSel = createEl('select', 'discover-select');
+        for (const [k, meta] of Object.entries(ANSWER_STATUS_META)) {
+          const opt = createEl('option', '', meta.label);
+          opt.value = k;
+          stSel.appendChild(opt);
+        }
+        stSel.value = ANSWER_STATUS_META[stKey] ? stKey : 'needs_input';
+        stWrap.appendChild(stSel);
+        grid.appendChild(stWrap);
+        editor.appendChild(grid);
+
+        editor.appendChild(createEl('label', 'field-label', 'Answer Text'));
+        const textArea = createEl('textarea', 'draft-textarea app-edit-textarea');
+        textArea.rows = 3;
+        textArea.value = ans.answer_text || '';
+        textArea.placeholder = 'Enter your verified canonical answer…';
+        editor.appendChild(textArea);
+
+        editor.appendChild(createEl('label', 'field-label', 'Notes'));
+        const notesInput = createEl('input', 'search-input discover-input');
+        notesInput.type = 'text';
+        notesInput.value = ans.notes || '';
+        notesInput.placeholder = 'Optional tailoring notes…';
+        editor.appendChild(notesInput);
+
+        const editActions = createEl('div', 'draft-actions');
+        editActions.appendChild(createEl('span', 'card-desc', 'Verified status requires non-empty answer text.'));
+        const btns = createEl('div', 'inline-actions');
+
+        const cancelBtn = createEl('button', 'btn btn-sm', 'Cancel');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => {
+          state.editingAnswerId = '';
+          renderAnswersView();
+        });
+
+        const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save');
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', () => {
+          saveInlineAnswerEdit(
+            ans.id,
+            {
+              category: catSel.value,
+              status: stSel.value,
+              answer_text: textArea.value,
+              notes: notesInput.value.trim(),
+            },
+            saveBtn
+          );
+        });
+
+        btns.appendChild(cancelBtn);
+        btns.appendChild(saveBtn);
+        editActions.appendChild(btns);
+        editor.appendChild(editActions);
+        top.appendChild(editor);
+      } else {
+        const answerText = String(ans.answer_text || '').trim();
+        if (answerText) {
+          top.appendChild(createEl('div', 'answer-body', answerText));
+        } else {
+          top.appendChild(
+            createEl('div', 'answer-placeholder', 'Needs your verified answer — swarm will pause rather than guess')
+          );
+        }
+        if (ans.notes && String(ans.notes).trim()) {
+          top.appendChild(createEl('div', 'vault-msg', `Notes: ${ans.notes}`));
+        }
+      }
+
+      card.appendChild(top);
+
+      if (!isEditing) {
+        const footer = createEl('div', 'resume-card-footer');
+        footer.appendChild(
+          createEl(
+            'span',
+            'card-desc tabular',
+            ans.updated_at ? `Updated ${String(ans.updated_at).slice(0, 16).replace('T', ' ')}` : ans.id
+          )
+        );
+        const actions = createEl('div', 'inline-actions');
+        const editBtn = createEl('button', 'btn btn-sm', 'Edit');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => {
+          state.editingAnswerId = ans.id;
+          renderAnswersView();
+        });
+        const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => deleteCandidateAnswer(ans.id, delBtn));
+        actions.appendChild(editBtn);
+        actions.appendChild(delBtn);
+        footer.appendChild(actions);
+        card.appendChild(footer);
+      }
+
+      listEl.appendChild(card);
     }
   }
 
@@ -1904,12 +2416,13 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/resumes', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
@@ -1930,6 +2443,13 @@
     } else {
       state.liveResumes = [];
       state.liveResumesMode = '';
+    }
+    if (answersRes.status === 'fulfilled' && answersRes.value && Array.isArray(answersRes.value.answers)) {
+      state.candidateAnswers = answersRes.value.answers;
+      state.candidateAnswersSummary = answersRes.value.summary || null;
+    } else {
+      state.candidateAnswers = [];
+      state.candidateAnswersSummary = null;
     }
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
@@ -2007,6 +2527,7 @@
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
       renderDiscoverView();
       renderResumesView();
+      renderAnswersView();
       renderThreadsView();
       renderPrepView();
       renderPracticeView();
@@ -2223,6 +2744,7 @@
     renderLedger();
     renderDiscoverView();
     renderResumesView();
+    renderAnswersView();
     renderContracts();
     renderThreadsView();
     renderPrepView();
@@ -4492,6 +5014,54 @@
       e.preventDefault();
       submitSwarmProposal();
     });
+
+    // Reusable Candidate Answer Vault controls
+    $('answers-search').addEventListener('input', (e) => {
+      state.answersFilters.search = e.target.value;
+      scheduleSaveUiState();
+      renderAnswersView();
+    });
+
+    $('answers-category-filter').addEventListener('change', (e) => {
+      state.answersFilters.category = e.target.value || 'all';
+      saveUiState();
+      renderAnswersView();
+    });
+
+    $('answers-status-filter').addEventListener('change', (e) => {
+      state.answersFilters.status = e.target.value || 'all';
+      saveUiState();
+      renderAnswersView();
+    });
+
+    $('answers-add-toggle').addEventListener('click', () => {
+      state.answersCreateOpen = !state.answersCreateOpen;
+      const form = $('answers-create-form');
+      if (form) form.classList.toggle('hidden', !state.answersCreateOpen);
+      saveUiState();
+      if (state.answersCreateOpen) $('answers-new-pattern')?.focus();
+    });
+
+    $('answers-new-cancel').addEventListener('click', () => {
+      state.answersCreateOpen = false;
+      $('answers-create-form')?.classList.add('hidden');
+      saveUiState();
+    });
+
+    for (const draftFieldId of ['answers-new-pattern', 'answers-new-category', 'answers-new-status', 'answers-new-text', 'answers-new-notes']) {
+      const el = $(draftFieldId);
+      if (el) {
+        const evt = el.tagName === 'SELECT' ? 'change' : 'input';
+        el.addEventListener(evt, () => scheduleSaveUiState());
+      }
+    }
+
+    $('answers-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      createCandidateAnswer();
+    });
+
+    $('answers-copy-swarm').addEventListener('click', copyVerifiedAnswersForSwarm);
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {

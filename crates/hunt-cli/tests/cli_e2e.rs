@@ -2983,3 +2983,197 @@ fn hunt_swarm_hub_status_chat_persistence_and_pr_gated_self_improve_enforce_safe
 
     handle.shutdown();
 }
+
+#[test]
+fn hunt_candidate_answer_vault_crud_invariants_demo_seed_and_publish_pages_privacy() {
+    let tmp = TempDirGuard::new("hunt-cli-answer-vault");
+    let ui_dir = tmp.path.join("ui");
+    let live_db = tmp.path.join("live.db");
+    let pages_out = tmp.path.join("pages-out");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('ok');").expect("js");
+
+    let handle = start_local_server(LocalServerConfig::new(
+        live_db.clone(),
+        Some(ui_dir.clone()),
+        0,
+    ))
+    .expect("start live server");
+    let addr = handle.addr();
+
+    // 1. GET /api/answers auto-seeds 15 zero-PII recurring ATS templates (all needs_input)
+    let (s_get, b_get) =
+        tcp_http_request(addr, "GET /api/answers HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_get, 200);
+    let get_json: serde_json::Value = serde_json::from_str(&b_get).expect("answers json");
+    assert_eq!(get_json["answers"].as_array().expect("arr").len(), 15);
+    assert_eq!(get_json["summary"]["total"], serde_json::json!(15));
+    assert_eq!(get_json["summary"]["needs_input"], serde_json::json!(15));
+    assert_eq!(get_json["summary"]["verified"], serde_json::json!(0));
+    assert!(get_json["storage_notice"]
+        .as_str()
+        .expect("notice")
+        .contains("never exported to public GitHub Pages"));
+
+    // 2. POST /api/answers enforces 400 on blank verified answer_text & invalid category/status
+    let (s_bad_ver, _) = post_json_http(
+        addr,
+        "/api/answers",
+        &serde_json::json!({
+            "question_pattern": "What is your clearance status?",
+            "category": "compliance",
+            "status": "verified",
+            "answer_text": "   "
+        }),
+    );
+    assert_eq!(s_bad_ver, 400);
+
+    let (s_bad_cat, _) = post_json_http(
+        addr,
+        "/api/answers",
+        &serde_json::json!({
+            "question_pattern": "Bad category test",
+            "category": "not_a_category",
+            "status": "needs_input"
+        }),
+    );
+    assert_eq!(s_bad_cat, 400);
+
+    // 3. POST /api/answers creates a verified custom answer (201 Created)
+    let secret_sentinel = "LOCAL_ONLY_CANDIDATE_VAULT_SECRET_991122";
+    let (s_post, post_json) = post_json_http(
+        addr,
+        "/api/answers",
+        &serde_json::json!({
+            "question_pattern": "Do you have CUDA and WebGPU shader optimization experience?",
+            "category": "engineering",
+            "status": "verified",
+            "answer_text": format!("Yes — production CUDA and WebGPU compute ({secret_sentinel})"),
+            "notes": "Verified custom entry"
+        }),
+    );
+    assert_eq!(s_post, 201);
+    let created_id = post_json["answer"]["id"].as_str().expect("id").to_owned();
+    assert_eq!(post_json["answer"]["status"], serde_json::json!("verified"));
+
+    // 4. PATCH /api/answers/<id> rejects empty verified answer (400), 404 on unknown, and updates cleanly
+    let (s_patch_400, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/answers/preferred_programming_language",
+        &serde_json::json!({
+            "status": "verified",
+            "answer_text": ""
+        }),
+    );
+    assert_eq!(s_patch_400, 400);
+
+    let (s_patch_404, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/answers/does_not_exist_404",
+        &serde_json::json!({ "status": "skip_always" }),
+    );
+    assert_eq!(s_patch_404, 404);
+
+    let (s_patch_ok, patch_json) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/answers/preferred_programming_language",
+        &serde_json::json!({
+            "status": "verified",
+            "answer_text": "Rust, C++20, and Python",
+            "notes": "Confirmed by candidate"
+        }),
+    );
+    assert_eq!(s_patch_ok, 200);
+    assert_eq!(
+        patch_json["answer"]["status"],
+        serde_json::json!("verified")
+    );
+
+    // 5. GET /api/answers?category=engineering&status=verified filters accurately
+    let (s_filt, b_filt) = tcp_http_request(
+        addr,
+        "GET /api/answers?category=engineering&status=verified HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_filt, 200);
+    let filt_json: serde_json::Value = serde_json::from_str(&b_filt).expect("filtered json");
+    assert_eq!(filt_json["answers"].as_array().expect("arr").len(), 2);
+    assert_eq!(filt_json["summary"]["verified"], serde_json::json!(2));
+
+    // 6. CRITICAL PRIVACY INVARIANT: `hunt publish-pages` NEVER exports any candidate_answers row!
+    let publish = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            live_db.to_str().expect("utf8 db"),
+            "--out",
+            pages_out.to_str().expect("utf8 out"),
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+        ])
+        .output()
+        .expect("run hunt publish-pages");
+    assert!(
+        publish.status.success(),
+        "publish-pages failed: {}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    for rel in [
+        "applications.json",
+        "stats.json",
+        "data/applications.json",
+        "data/stats.json",
+        "index.html",
+    ] {
+        let content = fs::read_to_string(pages_out.join(rel)).expect("read published file");
+        assert!(
+            !content.contains(secret_sentinel),
+            "published file {rel} leaked candidate_answers sentinel!"
+        );
+        assert!(
+            !content.contains("preferred_programming_language"),
+            "published file {rel} leaked candidate_answers template id!"
+        );
+    }
+
+    // 7. DELETE /api/answers/<id> deletes cleanly and returns 404 on repeat
+    let (s_del, b_del) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/answers/{created_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del, 200);
+    let del_json: serde_json::Value = serde_json::from_str(&b_del).expect("del json");
+    assert_eq!(del_json["deleted"], serde_json::json!(true));
+    assert_eq!(del_json["id"], serde_json::json!(created_id));
+
+    let (s_del_404, _) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/answers/{created_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del_404, 404);
+
+    handle.shutdown();
+
+    // 8. Verify --demo mode seeds 6 synthetic zero-PII answers (4 verified + 2 needs_input)
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let (s_demo, b_demo) = tcp_http_request(
+        demo_handle.addr(),
+        "GET /api/answers HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_demo, 200);
+    let demo_json: serde_json::Value = serde_json::from_str(&b_demo).expect("demo answers json");
+    assert_eq!(demo_json["summary"]["total"], serde_json::json!(6));
+    assert_eq!(demo_json["summary"]["verified"], serde_json::json!(4));
+    assert_eq!(demo_json["summary"]["needs_input"], serde_json::json!(2));
+    demo_handle.shutdown();
+}
