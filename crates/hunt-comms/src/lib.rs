@@ -742,4 +742,307 @@ mod tests {
         ));
         assert_eq!(store.list_recruiter_threads().expect("threads").len(), 1);
     }
+
+    #[test]
+    fn automated_ats_receipts_rejections_and_security_codes_reconcile_without_spawning_threads() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+
+        let mut anduril = sample_submitted_opp(
+            "anduril-rust-01",
+            "Anduril",
+            "Senior Rust Systems Engineer",
+            "GH-77101",
+            AtsPlatform::Greenhouse,
+            RoleTrack::RustAndSystems,
+            "2026-12-14",
+        );
+        anduril.status = ApplicationStatus::ReadyToSubmit;
+        store.upsert_opportunity(&anduril).expect("seed anduril");
+
+        let mut snorkel = sample_submitted_opp(
+            "snorkel-ai-02",
+            "Snorkel AI",
+            "Staff Systems Engineer",
+            "ASH-4410",
+            AtsPlatform::Ashby,
+            RoleTrack::AiAgentsAndMl,
+            "2026-12-14",
+        );
+        snorkel.status = ApplicationStatus::ReadyToSubmit;
+        store.upsert_opportunity(&snorkel).expect("seed snorkel");
+
+        let zocdoc = sample_submitted_opp(
+            "zocdoc-03",
+            "Zocdoc",
+            "Senior Platform Engineer",
+            "GH-88202",
+            AtsPlatform::Greenhouse,
+            RoleTrack::HealthcareAndGenomics,
+            "2026-12-13",
+        );
+        store.upsert_opportunity(&zocdoc).expect("seed zocdoc");
+
+        let acme = sample_submitted_opp(
+            "acme-systems-04",
+            "Acme Systems",
+            "Staff Rust Engineer",
+            "REQ-9940",
+            AtsPlatform::Greenhouse,
+            RoleTrack::RustAndSystems,
+            "2026-12-13",
+        );
+        store.upsert_opportunity(&acme).expect("seed acme");
+
+        // 1. Greenhouse no-reply receipt ("Thank you for applying to Anduril")
+        let gh_receipt = RawInboundMessage {
+            message_id: "ats-gh-anduril-1".to_owned(),
+            from_address: synthetic_addr("no-reply", "us.greenhouse-mail.io"),
+            reply_to: None,
+            subject: "Thank you for applying to Anduril".to_owned(),
+            snippet: "We have received your application for Senior Rust Systems Engineer."
+                .to_owned(),
+            body_text: "Thank you for applying to Anduril. Req ID: GH-77101.".to_owned(),
+            received_at: "2026-12-15T10:00:00Z".to_owned(),
+            received_at_epoch: 1_797_357_600,
+            headers: BTreeMap::new(),
+        };
+        let r1 = reconcile_inbound_message(&mut store, &gh_receipt).expect("reconcile gh receipt");
+        let ReconcileOutcome::Reconciled {
+            classified: c1,
+            matched_opportunity_id: m1,
+            updated_status: s1,
+            thread_id: t1,
+            ..
+        } = r1
+        else {
+            panic!("expected Reconciled for Greenhouse receipt");
+        };
+        assert!(matches!(c1.event, EmailEvent::SubmissionReceipt { .. }));
+        assert_eq!(c1.company_hint.as_deref(), Some("Anduril"));
+        assert!(!c1.is_recruiter_thread);
+        assert_eq!(m1, Some(anduril.id.clone()));
+        assert_eq!(s1, Some(ApplicationStatus::Submitted));
+        assert_eq!(t1, None);
+
+        // 2. Ashby mail subdomain no-reply receipt ("Thank you for your application")
+        let ashby_receipt = RawInboundMessage {
+            message_id: "ats-ashby-snorkel-2".to_owned(),
+            from_address: synthetic_addr("no-reply", "mail.ashbyhq.com"),
+            reply_to: None,
+            subject: "Thank you for your application".to_owned(),
+            snippet: "Thank you for your application for Staff Systems Engineer at Snorkel AI."
+                .to_owned(),
+            body_text: "Thank you for your application to Snorkel AI (Job ID: ASH-4410)."
+                .to_owned(),
+            received_at: "2026-12-15T10:05:00Z".to_owned(),
+            received_at_epoch: 1_797_357_900,
+            headers: BTreeMap::new(),
+        };
+        let r2 =
+            reconcile_inbound_message(&mut store, &ashby_receipt).expect("reconcile ashby receipt");
+        let ReconcileOutcome::Reconciled {
+            classified: c2,
+            matched_opportunity_id: m2,
+            updated_status: s2,
+            thread_id: t2,
+            ..
+        } = r2
+        else {
+            panic!("expected Reconciled for Ashby receipt");
+        };
+        assert!(matches!(c2.event, EmailEvent::SubmissionReceipt { .. }));
+        assert_ne!(c2.company_hint.as_deref(), Some("mail"));
+        assert_eq!(c2.company_hint, None);
+        assert!(!c2.is_recruiter_thread);
+        assert_eq!(m2, Some(snorkel.id.clone()));
+        assert_eq!(s2, Some(ApplicationStatus::Submitted));
+        assert_eq!(t2, None);
+
+        // 3. Greenhouse security code email extracts 8-char code, never invents "us", 0 threads
+        let gh_code = RawInboundMessage {
+            message_id: "ats-gh-code-3".to_owned(),
+            from_address: synthetic_addr("no-reply", "us.greenhouse-mail.io"),
+            reply_to: None,
+            subject: "Security code for your application".to_owned(),
+            snippet: "Copy and paste this code into the security code field: K9M4P2Q7".to_owned(),
+            body_text: "Security code for your application: K9M4P2Q7".to_owned(),
+            received_at: "2026-12-15T10:06:00Z".to_owned(),
+            received_at_epoch: 1_797_357_960,
+            headers: BTreeMap::new(),
+        };
+        let r3 = reconcile_inbound_message(&mut store, &gh_code).expect("reconcile security code");
+        let ReconcileOutcome::Reconciled {
+            classified: c3,
+            thread_id: t3,
+            ..
+        } = r3
+        else {
+            panic!("expected Reconciled for security code");
+        };
+        assert_eq!(
+            c3.event,
+            EmailEvent::VerificationCode {
+                code: "K9M4P2Q7".to_owned(),
+                received_at_epoch: 1_797_357_960,
+            }
+        );
+        assert_ne!(c3.company_hint.as_deref(), Some("us"));
+        assert!(!c3.is_recruiter_thread);
+        assert_eq!(t3, None);
+
+        // 4. Truncated security code email (no extractable code) STILL creates 0 threads
+        let gh_code_truncated = RawInboundMessage {
+            message_id: "ats-gh-code-trunc-4".to_owned(),
+            from_address: synthetic_addr("no-reply", "us.greenhouse-mail.io"),
+            reply_to: None,
+            subject: "Security code for your application".to_owned(),
+            snippet: "Copy and paste the security code into your browser.".to_owned(),
+            body_text: "Copy and paste the security code into your browser.".to_owned(),
+            received_at: "2026-12-15T10:07:00Z".to_owned(),
+            received_at_epoch: 1_797_358_020,
+            headers: BTreeMap::new(),
+        };
+        let r4 = reconcile_inbound_message(&mut store, &gh_code_truncated)
+            .expect("reconcile truncated code");
+        assert!(matches!(
+            r4,
+            ReconcileOutcome::Reconciled {
+                thread_id: None,
+                updated_status: None,
+                ..
+            }
+        ));
+
+        // 5. Automated no-reply rejection reconciles to Declined preserving applied_date, 0 threads
+        let gh_reject = RawInboundMessage {
+            message_id: "ats-gh-reject-5".to_owned(),
+            from_address: synthetic_addr("no-reply", "us.greenhouse-mail.io"),
+            reply_to: None,
+            subject: "Update on your application with Zocdoc".to_owned(),
+            snippet: "Unfortunately, we will not be moving forward.".to_owned(),
+            body_text:
+                "Thank you for your application to Zocdoc. Unfortunately, we will not be moving forward (Req ID: GH-88202)."
+                    .to_owned(),
+            received_at: "2026-12-15T10:10:00Z".to_owned(),
+            received_at_epoch: 1_797_358_200,
+            headers: BTreeMap::new(),
+        };
+        let r5 = reconcile_inbound_message(&mut store, &gh_reject).expect("reconcile rejection");
+        assert!(matches!(
+            r5,
+            ReconcileOutcome::Reconciled {
+                matched_opportunity_id: Some(ref id),
+                updated_status: Some(ApplicationStatus::Declined),
+                preserved_applied_date: Some(ref d),
+                thread_id: None,
+                ..
+            } if *id == zocdoc.id && d == "2026-12-13"
+        ));
+
+        // 6. Generic no-reply automated portal notice from a non-ATS relay domain strips `mail.`
+        let generic_noreply = RawInboundMessage {
+            message_id: "ats-generic-6".to_owned(),
+            from_address: synthetic_addr("donotreply", "mail.northstar-ai.invalid"),
+            reply_to: None,
+            subject: "Your application for Systems Engineer".to_owned(),
+            snippet: "We will review your qualifications and be in touch.".to_owned(),
+            body_text: "Your application for Systems Engineer is under review.".to_owned(),
+            received_at: "2026-12-15T10:12:00Z".to_owned(),
+            received_at_epoch: 1_797_358_320,
+            headers: BTreeMap::new(),
+        };
+        let c6 = classify_inbound_message(&generic_noreply);
+        assert_eq!(c6.company_hint.as_deref(), Some("northstar-ai"));
+        assert!(!c6.is_recruiter_thread);
+        let r6 = reconcile_inbound_message(&mut store, &generic_noreply)
+            .expect("reconcile generic noreply");
+        assert!(matches!(
+            r6,
+            ReconcileOutcome::Reconciled {
+                thread_id: None,
+                ..
+            }
+        ));
+
+        // All 6 automated ATS messages must have created ZERO recruiter threads!
+        assert!(store.list_recruiter_threads().expect("threads").is_empty());
+
+        // Verify no bogus "mail" or "us" company slugs were persisted in email_events!
+        assert!(store
+            .list_email_events(&CompanySlug::parse("mail").expect("slug"))
+            .expect("events")
+            .is_empty());
+        assert!(store
+            .list_email_events(&CompanySlug::parse("us").expect("slug"))
+            .expect("events")
+            .is_empty());
+
+        // 7. Genuine human recruiter interview invite, LinkedIn InMail, and contract invitation DO spawn threads!
+        let human_invite = RawInboundMessage {
+            message_id: "human-invite-7".to_owned(),
+            from_address: format!("Recruiter <{}>", synthetic_addr("recruiter", "example.com")),
+            reply_to: None,
+            subject: "Interview invitation at Acme Systems".to_owned(),
+            snippet: "Would love to schedule your technical screen.".to_owned(),
+            body_text: "We would love to invite you to interview for Staff Rust Engineer (Req ID: REQ-9940).".to_owned(),
+            received_at: "2026-12-15T10:20:00Z".to_owned(),
+            received_at_epoch: 1_797_358_800,
+            headers: BTreeMap::new(),
+        };
+        let r7 = reconcile_inbound_message(&mut store, &human_invite).expect("reconcile invite");
+        assert!(matches!(
+            r7,
+            ReconcileOutcome::Reconciled {
+                updated_status: Some(ApplicationStatus::Interview),
+                thread_id: Some(_),
+                interview_pack_generated: true,
+                ..
+            }
+        ));
+
+        let hit_reply = synthetic_addr("hit-reply", "linkedin.com");
+        let li_inmail = RawInboundMessage {
+            message_id: "li-inmail-8".to_owned(),
+            from_address: format!("Alex <{hit_reply}>"),
+            reply_to: Some(hit_reply),
+            subject: "Message replied: Senior Rust Engineer at Anduril".to_owned(),
+            snippet: "Great connecting — let us chat this week.".to_owned(),
+            body_text: "Reply at https://www.linkedin.com/messaging/thread/2-alex888/".to_owned(),
+            received_at: "2026-12-15T10:25:00Z".to_owned(),
+            received_at_epoch: 1_797_359_100,
+            headers: BTreeMap::new(),
+        };
+        let r8 = reconcile_inbound_message(&mut store, &li_inmail).expect("reconcile inmail");
+        assert!(matches!(
+            r8,
+            ReconcileOutcome::Reconciled {
+                thread_id: Some(_),
+                ..
+            }
+        ));
+
+        let contract_invite = RawInboundMessage {
+            message_id: "contract-invite-9".to_owned(),
+            from_address: format!("Platform <{}>", synthetic_addr("no-reply", "example.org")),
+            reply_to: None,
+            subject: "Contract invitation: Senior Rust Systems Architect".to_owned(),
+            snippet: "You have been selected for a high-rate B2B contract opportunity.".to_owned(),
+            body_text: "Contract invitation for a 6-month Rust systems consulting engagement."
+                .to_owned(),
+            received_at: "2026-12-15T10:30:00Z".to_owned(),
+            received_at_epoch: 1_797_359_400,
+            headers: BTreeMap::new(),
+        };
+        let r9 = reconcile_inbound_message(&mut store, &contract_invite)
+            .expect("reconcile contract invite");
+        assert!(matches!(
+            r9,
+            ReconcileOutcome::Reconciled {
+                thread_id: Some(_),
+                ..
+            }
+        ));
+
+        assert_eq!(store.list_recruiter_threads().expect("threads").len(), 3);
+    }
 }

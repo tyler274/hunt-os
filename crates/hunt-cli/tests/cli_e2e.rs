@@ -1604,3 +1604,222 @@ fn hunt_publish_pages_and_demo_export_recursively_copy_nested_brand_assets() {
         assert!(!blocked_out.join("assets/brand/leak.svg").exists());
     }
 }
+
+#[test]
+fn hunt_cli_sync_gmail_reconciles_ats_receipts_and_security_codes_without_inflating_threads() {
+    let tmp = TempDirGuard::new("hunt-cli-sync-ats-filter");
+    let db_path = tmp.path.join("hunt.db");
+    let fixture_path = tmp.path.join("ats-and-human.json");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let seed_opps = [
+            (
+                "anduril-gh-1",
+                "anduril",
+                "Anduril",
+                "Senior Rust Engineer",
+                "GH-1001",
+                AtsPlatform::Greenhouse,
+                ApplicationStatus::ReadyToSubmit,
+            ),
+            (
+                "snorkel-ai-ash-2",
+                "snorkel-ai",
+                "Snorkel AI",
+                "Staff Systems Engineer",
+                "ASH-2002",
+                AtsPlatform::Ashby,
+                ApplicationStatus::ReadyToSubmit,
+            ),
+            (
+                "acme-systems-gh-3",
+                "acme-systems",
+                "Acme Systems",
+                "Staff Rust Engineer",
+                "REQ-3003",
+                AtsPlatform::Greenhouse,
+                ApplicationStatus::Submitted,
+            ),
+            (
+                "zocdoc-gh-4",
+                "zocdoc",
+                "Zocdoc",
+                "Senior Platform Engineer",
+                "GH-4004",
+                AtsPlatform::Greenhouse,
+                ApplicationStatus::Submitted,
+            ),
+        ];
+        for (id, slug, name, role, req_id, ats, status) in seed_opps {
+            let opp = Opportunity {
+                id: OpportunityId::parse(id).expect("id"),
+                company_slug: CompanySlug::parse(slug).expect("slug"),
+                company_name: name.to_owned(),
+                role: role.to_owned(),
+                req_id: req_id.to_owned(),
+                ats,
+                track: RoleTrack::RustAndSystems,
+                kind: OpportunityKind::FullTime {
+                    level: Some("Senior".to_owned()),
+                    compensation_range: None,
+                },
+                location: "US Remote".to_owned(),
+                remote_eligible: true,
+                resume: "resume-rust-systems-agents.pdf".to_owned(),
+                url: format!("https://example.org/jobs/{id}"),
+                wave: "Wave 1".to_owned(),
+                status,
+                applied_date: Some("2026-12-13".to_owned()),
+                submitted_via: SubmittedVia::User1Click,
+                notes: "Seeded".to_owned(),
+            };
+            store.upsert_opportunity(&opp).expect("seed opp");
+        }
+    }
+
+    let gh_noreply = format!("{}@{}", "no-reply", "us.greenhouse-mail.io");
+    let ashby_noreply = format!("{}@{}", "no-reply", "mail.ashbyhq.com");
+    let human_recruiter = format!("{}@{}", "recruiter", "example.com");
+    let li_hit_reply = format!("{}@{}", "hit-reply", "linkedin.com");
+
+    let fixture = serde_json::json!({
+        "messages": [
+            {
+                "message_id": "m-gh-receipt-1",
+                "from_address": gh_noreply,
+                "reply_to": null,
+                "subject": "Thank you for applying to Anduril",
+                "snippet": "We received your application for Senior Rust Engineer.",
+                "body_text": "Thank you for applying to Anduril (Req ID: GH-1001).",
+                "received_at": "2026-12-15T10:00:00Z",
+                "received_at_epoch": 1_797_357_600,
+                "headers": {}
+            },
+            {
+                "message_id": "m-ashby-receipt-2",
+                "from_address": ashby_noreply,
+                "reply_to": null,
+                "subject": "Thank you for your application",
+                "snippet": "Thank you for your application to Snorkel AI.",
+                "body_text": "Thank you for your application for Staff Systems Engineer at Snorkel AI (Job ID: ASH-2002).",
+                "received_at": "2026-12-15T10:05:00Z",
+                "received_at_epoch": 1_797_357_900,
+                "headers": {}
+            },
+            {
+                "message_id": "m-gh-code-3",
+                "from_address": gh_noreply,
+                "reply_to": null,
+                "subject": "Security code for your application",
+                "snippet": "Enter security code A7K9P2M4 on the application form.",
+                "body_text": "Copy and paste this security code: A7K9P2M4.",
+                "received_at": "2026-12-15T10:06:00Z",
+                "received_at_epoch": 1_797_357_960,
+                "headers": {}
+            },
+            {
+                "message_id": "m-human-invite-4",
+                "from_address": format!("Recruiter <{human_recruiter}>"),
+                "reply_to": null,
+                "subject": "Interview invitation at Acme Systems",
+                "snippet": "Let us book your technical screen.",
+                "body_text": "We would love to invite you to interview for Staff Rust Engineer (Req ID: REQ-3003).",
+                "received_at": "2026-12-15T10:10:00Z",
+                "received_at_epoch": 1_797_358_200,
+                "headers": {}
+            },
+            {
+                "message_id": "m-li-inmail-5",
+                "from_address": format!("Alex <{li_hit_reply}>"),
+                "reply_to": li_hit_reply,
+                "subject": "Message replied: Senior Platform Engineer at Zocdoc",
+                "snippet": "Great connecting on LinkedIn!",
+                "body_text": "View thread at https://www.linkedin.com/messaging/thread/2-zoc999/",
+                "received_at": "2026-12-15T10:15:00Z",
+                "received_at_epoch": 1_797_358_500,
+                "headers": {}
+            }
+        ]
+    });
+    fs::write(
+        &fixture_path,
+        serde_json::to_string_pretty(&fixture).expect("json"),
+    )
+    .expect("write fixture");
+
+    // 1. Dry-run matches live counters: 5 reconciled, 1 interview, ONLY 2 threads!
+    let dry_out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+            "--dry-run",
+        ])
+        .output()
+        .expect("run sync-gmail dry-run");
+    assert!(dry_out.status.success());
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(
+        dry_stdout
+            .contains("SYNC DRY-RUN: scanned=5 reconciled=5 duplicates=0 interviews=1 threads=2"),
+        "dry_stdout: {dry_stdout}"
+    );
+
+    // 2. Live sync reconciles statuses + security code while creating ONLY 2 conversational threads
+    let live_out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+        ])
+        .output()
+        .expect("run sync-gmail live");
+    assert!(
+        live_out.status.success(),
+        "sync-gmail failed: {}",
+        String::from_utf8_lossy(&live_out.stderr)
+    );
+    let live_stdout = String::from_utf8_lossy(&live_out.stdout);
+    assert!(
+        live_stdout.contains("SYNC OK: scanned=5 reconciled=5 duplicates=0 interviews=1 threads=2"),
+        "live_stdout: {live_stdout}"
+    );
+
+    let store = SqliteStore::open(&db_path).expect("reopen db");
+    assert_eq!(
+        store
+            .get_opportunity(&OpportunityId::parse("anduril-gh-1").expect("id"))
+            .expect("anduril")
+            .status,
+        ApplicationStatus::Submitted
+    );
+    assert_eq!(
+        store
+            .get_opportunity(&OpportunityId::parse("snorkel-ai-ash-2").expect("id"))
+            .expect("snorkel")
+            .status,
+        ApplicationStatus::Submitted
+    );
+    assert_eq!(
+        store
+            .get_opportunity(&OpportunityId::parse("acme-systems-gh-3").expect("id"))
+            .expect("acme")
+            .status,
+        ApplicationStatus::Interview
+    );
+
+    let threads = store.list_recruiter_threads().expect("threads");
+    assert_eq!(threads.len(), 2, "threads={threads:?}");
+    let thread_companies: Vec<&str> = threads.iter().map(|t| t.company_slug.as_str()).collect();
+    assert!(thread_companies.contains(&"acme-systems"));
+    assert!(thread_companies.contains(&"zocdoc"));
+    assert!(!thread_companies.contains(&"anduril"));
+    assert!(!thread_companies.contains(&"snorkel-ai"));
+    assert!(!thread_companies.contains(&"mail"));
+    assert!(!thread_companies.contains(&"us"));
+}
