@@ -13,16 +13,17 @@
   <header class="topbar">
     <div class="prism-hairline" aria-hidden="true"></div>
     <div class="topbar-hero-scrim" aria-hidden="true"></div>
-    <div class="container topbar-inner">
-      <div class="brand">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button id="nav-drawer-toggle" class="btn btn-icon nav-drawer-btn" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="app-sidebar">☰</button>
+        <button id="nav-collapse-toggle" class="btn btn-icon nav-collapse-btn" type="button" aria-label="Toggle navigation rail" aria-pressed="false" title="Collapse or expand navigation rail">⇔</button>
         <div class="brand-lockup">
-          <img class="brand-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" width="42" height="42">
-          <div>
+          <img class="brand-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" width="32" height="32">
+          <div class="brand-compact">
             <div class="brand-row">
               <h1>Hunt<span class="brand-accent">OS</span></h1>
-              <span class="arbiter-badge">Reignbow Arbiter · Path of the Hunt</span>
+              <span id="active-section-breadcrumb" class="breadcrumb-pill">Command / Overview</span>
               <span id="last-updated" class="pill tabular">Loading…</span>
-              <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
             </div>
             <p id="campaign-subtitle" class="subtitle">Local-First Job Search Operating System</p>
           </div>
@@ -35,54 +36,90 @@
           <span aria-hidden="true">&times;</span>
         </button>
         <button id="live-sync-toggle" class="btn btn-sm live-sync-btn hidden" type="button" aria-pressed="true" title="Toggle 15s non-destructive background auto-sync">Live Sync: ON</button>
-        <button id="export-csv-btn" class="btn" type="button">Export CSV</button>
+        <span id="topbar-campaign-pill" class="pill tabular hidden">0 submitted</span>
+        <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
+        <button id="export-csv-btn" class="btn btn-sm" type="button">Export CSV</button>
         <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle theme" title="Toggle Dark / Light theme">
           <span id="theme-icon" aria-hidden="true">☀</span>
         </button>
       </div>
     </div>
-
-    <nav class="container nav-tabs" role="tablist" aria-label="Primary views">
-      <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">Overview</button>
-      <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">Ledger</button>
-      <button id="tab-discover" type="button" role="tab" class="nav-tab" data-tab="discover" aria-selected="false">
-        <span>Discover</span>
-        <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button id="tab-resumes" type="button" role="tab" class="nav-tab" data-tab="resumes" aria-selected="false">
-        <span>Resumes &amp; Gate</span>
-        <span id="resumes-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button id="tab-answers" type="button" role="tab" class="nav-tab" data-tab="answers" aria-selected="false">
-        <span>Answer Vault</span>
-        <span id="answers-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
-      <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
-        <span>Recruiter Threads</span>
-        <span id="threads-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button type="button" role="tab" class="nav-tab" data-tab="prep" aria-selected="false">
-        <span>Interview Prep</span>
-        <span id="prep-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button id="tab-practice" type="button" role="tab" class="nav-tab" data-tab="practice" aria-selected="false">
-        <span>Practice Lab</span>
-        <span id="practice-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button id="tab-swarm" type="button" role="tab" class="nav-tab" data-tab="swarm" aria-selected="false">
-        <span>Swarm &amp; Chat</span>
-        <span id="swarm-count-pill" class="tab-count tabular hidden">0</span>
-      </button>
-      <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false">Browser</button>
-      <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
-        <span>Encrypted Vault</span>
-        <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
-      </button>
-    </nav>
   </header>
 
-  <main class="container main">
+  <div id="nav-drawer-backdrop" class="nav-drawer-backdrop hidden" aria-hidden="true"></div>
+
+  <div id="app-shell" class="app-shell">
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand-row">
+        <span class="arbiter-badge">Reignbow Arbiter</span>
+        <button id="nav-drawer-close" class="btn btn-icon btn-ghost nav-drawer-close" type="button" aria-label="Close navigation menu">&times;</button>
+      </div>
+
+      <nav class="nav-tabs nav-rail" role="tablist" aria-label="Primary views">
+        <div class="nav-group">
+          <div class="nav-group-label">Command</div>
+          <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◈</span><span>Overview</span></span>
+          </button>
+          <button id="tab-swarm" type="button" role="tab" class="nav-tab" data-tab="swarm" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✦</span><span>Swarm &amp; Chat</span></span>
+            <span id="swarm-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Pipeline</div>
+          <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▤</span><span>Ledger</span></span>
+          </button>
+          <button id="tab-discover" type="button" role="tab" class="nav-tab" data-tab="discover" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◎</span><span>Discover</span></span>
+            <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+          <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✉</span><span>Threads</span></span>
+            <span id="threads-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+          <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◆</span><span>Contracts &amp; B2B</span></span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Candidate Kit</div>
+          <button id="tab-answers" type="button" role="tab" class="nav-tab" data-tab="answers" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">☑</span><span>Answer Vault</span></span>
+            <span id="answers-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+          <button id="tab-resumes" type="button" role="tab" class="nav-tab" data-tab="resumes" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▣</span><span>Resumes</span></span>
+            <span id="resumes-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+          <button type="button" role="tab" class="nav-tab" data-tab="prep" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">★</span><span>Interview Prep</span></span>
+            <span id="prep-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+          <button id="tab-practice" type="button" role="tab" class="nav-tab" data-tab="practice" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⌘</span><span>Practice Lab</span></span>
+            <span id="practice-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Workspace</div>
+          <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◫</span><span>Browser</span></span>
+          </button>
+          <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⛨</span><span>Vault &amp; Sync</span></span>
+            <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
+          </button>
+        </div>
+      </nav>
+    </aside>
+
+    <div class="app-content">
+      <main class="container main">
     <div id="banner" class="banner hidden" role="alert"></div>
 
     <!-- Interactive Guided Product Demo Bar (hidden unless /api/demo/info or ?demo=1) -->
@@ -165,6 +202,92 @@
 
     <!-- Tab 1: Overview & Interactive Pure-SVG Charts -->
     <section id="panel-overview" class="tab-panel">
+      <!-- Active Deadlines & Assessments Command Strip -->
+      <section id="overview-deadlines-section" class="card deadlines-section" aria-label="Active deadlines and assessments">
+        <div class="card-head">
+          <div>
+            <h2>Active Deadlines &amp; Assessments</h2>
+            <p class="card-desc">Live upcoming interviews, coding OAs, and take-home deadlines sorted soonest-first</p>
+          </div>
+          <div class="inline-actions">
+            <span id="deadlines-stat-upcoming" class="pill swarm-pill-warn tabular">Upcoming: 0</span>
+            <span id="deadlines-stat-completed" class="pill pill-vault-unlocked tabular">Completed: 0</span>
+            <button id="assessment-add-toggle" class="btn btn-primary btn-sm hidden" type="button">+ Add Deadline</button>
+          </div>
+        </div>
+
+        <div id="deadlines-feedback" class="vault-feedback hidden" role="status"></div>
+        <div id="deadlines-static-note" class="readonly-note hidden" role="note">
+          Static GitHub Pages mode: live assessment deadline tracking runs locally via <code>hunt serve</code> or <code>hunt demo</code> (prep notes are never published publicly).
+        </div>
+
+        <form id="assessment-create-form" class="answers-create-form hidden" novalidate>
+          <div class="app-editor-head">
+            <h3>Add Interview or Assessment Deadline</h3>
+            <span class="chip">Stored in local SQLite only</span>
+          </div>
+          <div class="deadlines-form-grid">
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-company">Company</label>
+              <input id="assessment-new-company" class="search-input discover-input" type="text" placeholder="e.g., Helios Silicon" autocomplete="off">
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-title">Assessment / Round Title</label>
+              <input id="assessment-new-title" class="search-input discover-input" type="text" placeholder="e.g., 20-min GPU Systems AI Interview" autocomplete="off">
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-kind">Kind</label>
+              <select id="assessment-new-kind" class="discover-select" aria-label="Assessment kind">
+                <option value="ai_interview">AI Interview</option>
+                <option value="coding_oa">Coding OA</option>
+                <option value="recruiter_screen">Recruiter Screen</option>
+                <option value="technical_loop">Technical Loop</option>
+                <option value="take_home">Take-Home</option>
+                <option value="b2b_discovery">B2B Discovery</option>
+              </select>
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-due">Due At</label>
+              <input id="assessment-new-due" class="search-input discover-input" type="datetime-local">
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-duration">Duration (min)</label>
+              <input id="assessment-new-duration" class="search-input discover-input" type="number" min="5" max="1440" value="60">
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-status">Status</label>
+              <select id="assessment-new-status" class="discover-select" aria-label="Assessment status">
+                <option value="upcoming" selected>Upcoming</option>
+                <option value="in_progress">In Progress</option>
+                <option value="completed">Completed</option>
+                <option value="skipped">Skipped</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="practice-create-two-col">
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-url">Portal / Call URL (Optional, http/https)</label>
+              <input id="assessment-new-url" class="search-input discover-input" type="url" placeholder="https://..." autocomplete="off" spellcheck="false">
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="assessment-new-notes">Prep Notes (Optional, Local-Only)</label>
+              <input id="assessment-new-notes" class="search-input discover-input" type="text" placeholder="Focus topics, screen-share check, target rate…" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="draft-actions">
+            <span class="card-desc">Deadlines due within 48 hours highlight automatically with an urgent countdown badge.</span>
+            <div class="inline-actions">
+              <button id="assessment-new-cancel" class="btn btn-sm" type="button">Cancel</button>
+              <button id="assessment-new-submit" class="btn btn-primary btn-sm" type="submit">Save Deadline</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="deadlines-list" class="deadlines-grid"></div>
+      </section>
+
       <div class="charts-grid">
         <article class="card span-7">
           <div class="card-head">
@@ -525,17 +648,141 @@
       </div>
     </section>
 
-    <!-- Tab 3: W-2 vs B2B Contracting View -->
+    <!-- Tab 3: W-2 vs B2B Contracting View + Interactive Dabney.moe B2B CRM -->
     <section id="panel-contracts" class="tab-panel hidden">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2>B2B Contracting Pipeline (Dabney.moe)</h2>
-            <p id="contracts-subtitle" class="card-desc">1099 / C2C / Retainer / Fractional engagements tracked alongside W-2 search</p>
+      <div class="contracts-stack">
+        <section id="b2b-crm-section" class="card b2b-crm-section" aria-label="Dabney.moe B2B Contracting CRM">
+          <div class="card-head">
+            <div>
+              <h2>Dabney.moe B2B Contracting CRM &amp; Pitch Drafter</h2>
+              <p class="card-desc">Track local-first AI, GPU compute, Rust systems, and boutique legal-tech B2B prospects with human-gated outreach drafting</p>
+            </div>
+            <span class="safety-pill-amber">Local SQLite only &mdash; never published to GitHub Pages</span>
           </div>
+
+          <div class="answers-stats-strip" aria-label="B2B CRM summary">
+            <span id="b2b-stat-total" class="pill tabular">Total Leads: 0</span>
+            <span id="b2b-stat-pipeline" class="pill swarm-pill-connected tabular">Active Pipeline: 0</span>
+            <span id="b2b-stat-retainers" class="pill pill-vault-unlocked tabular">Retainers / Won: 0</span>
+          </div>
+
+          <div id="b2b-static-notice" class="info-callout" role="note">
+            <div class="info-callout-title">B2B Contracting CRM Is Strictly Local-Only</div>
+            <p class="card-desc">
+              B2B contacts, consulting retainers, and human-gated outreach drafts live strictly in local SQLite and are never exported to public GitHub Pages. Run <code>hunt serve</code> or <code>hunt demo</code> locally to manage B2B leads and draft pitches.
+            </p>
+          </div>
+
+          <div id="b2b-live-wrap" class="answers-live-wrap hidden">
+            <div class="answers-toolbar">
+              <input id="b2b-search" class="search-input" type="search" placeholder="Filter by organization, location, contact, or pitch angle…" autocomplete="off" spellcheck="false">
+              <div class="select-row">
+                <select id="b2b-vertical-filter" aria-label="Filter B2B leads by vertical">
+                  <option value="all">All Verticals</option>
+                  <option value="legal_ai">Legal AI</option>
+                  <option value="boutique_law">Boutique Law</option>
+                  <option value="gpu_compute">GPU / Compute</option>
+                  <option value="healthcare_compliance">Healthcare Compliance</option>
+                  <option value="rust_systems">Rust Systems</option>
+                  <option value="other">Other</option>
+                </select>
+                <select id="b2b-stage-filter" aria-label="Filter B2B leads by stage">
+                  <option value="all">All Stages</option>
+                  <option value="prospect">Prospect</option>
+                  <option value="pitched">Pitched</option>
+                  <option value="discovery">Discovery</option>
+                  <option value="proposal">Proposal</option>
+                  <option value="active_retainer">Active Retainer</option>
+                  <option value="won">Won</option>
+                  <option value="passed">Passed</option>
+                </select>
+              </div>
+              <button id="b2b-add-toggle" class="btn btn-primary btn-sm" type="button">+ Add B2B Lead</button>
+            </div>
+
+            <div id="b2b-feedback" class="vault-feedback hidden" role="status"></div>
+
+            <form id="b2b-create-form" class="answers-create-form hidden" novalidate>
+              <div class="app-editor-head">
+                <h3>Add B2B Consulting Lead</h3>
+                <span class="chip">Human-gated outreach only · never auto-sends</span>
+              </div>
+              <div class="deadlines-form-grid">
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-org">Organization</label>
+                  <input id="b2b-new-org" class="search-input discover-input" type="text" placeholder="e.g., Desert Ridge Legal Group" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-vertical">Vertical</label>
+                  <select id="b2b-new-vertical" class="discover-select" aria-label="B2B lead vertical">
+                    <option value="legal_ai">Legal AI</option>
+                    <option value="boutique_law">Boutique Law</option>
+                    <option value="gpu_compute">GPU / Compute</option>
+                    <option value="healthcare_compliance">Healthcare Compliance</option>
+                    <option value="rust_systems" selected>Rust Systems</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-stage">Stage</label>
+                  <select id="b2b-new-stage" class="discover-select" aria-label="B2B lead stage">
+                    <option value="prospect" selected>Prospect</option>
+                    <option value="pitched">Pitched</option>
+                    <option value="discovery">Discovery</option>
+                    <option value="proposal">Proposal</option>
+                    <option value="active_retainer">Active Retainer</option>
+                    <option value="won">Won</option>
+                    <option value="passed">Passed</option>
+                  </select>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-location">Location</label>
+                  <input id="b2b-new-location" class="search-input discover-input" type="text" placeholder="e.g., Phoenix, AZ / Remote" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-rate">Rate / Retainer</label>
+                  <input id="b2b-new-rate" class="search-input discover-input" type="text" placeholder="e.g., $150/hr or $10k/mo retainer" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-contact">Contact Name (Optional)</label>
+                  <input id="b2b-new-contact" class="search-input discover-input" type="text" placeholder="e.g., Director of Engineering" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="practice-create-two-col">
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-channel">Contact Channel / URL (Optional)</label>
+                  <input id="b2b-new-channel" class="search-input discover-input" type="text" placeholder="https://... or LinkedIn / referral note" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="b2b-new-pitch">Pitch Angle</label>
+                  <input id="b2b-new-pitch" class="search-input discover-input" type="text" placeholder="e.g., Local-first Rust+WASM document pipeline with zero leakage" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="draft-actions">
+                <span class="card-desc">Click <strong>Draft B2B Pitch</strong> on any card to generate a human-gated outreach preview.</span>
+                <div class="inline-actions">
+                  <button id="b2b-new-cancel" class="btn btn-sm" type="button">Cancel</button>
+                  <button id="b2b-new-submit" class="btn btn-primary btn-sm" type="submit">Save B2B Lead</button>
+                </div>
+              </div>
+            </form>
+
+            <div id="b2b-leads-list" class="answers-grid"></div>
+          </div>
+        </section>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Tracked ContractB2B Engagements (Ledger)</h2>
+              <p id="contracts-subtitle" class="card-desc">1099 / C2C / Retainer / Fractional engagements tracked alongside W-2 search</p>
+            </div>
+          </div>
+          <div id="contracts-summary" class="contracts-strip"></div>
+          <div id="contracts-list" class="contracts-grid"></div>
         </div>
-        <div id="contracts-summary" class="contracts-strip"></div>
-        <div id="contracts-list" class="contracts-grid"></div>
       </div>
     </section>
 
@@ -996,12 +1243,14 @@
         </div>
       </div>
     </section>
-  </main>
+      </main>
 
-  <footer class="container footer">
-    <span>HuntOS — Reignbow Arbiter · Path of the Hunt · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
-    <span id="footer-meta" class="tabular"></span>
-  </footer>
+      <footer class="container footer">
+        <span>HuntOS — Reignbow Arbiter · Path of the Hunt · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
+        <span id="footer-meta" class="tabular"></span>
+      </footer>
+    </div>
+  </div>
 
   <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
 

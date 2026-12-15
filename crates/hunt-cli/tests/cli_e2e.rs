@@ -3177,3 +3177,371 @@ fn hunt_candidate_answer_vault_crud_invariants_demo_seed_and_publish_pages_priva
     assert_eq!(demo_json["summary"]["needs_input"], serde_json::json!(2));
     demo_handle.shutdown();
 }
+
+#[test]
+fn hunt_assessments_and_b2b_crm_crud_draft_pitch_demo_seed_and_publish_pages_privacy() {
+    let tmp = TempDirGuard::new("hunt-cli-deadlines-b2b-crm");
+    let ui_dir = tmp.path.join("ui");
+    let live_db = tmp.path.join("live.db");
+    let pages_out = tmp.path.join("pages-out");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('ok');").expect("js");
+
+    let handle = start_local_server(LocalServerConfig::new(
+        live_db.clone(),
+        Some(ui_dir.clone()),
+        0,
+    ))
+    .expect("start live server");
+    let addr = handle.addr();
+
+    // 1. Assessments validation (400 on missing required fields, bad kind/status, unsafe URL)
+    let (s_a_bad_url, _) = post_json_http(
+        addr,
+        "/api/assessments",
+        &serde_json::json!({
+            "company": "Helios Silicon",
+            "title": "Coding OA",
+            "kind": "coding_oa",
+            "due_at": "2026-12-16T20:00:00Z",
+            "status": "upcoming",
+            "url": "javascript:alert(1)"
+        }),
+    );
+    assert_eq!(s_a_bad_url, 400);
+
+    let (s_a_bad_kind, _) = post_json_http(
+        addr,
+        "/api/assessments",
+        &serde_json::json!({
+            "company": "Helios Silicon",
+            "title": "Coding OA",
+            "kind": "invalid_kind",
+            "due_at": "2026-12-16T20:00:00Z"
+        }),
+    );
+    assert_eq!(s_a_bad_kind, 400);
+
+    let (s_a_blank_co, _) = post_json_http(
+        addr,
+        "/api/assessments",
+        &serde_json::json!({
+            "company": "   ",
+            "title": "Coding OA",
+            "due_at": "2026-12-16T20:00:00Z"
+        }),
+    );
+    assert_eq!(s_a_blank_co, 400);
+
+    // 2. Assessments CRUD & active-soonest-first ordering
+    let assess_prep_sentinel = "LOCAL_ONLY_ASSESSMENT_PREP_NOTES_4411";
+    let (s_a1, a1_json) = post_json_http(
+        addr,
+        "/api/assessments",
+        &serde_json::json!({
+            "company": "Veritas Genomics",
+            "title": "Technical Loop",
+            "kind": "technical_loop",
+            "due_at": "2026-12-18T18:00:00Z",
+            "duration_minutes": 120,
+            "status": "upcoming",
+            "prep_notes": format!("Private clinical architecture walkthrough ({assess_prep_sentinel})"),
+            "url": "https://example.org/veritas-loop"
+        }),
+    );
+    assert_eq!(s_a1, 201);
+    let a1_id = a1_json["assessment"]["id"]
+        .as_str()
+        .expect("a1 id")
+        .to_owned();
+
+    let (s_a2, a2_json) = post_json_http(
+        addr,
+        "/api/assessments",
+        &serde_json::json!({
+            "company": "Helios Silicon",
+            "title": "GPU Coding OA",
+            "kind": "coding_oa",
+            "due_at": "2026-12-16T18:00:00Z",
+            "duration_minutes": 90,
+            "status": "upcoming",
+            "prep_notes": "Review warp scheduling",
+            "url": "https://example.org/helios-oa"
+        }),
+    );
+    assert_eq!(s_a2, 201);
+    let a2_id = a2_json["assessment"]["id"]
+        .as_str()
+        .expect("a2 id")
+        .to_owned();
+
+    let (s_a_list, b_a_list) = tcp_http_request(
+        addr,
+        "GET /api/assessments HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_a_list, 200);
+    let a_list: serde_json::Value = serde_json::from_str(&b_a_list).expect("assessments list");
+    assert_eq!(a_list["summary"]["total"], serde_json::json!(2));
+    assert_eq!(a_list["summary"]["upcoming"], serde_json::json!(2));
+    assert_eq!(a_list["assessments"][0]["id"], serde_json::json!(a2_id));
+    assert_eq!(a_list["assessments"][1]["id"], serde_json::json!(a1_id));
+
+    // PATCH assessment: 404 on unknown, 400 on bad URL, 200 on mark completed (moves after active!)
+    let (s_a_404, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/assessments/missing_404",
+        &serde_json::json!({ "status": "completed" }),
+    );
+    assert_eq!(s_a_404, 404);
+
+    let (s_a_patch_bad, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/assessments/{a2_id}"),
+        &serde_json::json!({ "url": "ftp://example.org/bad" }),
+    );
+    assert_eq!(s_a_patch_bad, 400);
+
+    let (s_a_patch_ok, a_patched) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/assessments/{a2_id}"),
+        &serde_json::json!({ "status": "completed" }),
+    );
+    assert_eq!(s_a_patch_ok, 200);
+    assert_eq!(
+        a_patched["assessment"]["status"],
+        serde_json::json!("completed")
+    );
+
+    // 3. B2B Leads CRUD, validation, filtering, and human-gated pitch drafter
+    let (s_b_bad_org, _) = post_json_http(
+        addr,
+        "/api/b2b-leads",
+        &serde_json::json!({
+            "organization": "   ",
+            "vertical": "legal_ai",
+            "stage": "prospect"
+        }),
+    );
+    assert_eq!(s_b_bad_org, 400);
+
+    let (s_b_bad_vert, _) = post_json_http(
+        addr,
+        "/api/b2b-leads",
+        &serde_json::json!({
+            "organization": "LexForge AI",
+            "vertical": "not_a_vertical",
+            "stage": "prospect"
+        }),
+    );
+    assert_eq!(s_b_bad_vert, 400);
+
+    let b2b_contact_sentinel = "LOCAL_ONLY_B2B_CONTACT_NAME_5522";
+    let b2b_channel_sentinel = "LOCAL_ONLY_B2B_CHANNEL_6633";
+    let (s_b1, b1_json) = post_json_http(
+        addr,
+        "/api/b2b-leads",
+        &serde_json::json!({
+            "organization": "LexForge AI",
+            "vertical": "legal_ai",
+            "location": "New York, NY",
+            "contact_name": b2b_contact_sentinel,
+            "contact_channel": b2b_channel_sentinel,
+            "rate_or_retainer": "$18k/mo retainer",
+            "stage": "prospect",
+            "pitch_angle": "Deterministic Rust citation verification"
+        }),
+    );
+    assert_eq!(s_b1, 201);
+    let b1_id = b1_json["lead"]["id"].as_str().expect("b1 id").to_owned();
+
+    // PATCH lead: 404 on unknown, 400 on invalid stage, 200 on stage transition
+    let (s_b_404, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/b2b-leads/missing_lead_404",
+        &serde_json::json!({ "stage": "discovery" }),
+    );
+    assert_eq!(s_b_404, 404);
+
+    let (s_b_bad_stage, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/b2b-leads/{b1_id}"),
+        &serde_json::json!({ "stage": "invalid_stage" }),
+    );
+    assert_eq!(s_b_bad_stage, 400);
+
+    let (s_b_patch_ok, b_patched) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/b2b-leads/{b1_id}"),
+        &serde_json::json!({ "stage": "discovery" }),
+    );
+    assert_eq!(s_b_patch_ok, 200);
+    assert_eq!(b_patched["lead"]["stage"], serde_json::json!("discovery"));
+
+    // POST /api/b2b-leads/<id>/draft-pitch: 404 on missing, 200 with requires_human_send: true + persisted last_draft
+    let (s_draft_404, _) = post_json_http(
+        addr,
+        "/api/b2b-leads/missing_lead_404/draft-pitch",
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_draft_404, 404);
+
+    let (s_draft_ok, draft_json) = post_json_http(
+        addr,
+        &format!("/api/b2b-leads/{b1_id}/draft-pitch"),
+        &serde_json::json!({ "focus": "LOCAL_ONLY_B2B_DRAFT_SENTINEL_7744" }),
+    );
+    assert_eq!(s_draft_ok, 200);
+    assert_eq!(draft_json["requires_human_send"], serde_json::json!(true));
+    assert!(draft_json["subject"]
+        .as_str()
+        .expect("subject")
+        .contains("LexForge AI"));
+    let draft_body = draft_json["body"].as_str().expect("body");
+    assert!(draft_body.contains("Dabney.moe"));
+    assert!(draft_body.contains("LOCAL_ONLY_B2B_DRAFT_SENTINEL_7744"));
+    assert!(draft_json["lead"]["last_draft"]
+        .as_str()
+        .expect("persisted last_draft")
+        .contains("LOCAL_ONLY_B2B_DRAFT_SENTINEL_7744"));
+
+    // GET /api/b2b-leads filtering + storage_notice + 400 on bad filter
+    let (s_b_filt, b_b_filt) = tcp_http_request(
+        addr,
+        "GET /api/b2b-leads?vertical=legal_ai&stage=discovery HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_b_filt, 200);
+    let b_filt_json: serde_json::Value = serde_json::from_str(&b_b_filt).expect("b2b list json");
+    assert_eq!(b_filt_json["leads"].as_array().expect("leads").len(), 1);
+    assert_eq!(b_filt_json["summary"]["total"], serde_json::json!(1));
+    assert_eq!(b_filt_json["summary"]["discovery"], serde_json::json!(1));
+    assert_eq!(
+        b_filt_json["storage_notice"],
+        serde_json::json!("Local-only SQLite — never exported to public GitHub Pages")
+    );
+
+    let (s_b_bad_q, _) = tcp_http_request(
+        addr,
+        "GET /api/b2b-leads?vertical=bad_vert HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_b_bad_q, 400);
+
+    // 4. CRITICAL PRIVACY INVARIANT: `hunt publish-pages` exports ZERO text from assessments or b2b_leads!
+    let publish = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            live_db.to_str().expect("utf8 db"),
+            "--out",
+            pages_out.to_str().expect("utf8 out"),
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+        ])
+        .output()
+        .expect("run hunt publish-pages");
+    assert!(
+        publish.status.success(),
+        "publish-pages failed: {}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    for rel in [
+        "applications.json",
+        "stats.json",
+        "data/applications.json",
+        "data/stats.json",
+        "index.html",
+    ] {
+        let content = fs::read_to_string(pages_out.join(rel)).expect("read published file");
+        for forbidden in [
+            assess_prep_sentinel,
+            b2b_contact_sentinel,
+            b2b_channel_sentinel,
+            "LOCAL_ONLY_B2B_DRAFT_SENTINEL_7744",
+            "LexForge AI",
+        ] {
+            assert!(
+                !content.contains(forbidden),
+                "published file {rel} leaked private sentinel '{forbidden}'!"
+            );
+        }
+    }
+
+    // 5. DELETE endpoints for both assessments and b2b_leads (200 then 404)
+    let (s_del_a, b_del_a) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/assessments/{a2_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del_a, 200);
+    let del_a_json: serde_json::Value = serde_json::from_str(&b_del_a).expect("del a json");
+    assert_eq!(del_a_json["deleted"], serde_json::json!(true));
+    assert_eq!(del_a_json["id"], serde_json::json!(a2_id));
+
+    let (s_del_a_404, _) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/assessments/{a2_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del_a_404, 404);
+
+    let (s_del_b, b_del_b) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/b2b-leads/{b1_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del_b, 200);
+    let del_b_json: serde_json::Value = serde_json::from_str(&b_del_b).expect("del b json");
+    assert_eq!(del_b_json["deleted"], serde_json::json!(true));
+    assert_eq!(del_b_json["id"], serde_json::json!(b1_id));
+
+    let (s_del_b_404, _) = tcp_http_request(
+        addr,
+        &format!("DELETE /api/b2b-leads/{b1_id} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(s_del_b_404, 404);
+
+    handle.shutdown();
+
+    // 6. Verify --demo mode seeds 4 synthetic assessments + 4 synthetic B2B leads (zero PII)
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let demo_addr = demo_handle.addr();
+
+    let (s_da, b_da) = tcp_http_request(
+        demo_addr,
+        "GET /api/assessments HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_da, 200);
+    let da_json: serde_json::Value = serde_json::from_str(&b_da).expect("demo assessments json");
+    assert_eq!(da_json["assessments"].as_array().expect("arr").len(), 4);
+    assert_eq!(da_json["summary"]["total"], serde_json::json!(4));
+    assert_eq!(da_json["summary"]["upcoming"], serde_json::json!(2));
+    assert_eq!(da_json["summary"]["in_progress"], serde_json::json!(1));
+    assert_eq!(da_json["summary"]["completed"], serde_json::json!(1));
+
+    let (s_db, b_db) = tcp_http_request(
+        demo_addr,
+        "GET /api/b2b-leads HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_db, 200);
+    let db_json: serde_json::Value = serde_json::from_str(&b_db).expect("demo b2b json");
+    assert_eq!(db_json["leads"].as_array().expect("arr").len(), 4);
+    assert_eq!(db_json["summary"]["total"], serde_json::json!(4));
+    assert_eq!(db_json["summary"]["active_pipeline"], serde_json::json!(3));
+    assert_eq!(db_json["summary"]["active_retainer"], serde_json::json!(1));
+    assert_eq!(
+        db_json["storage_notice"],
+        serde_json::json!("Local-only SQLite — never exported to public GitHub Pages")
+    );
+
+    demo_handle.shutdown();
+}

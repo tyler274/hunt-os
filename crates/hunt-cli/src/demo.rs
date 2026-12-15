@@ -12,9 +12,9 @@ use hunt_domain::{
     ReplyApprovalState, RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    AnswerCategory, AnswerStatus, CandidateAnswer, ImprovementTargetArea, NewPracticeProblem,
-    PracticeDifficulty, PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage,
-    SwarmMessageRole,
+    AnswerCategory, AnswerStatus, Assessment, AssessmentKind, AssessmentStatus, B2bLead, B2bStage,
+    B2bVertical, CandidateAnswer, ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty,
+    PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
 };
 
 use crate::server::{
@@ -139,6 +139,8 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
     let _ = seed_default_practice_problems_if_empty(store)?;
     seed_demo_swarm_hub_if_empty(store)?;
     seed_demo_candidate_answers_if_empty(store)?;
+    seed_demo_assessments_if_empty(store)?;
+    seed_demo_b2b_leads_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1443,6 +1445,134 @@ fn seed_demo_candidate_answers_if_empty(store: &mut SqliteStore) -> Result<(), C
     ];
     for row in &demo_rows {
         let _ = store.upsert_candidate_answer(row)?;
+    }
+    Ok(())
+}
+
+/// Seeds 4 clearly synthetic zero-PII assessments for `--demo` mode (urgent, upcoming, in-progress, completed).
+fn seed_demo_assessments_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    let (existing, _) = store.list_assessments()?;
+    if !existing.is_empty() {
+        return Ok(());
+    }
+    let demo_rows = [
+        Assessment {
+            id: "helios-silicon-coding-oa".to_owned(),
+            company: "Helios Silicon".to_owned(),
+            title: "GPU Kernel & Allocator Coding OA".to_owned(),
+            kind: AssessmentKind::CodingOa,
+            due_at: "2026-12-16T23:59:00Z".to_owned(),
+            duration_minutes: 90,
+            status: AssessmentStatus::Upcoming,
+            prep_notes: "Review warp scheduling, ZeroCopyAlloc slab invariants, and Rust/C++20 lock-free queues.".to_owned(),
+            url: "https://example.org/assessments/helios-silicon-oa".to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        Assessment {
+            id: "veritas-genomics-ai-interview".to_owned(),
+            company: "Veritas Genomics".to_owned(),
+            title: "Clinical AI Architecture & Voice Agent Screen".to_owned(),
+            kind: AssessmentKind::AiInterview,
+            due_at: "2026-12-17T18:00:00Z".to_owned(),
+            duration_minutes: 30,
+            status: AssessmentStatus::Upcoming,
+            prep_notes: "Prepare zero-PHI clinical retrieval boundaries and TLA+ workflow verification examples.".to_owned(),
+            url: "https://example.org/assessments/veritas-genomics-ai".to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        Assessment {
+            id: "kestrel-ai-b2b-discovery".to_owned(),
+            company: "Kestrel AI".to_owned(),
+            title: "Fractional MCP Harness Scoping Call".to_owned(),
+            kind: AssessmentKind::B2bDiscovery,
+            due_at: "2026-12-19T16:30:00Z".to_owned(),
+            duration_minutes: 45,
+            status: AssessmentStatus::InProgress,
+            prep_notes: "Walk through 15 hrs/wk fractional SOW milestones and deterministic tool-policy gates.".to_owned(),
+            url: "https://example.org/assessments/kestrel-discovery".to_owned(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        Assessment {
+            id: "cinder-storage-recruiter-screen".to_owned(),
+            company: "Cinder Storage".to_owned(),
+            title: "Initial Recruiter Alignment Screen".to_owned(),
+            kind: AssessmentKind::RecruiterScreen,
+            due_at: "2026-12-14T15:00:00Z".to_owned(),
+            duration_minutes: 25,
+            status: AssessmentStatus::Completed,
+            prep_notes: "Completed — confirmed Rust storage engine track and US Remote alignment.".to_owned(),
+            url: String::new(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+    ];
+    for row in &demo_rows {
+        let _ = store.upsert_assessment(row)?;
+    }
+    Ok(())
+}
+
+/// Seeds 4 clearly synthetic zero-PII B2B contracting leads across distinct verticals and stages.
+fn seed_demo_b2b_leads_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    let (existing, _) = store.list_b2b_leads(None, None)?;
+    if !existing.is_empty() {
+        return Ok(());
+    }
+    let demo_rows = [
+        B2bLead {
+            id: "lexforge-ai-legal".to_owned(),
+            organization: "LexForge AI".to_owned(),
+            vertical: B2bVertical::LegalAi,
+            location: "New York, NY (Remote)".to_owned(),
+            contact_name: "Head of Engineering (Demo)".to_owned(),
+            contact_channel: "LinkedIn DM".to_owned(),
+            rate_or_retainer: "$18k/mo retainer".to_owned(),
+            stage: B2bStage::Discovery,
+            pitch_angle: "Deterministic Rust citation verification and fail-closed legal RAG evaluation harnesses.".to_owned(),
+            last_draft: String::new(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        B2bLead {
+            id: "cedar-ridge-law".to_owned(),
+            organization: "Cedar Ridge Boutique Law".to_owned(),
+            vertical: B2bVertical::BoutiqueLaw,
+            location: "Seattle, WA".to_owned(),
+            contact_name: "Managing Partner (Demo)".to_owned(),
+            contact_channel: "Warm Referral".to_owned(),
+            rate_or_retainer: "$225/hr fixed-scope".to_owned(),
+            stage: B2bStage::Prospect,
+            pitch_angle: "Local-first e-discovery indexing and confidential client intake automation with zero third-party data leakage.".to_owned(),
+            last_draft: String::new(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        B2bLead {
+            id: "tensorpeak-gpu-cloud".to_owned(),
+            organization: "TensorPeak GPU Cloud".to_owned(),
+            vertical: B2bVertical::GpuCompute,
+            location: "Santa Clara, CA".to_owned(),
+            contact_name: "VP Infrastructure (Demo)".to_owned(),
+            contact_channel: "Partner Portal (example.org)".to_owned(),
+            rate_or_retainer: "$20k/mo retainer".to_owned(),
+            stage: B2bStage::Pitched,
+            pitch_angle: "CUDA/Vulkan kernel profiling, Rust scheduler hardening, and OpenTelemetry cluster observability.".to_owned(),
+            last_draft: String::new(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        B2bLead {
+            id: "medguard-clinical-systems".to_owned(),
+            organization: "MedGuard Clinical Systems".to_owned(),
+            vertical: B2bVertical::HealthcareCompliance,
+            location: "US Remote".to_owned(),
+            contact_name: "Chief Compliance Officer (Demo)".to_owned(),
+            contact_channel: "Executive Intro".to_owned(),
+            rate_or_retainer: "$16k/mo retainer".to_owned(),
+            stage: B2bStage::ActiveRetainer,
+            pitch_angle: "Zero-PHI export gates, TLA+ clinical state-machine proofs, and reproducible HIPAA audit evidence.".to_owned(),
+            last_draft: String::new(),
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+    ];
+    for row in &demo_rows {
+        let _ = store.upsert_b2b_lead(row)?;
     }
     Ok(())
 }

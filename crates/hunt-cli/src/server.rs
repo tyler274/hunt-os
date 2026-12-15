@@ -24,11 +24,12 @@ use hunt_domain::{
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, BrowserScriptFilter,
-    CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea, NewBrowserScript,
-    NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase,
-    SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage, SwarmMessageRole,
-    TrackerApplicationRow, TrackerLedgerFile,
+    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, Assessment, AssessmentKind,
+    AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical,
+    BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
+    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
+    PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage,
+    SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
 };
 use serde_json::{json, Value};
 
@@ -472,6 +473,52 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
             }
             if req.method == "DELETE" {
                 return api_delete_answer(config, &answer_id);
+            }
+        }
+    }
+
+    if raw_path == "/api/assessments" && req.method == "GET" {
+        return api_list_assessments(config);
+    }
+
+    if raw_path == "/api/assessments" && req.method == "POST" {
+        return api_create_assessment(config, &req.body);
+    }
+
+    if let Some(id_segment) = raw_path.strip_prefix("/api/assessments/") {
+        if !id_segment.is_empty() && !id_segment.contains('/') {
+            let assessment_id = percent_decode(id_segment);
+            if req.method == "PATCH" {
+                return api_update_assessment(config, &assessment_id, &req.body);
+            }
+            if req.method == "DELETE" {
+                return api_delete_assessment(config, &assessment_id);
+            }
+        }
+    }
+
+    if raw_path == "/api/b2b-leads" && req.method == "GET" {
+        return api_list_b2b_leads(config, query.unwrap_or(""));
+    }
+
+    if raw_path == "/api/b2b-leads" && req.method == "POST" {
+        return api_create_b2b_lead(config, &req.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/b2b-leads/") {
+        if let Some(id_segment) = rest.strip_suffix("/draft-pitch") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let lead_id = percent_decode(id_segment);
+                return api_draft_b2b_pitch(config, &lead_id, &req.body);
+            }
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            let lead_id = percent_decode(rest);
+            if req.method == "PATCH" {
+                return api_update_b2b_lead(config, &lead_id, &req.body);
+            }
+            if req.method == "DELETE" {
+                return api_delete_b2b_lead(config, &lead_id);
             }
         }
     }
@@ -4211,6 +4258,669 @@ fn slugify_answer_route_id(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+const B2B_STORAGE_NOTICE: &str = "Local-only SQLite — never exported to public GitHub Pages";
+
+fn optional_string_field(parsed: &Value, key: &str) -> Result<Option<String>, String> {
+    match parsed.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("field '{key}' must be a string")),
+    }
+}
+
+fn api_list_assessments(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.list_assessments() {
+        Ok((assessments, summary)) => HttpResponse::json_ok(&json!({
+            "assessments": assessments,
+            "summary": summary
+        })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_create_assessment(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let company = match required_non_empty_str(&parsed, "company") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let title = match required_non_empty_str(&parsed, "title") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let due_at = match required_non_empty_str(&parsed, "due_at") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let kind = match parsed.get("kind") {
+        None | Some(Value::Null) => AssessmentKind::CodingOa,
+        Some(Value::String(raw)) => match AssessmentKind::parse(raw) {
+            Ok(k) => k,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'kind' must be a string");
+        }
+    };
+
+    let status = match parsed.get("status") {
+        None | Some(Value::Null) => AssessmentStatus::Upcoming,
+        Some(Value::String(raw)) => match AssessmentStatus::parse(raw) {
+            Ok(s) => s,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'status' must be a string");
+        }
+    };
+
+    let duration_minutes = match parsed.get("duration_minutes") {
+        None | Some(Value::Null) => 60_u32,
+        Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()) {
+            Some(v) => v,
+            None => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    "field 'duration_minutes' must be a positive integer",
+                );
+            }
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'duration_minutes' must be a positive integer",
+            );
+        }
+    };
+
+    let prep_notes = match optional_string_field(&parsed, "prep_notes") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let url = match optional_string_field(&parsed, "url") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let explicit_id = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let assessment_id = match explicit_id {
+        Some(id) => id,
+        None => {
+            let base = slugify_answer_route_id(&format!("{company}_{title}"));
+            let mut chosen = base.clone();
+            let mut suffix = 2_usize;
+            while store.get_assessment(&chosen).is_ok() {
+                chosen = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            chosen
+        }
+    };
+
+    let row = Assessment {
+        id: assessment_id,
+        company,
+        title,
+        kind,
+        due_at,
+        duration_minutes,
+        status,
+        prep_notes,
+        url,
+        updated_at: String::new(),
+    };
+
+    match store.upsert_assessment(&row) {
+        Ok(saved) => HttpResponse::json(201, "Created", &json!({ "assessment": saved })),
+        Err(StoreError::InvalidAssessment(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_update_assessment(
+    config: &LocalServerConfig,
+    assessment_id: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let company = match optional_string_field(&parsed, "company") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let title = match optional_string_field(&parsed, "title") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let due_at = match optional_string_field(&parsed, "due_at") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let prep_notes = match optional_string_field(&parsed, "prep_notes") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let url = match optional_string_field(&parsed, "url") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let kind = match parsed.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match AssessmentKind::parse(raw) {
+            Ok(k) => Some(k),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'kind' must be a string");
+        }
+    };
+
+    let status = match parsed.get("status") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match AssessmentStatus::parse(raw) {
+            Ok(s) => Some(s),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'status' must be a string");
+        }
+    };
+
+    let duration_minutes = match parsed.get("duration_minutes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()) {
+            Some(v) => Some(v),
+            None => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    "field 'duration_minutes' must be a positive integer",
+                );
+            }
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'duration_minutes' must be a positive integer",
+            );
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let patch = AssessmentPatch {
+        company,
+        title,
+        kind,
+        due_at,
+        duration_minutes,
+        status,
+        prep_notes,
+        url,
+        updated_at: None,
+    };
+
+    match store.update_assessment(assessment_id, &patch) {
+        Ok(updated) => HttpResponse::json_ok(&json!({ "assessment": updated })),
+        Err(StoreError::AssessmentNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("assessment '{assessment_id}' not found"),
+        ),
+        Err(StoreError::InvalidAssessment(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_delete_assessment(config: &LocalServerConfig, assessment_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.delete_assessment(assessment_id) {
+        Ok(()) => HttpResponse::json_ok(&json!({
+            "deleted": true,
+            "id": assessment_id
+        })),
+        Err(StoreError::AssessmentNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("assessment '{assessment_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_list_b2b_leads(config: &LocalServerConfig, query_str: &str) -> HttpResponse {
+    let params = parse_query_params(query_str);
+    let vertical = match params.get("vertical").map(String::as_str) {
+        None | Some("") | Some("all") => None,
+        Some(raw) => match B2bVertical::parse(raw) {
+            Ok(v) => Some(v),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+    };
+    let stage = match params.get("stage").map(String::as_str) {
+        None | Some("") | Some("all") => None,
+        Some(raw) => match B2bStage::parse(raw) {
+            Ok(s) => Some(s),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+    };
+
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    match store.list_b2b_leads(vertical, stage) {
+        Ok((leads, summary)) => HttpResponse::json_ok(&json!({
+            "leads": leads,
+            "summary": summary,
+            "storage_notice": B2B_STORAGE_NOTICE
+        })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_create_b2b_lead(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let organization = match required_non_empty_str(&parsed, "organization") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let vertical = match parsed.get("vertical") {
+        None | Some(Value::Null) => B2bVertical::Other,
+        Some(Value::String(raw)) => match B2bVertical::parse(raw) {
+            Ok(v) => v,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'vertical' must be a string",
+            );
+        }
+    };
+
+    let stage = match parsed.get("stage") {
+        None | Some(Value::Null) => B2bStage::Prospect,
+        Some(Value::String(raw)) => match B2bStage::parse(raw) {
+            Ok(s) => s,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'stage' must be a string");
+        }
+    };
+
+    let location = match optional_string_field(&parsed, "location") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let contact_name = match optional_string_field(&parsed, "contact_name") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let contact_channel = match optional_string_field(&parsed, "contact_channel") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let rate_or_retainer = match optional_string_field(&parsed, "rate_or_retainer") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let pitch_angle = match optional_string_field(&parsed, "pitch_angle") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let last_draft = match optional_string_field(&parsed, "last_draft") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let explicit_id = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let lead_id = match explicit_id {
+        Some(id) => id,
+        None => {
+            let base = slugify_answer_route_id(&organization);
+            let mut chosen = base.clone();
+            let mut suffix = 2_usize;
+            while store.get_b2b_lead(&chosen).is_ok() {
+                chosen = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            chosen
+        }
+    };
+
+    let row = B2bLead {
+        id: lead_id,
+        organization,
+        vertical,
+        location,
+        contact_name,
+        contact_channel,
+        rate_or_retainer,
+        stage,
+        pitch_angle,
+        last_draft,
+        updated_at: String::new(),
+    };
+
+    match store.upsert_b2b_lead(&row) {
+        Ok(saved) => HttpResponse::json(201, "Created", &json!({ "lead": saved })),
+        Err(StoreError::InvalidB2bLead(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_update_b2b_lead(config: &LocalServerConfig, lead_id: &str, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let organization = match optional_string_field(&parsed, "organization") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let location = match optional_string_field(&parsed, "location") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let contact_name = match optional_string_field(&parsed, "contact_name") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let contact_channel = match optional_string_field(&parsed, "contact_channel") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let rate_or_retainer = match optional_string_field(&parsed, "rate_or_retainer") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let pitch_angle = match optional_string_field(&parsed, "pitch_angle") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let last_draft = match optional_string_field(&parsed, "last_draft") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let vertical = match parsed.get("vertical") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match B2bVertical::parse(raw) {
+            Ok(v) => Some(v),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'vertical' must be a string",
+            );
+        }
+    };
+
+    let stage = match parsed.get("stage") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match B2bStage::parse(raw) {
+            Ok(s) => Some(s),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'stage' must be a string");
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let patch = B2bLeadPatch {
+        organization,
+        vertical,
+        location,
+        contact_name,
+        contact_channel,
+        rate_or_retainer,
+        stage,
+        pitch_angle,
+        last_draft,
+        updated_at: None,
+    };
+
+    match store.update_b2b_lead(lead_id, &patch) {
+        Ok(updated) => HttpResponse::json_ok(&json!({ "lead": updated })),
+        Err(StoreError::B2bLeadNotFound(_)) => {
+            HttpResponse::json_error(404, "Not Found", format!("b2b lead '{lead_id}' not found"))
+        }
+        Err(StoreError::InvalidB2bLead(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_delete_b2b_lead(config: &LocalServerConfig, lead_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.delete_b2b_lead(lead_id) {
+        Ok(()) => HttpResponse::json_ok(&json!({
+            "deleted": true,
+            "id": lead_id
+        })),
+        Err(StoreError::B2bLeadNotFound(_)) => {
+            HttpResponse::json_error(404, "Not Found", format!("b2b lead '{lead_id}' not found"))
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+/// Generates a strictly human-gated, vertical-tailored B2B consulting outreach draft for a lead,
+/// persists `last_draft` in local SQLite, and NEVER sends any external message automatically.
+fn api_draft_b2b_pitch(config: &LocalServerConfig, lead_id: &str, body: &[u8]) -> HttpResponse {
+    let custom_focus = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(val) => match optional_string_field(&val, "focus") {
+                Ok(v) => v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+                Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+            },
+            Err(err) => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    format!("invalid JSON: {err}"),
+                );
+            }
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let lead = match store.get_b2b_lead(lead_id) {
+        Ok(l) => l,
+        Err(StoreError::B2bLeadNotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("b2b lead '{lead_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let (subject, draft_body) = build_b2b_pitch_draft(&lead, custom_focus.as_deref());
+    let persisted_draft = format!("Subject: {subject}\n\n{draft_body}");
+
+    let updated = match store.update_b2b_lead(
+        lead_id,
+        &B2bLeadPatch {
+            last_draft: Some(persisted_draft),
+            ..B2bLeadPatch::default()
+        },
+    ) {
+        Ok(l) => l,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    HttpResponse::json_ok(&json!({
+        "subject": subject,
+        "body": draft_body,
+        "requires_human_send": true,
+        "lead": updated
+    }))
+}
+
+fn build_b2b_pitch_draft(lead: &B2bLead, custom_focus: Option<&str>) -> (String, String) {
+    let greeting = if lead.contact_name.trim().is_empty() {
+        format!("Hi {} team,", lead.organization)
+    } else {
+        format!("Hi {},", lead.contact_name.trim())
+    };
+
+    let (subject_tag, capability_line, proof_line) = match lead.vertical {
+        B2bVertical::LegalAi => (
+            "Deterministic Legal AI Verification & Rust Pipelines",
+            "building auditable Rust retrieval, citation-verification, and fail-closed agent evaluation harnesses for legal AI products",
+            "Dabney.moe ships formal state-machine verification (TLA+/Kani), deterministic extraction pipelines, and zero-leakage document boundaries so legal outputs remain defensible under audit.",
+        ),
+        B2bVertical::BoutiqueLaw => (
+            "Confidential Local-First AI & E-Discovery Automation",
+            "deploying private, local-first document indexing, matter-intake workflows, and verifiable drafting assistants tailored for boutique law practices",
+            "Dabney.moe emphasizes strict client-confidentiality boundaries (local SQLite/on-prem execution, zero third-party training retention, and human-in-the-loop review gates).",
+        ),
+        B2bVertical::GpuCompute => (
+            "GPU Compute, CUDA/Vulkan Optimization & Rust Control Planes",
+            "hardening GPU scheduling control planes, CUDA/Vulkan kernel throughput, and OpenTelemetry cluster observability",
+            "Dabney.moe brings hands-on Rust systems engineering, low-overhead telemetry, and deterministic benchmark harnesses to cut tail latency and improve accelerator utilization.",
+        ),
+        B2bVertical::HealthcareCompliance => (
+            "Zero-PHI Clinical Systems & Verifiable HIPAA Architecture",
+            "architecting zero-PHI data boundaries, TLA+-verified clinical workflows, and automated HIPAA compliance evidence pipelines",
+            "Dabney.moe specializes in fail-closed privacy gates and formally checked state transitions so healthcare AI teams can ship rapidly without compliance surprises.",
+        ),
+        B2bVertical::RustSystems => (
+            "High-Assurance Rust Systems & Formal Verification Consulting",
+            "delivering production Rust architecture, memory-safe refactors, Kani/TLA+ verification, and sandboxed CI infrastructure",
+            "Dabney.moe helps engineering teams eliminate concurrency and boundary defects with minimal runtime overhead and clean, maintainable Rust crates.",
+        ),
+        B2bVertical::Other => (
+            "Senior Systems, AI Infrastructure & Verification Consulting",
+            "accelerating high-reliability Rust/AI systems, deterministic agent tooling, and observability-first infrastructure",
+            "Dabney.moe partners with technical teams on tightly scoped sprints or fractional retainers with clear deliverables and auditable engineering quality.",
+        ),
+    };
+
+    let subject = format!("{} — {subject_tag} (Dabney.moe)", lead.organization);
+
+    let angle_line = if !lead.pitch_angle.trim().is_empty() {
+        format!(
+            "Specifically for {}, I noticed a strong fit around: {}.",
+            lead.organization,
+            lead.pitch_angle.trim()
+        )
+    } else {
+        format!(
+            "I would be glad to compare notes on where deterministic engineering can unblock {}'s current roadmap.",
+            lead.organization
+        )
+    };
+
+    let focus_clause = custom_focus
+        .map(|f| format!("\n\nAdditional focus: {f}"))
+        .unwrap_or_default();
+
+    let scope_line = if !lead.rate_or_retainer.trim().is_empty() {
+        format!(
+            "We typically structure engagements as a focused sprint or fractional retainer (indicative target: {}).",
+            lead.rate_or_retainer.trim()
+        )
+    } else {
+        "We typically start with a fixed-scope 2-week architecture/implementation sprint or a fractional monthly retainer.".to_owned()
+    };
+
+    let body = format!(
+        "{greeting}\n\n\
+        I run Dabney.moe, an independent systems and AI engineering consultancy focused on {capability_line}.\n\n\
+        {angle_line} {proof_line}{focus_clause}\n\n\
+        {scope_line} Would you be open to a brief 20-minute scoping call next week?\n\n\
+        Best regards,\n\
+        Dabney.moe Consulting\n\
+        [Human-Gated Draft — review, personalize, and send manually; never auto-sent]"
+    );
+
+    (subject, body)
 }
 
 #[cfg(test)]

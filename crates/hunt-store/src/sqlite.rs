@@ -191,6 +191,298 @@ CREATE INDEX IF NOT EXISTS idx_candidate_answers_category_status
     ON candidate_answers (category, status);
 "#;
 
+const DEADLINES_AND_B2B_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS assessments (
+    id TEXT PRIMARY KEY,
+    company TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL DEFAULT 60,
+    status TEXT NOT NULL,
+    prep_notes TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assessments_status_due
+    ON assessments (status, due_at);
+
+CREATE TABLE IF NOT EXISTS b2b_leads (
+    id TEXT PRIMARY KEY,
+    organization TEXT NOT NULL,
+    vertical TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    contact_name TEXT NOT NULL DEFAULT '',
+    contact_channel TEXT NOT NULL DEFAULT '',
+    rate_or_retainer TEXT NOT NULL DEFAULT '',
+    stage TEXT NOT NULL,
+    pitch_angle TEXT NOT NULL DEFAULT '',
+    last_draft TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_b2b_leads_vertical_stage
+    ON b2b_leads (vertical, stage);
+"#;
+
+/// Kind of scheduled interview, assessment, or consulting discovery call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssessmentKind {
+    AiInterview,
+    CodingOa,
+    RecruiterScreen,
+    TechnicalLoop,
+    TakeHome,
+    B2bDiscovery,
+}
+
+impl AssessmentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AiInterview => "ai_interview",
+            Self::CodingOa => "coding_oa",
+            Self::RecruiterScreen => "recruiter_screen",
+            Self::TechnicalLoop => "technical_loop",
+            Self::TakeHome => "take_home",
+            Self::B2bDiscovery => "b2b_discovery",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ai_interview" => Ok(Self::AiInterview),
+            "coding_oa" => Ok(Self::CodingOa),
+            "recruiter_screen" => Ok(Self::RecruiterScreen),
+            "technical_loop" => Ok(Self::TechnicalLoop),
+            "take_home" => Ok(Self::TakeHome),
+            "b2b_discovery" => Ok(Self::B2bDiscovery),
+            other => Err(StoreError::InvalidAssessment(format!(
+                "invalid assessment kind '{other}'; expected ai_interview, coding_oa, recruiter_screen, technical_loop, take_home, or b2b_discovery"
+            ))),
+        }
+    }
+}
+
+/// Lifecycle state of an active deadline or assessment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssessmentStatus {
+    Upcoming,
+    InProgress,
+    Completed,
+    Skipped,
+}
+
+impl AssessmentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upcoming => "upcoming",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "upcoming" => Ok(Self::Upcoming),
+            "in_progress" => Ok(Self::InProgress),
+            "completed" => Ok(Self::Completed),
+            "skipped" => Ok(Self::Skipped),
+            other => Err(StoreError::InvalidAssessment(format!(
+                "invalid assessment status '{other}'; expected upcoming, in_progress, completed, or skipped"
+            ))),
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Upcoming | Self::InProgress)
+    }
+}
+
+/// Local-only active deadline / assessment record stored strictly in SQLite (never exported publicly).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assessment {
+    pub id: String,
+    pub company: String,
+    pub title: String,
+    pub kind: AssessmentKind,
+    pub due_at: String,
+    pub duration_minutes: u32,
+    pub status: AssessmentStatus,
+    pub prep_notes: String,
+    pub url: String,
+    pub updated_at: String,
+}
+
+/// Partial update patch for `SqliteStore::update_assessment`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssessmentPatch {
+    pub company: Option<String>,
+    pub title: Option<String>,
+    pub kind: Option<AssessmentKind>,
+    pub due_at: Option<String>,
+    pub duration_minutes: Option<u32>,
+    pub status: Option<AssessmentStatus>,
+    pub prep_notes: Option<String>,
+    pub url: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// Aggregate assessment counters returned alongside `GET /api/assessments`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssessmentSummary {
+    pub total: usize,
+    pub upcoming: usize,
+    pub in_progress: usize,
+    pub completed: usize,
+    pub skipped: usize,
+}
+
+/// Target consulting vertical for Dabney.moe B2B leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum B2bVertical {
+    LegalAi,
+    BoutiqueLaw,
+    GpuCompute,
+    HealthcareCompliance,
+    RustSystems,
+    Other,
+}
+
+impl B2bVertical {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegalAi => "legal_ai",
+            Self::BoutiqueLaw => "boutique_law",
+            Self::GpuCompute => "gpu_compute",
+            Self::HealthcareCompliance => "healthcare_compliance",
+            Self::RustSystems => "rust_systems",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "legal_ai" => Ok(Self::LegalAi),
+            "boutique_law" => Ok(Self::BoutiqueLaw),
+            "gpu_compute" => Ok(Self::GpuCompute),
+            "healthcare_compliance" => Ok(Self::HealthcareCompliance),
+            "rust_systems" => Ok(Self::RustSystems),
+            "other" => Ok(Self::Other),
+            other => Err(StoreError::InvalidB2bLead(format!(
+                "invalid b2b vertical '{other}'; expected legal_ai, boutique_law, gpu_compute, healthcare_compliance, rust_systems, or other"
+            ))),
+        }
+    }
+}
+
+/// Commercial pipeline stage for a local-only B2B consulting lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum B2bStage {
+    Prospect,
+    Pitched,
+    Discovery,
+    Proposal,
+    ActiveRetainer,
+    Won,
+    Passed,
+}
+
+impl B2bStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prospect => "prospect",
+            Self::Pitched => "pitched",
+            Self::Discovery => "discovery",
+            Self::Proposal => "proposal",
+            Self::ActiveRetainer => "active_retainer",
+            Self::Won => "won",
+            Self::Passed => "passed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "prospect" => Ok(Self::Prospect),
+            "pitched" => Ok(Self::Pitched),
+            "discovery" => Ok(Self::Discovery),
+            "proposal" => Ok(Self::Proposal),
+            "active_retainer" => Ok(Self::ActiveRetainer),
+            "won" => Ok(Self::Won),
+            "passed" => Ok(Self::Passed),
+            other => Err(StoreError::InvalidB2bLead(format!(
+                "invalid b2b stage '{other}'; expected prospect, pitched, discovery, proposal, active_retainer, won, or passed"
+            ))),
+        }
+    }
+
+    pub fn is_active_pipeline(self) -> bool {
+        matches!(
+            self,
+            Self::Prospect | Self::Pitched | Self::Discovery | Self::Proposal
+        )
+    }
+
+    fn sort_rank(self) -> u8 {
+        match self {
+            Self::ActiveRetainer => 0,
+            Self::Proposal => 1,
+            Self::Discovery => 2,
+            Self::Pitched => 3,
+            Self::Prospect => 4,
+            Self::Won => 5,
+            Self::Passed => 6,
+        }
+    }
+}
+
+/// Local-only B2B consulting lead record stored strictly in SQLite (never exported publicly).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct B2bLead {
+    pub id: String,
+    pub organization: String,
+    pub vertical: B2bVertical,
+    pub location: String,
+    pub contact_name: String,
+    pub contact_channel: String,
+    pub rate_or_retainer: String,
+    pub stage: B2bStage,
+    pub pitch_angle: String,
+    pub last_draft: String,
+    pub updated_at: String,
+}
+
+/// Partial update patch for `SqliteStore::update_b2b_lead`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct B2bLeadPatch {
+    pub organization: Option<String>,
+    pub vertical: Option<B2bVertical>,
+    pub location: Option<String>,
+    pub contact_name: Option<String>,
+    pub contact_channel: Option<String>,
+    pub rate_or_retainer: Option<String>,
+    pub stage: Option<B2bStage>,
+    pub pitch_angle: Option<String>,
+    pub last_draft: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// Aggregate CRM counters returned alongside `GET /api/b2b-leads`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct B2bLeadSummary {
+    pub total: usize,
+    pub active_pipeline: usize,
+    pub pitched: usize,
+    pub discovery: usize,
+    pub active_retainer: usize,
+    pub won: usize,
+}
+
 /// Category grouping for reusable local-only candidate ATS answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -704,6 +996,9 @@ impl SqliteStore {
             .map_err(StoreError::Sqlite)?;
         self.conn
             .execute_batch(CANDIDATE_ANSWERS_TABLES)
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute_batch(DEADLINES_AND_B2B_TABLES)
             .map_err(StoreError::Sqlite)?;
         Ok(())
     }
@@ -2149,6 +2444,686 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Lists all local-only assessments sorted active soonest `due_at` first, then completed/skipped,
+    /// along with aggregate `AssessmentSummary` counts.
+    pub fn list_assessments(&self) -> Result<(Vec<Assessment>, AssessmentSummary), StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
+                FROM assessments
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let company: String = row.get(1)?;
+                let title: String = row.get(2)?;
+                let kind_raw: String = row.get(3)?;
+                let due_at: String = row.get(4)?;
+                let duration_i64: i64 = row.get(5)?;
+                let status_raw: String = row.get(6)?;
+                let prep_notes: String = row.get(7)?;
+                let url: String = row.get(8)?;
+                let updated_at: String = row.get(9)?;
+                Ok((
+                    id,
+                    company,
+                    title,
+                    kind_raw,
+                    due_at,
+                    duration_i64,
+                    status_raw,
+                    prep_notes,
+                    url,
+                    updated_at,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut summary = AssessmentSummary::default();
+        let mut assessments = Vec::new();
+        for item in rows {
+            let (
+                id,
+                company,
+                title,
+                kind_raw,
+                due_at,
+                duration_i64,
+                status_raw,
+                prep_notes,
+                url,
+                updated_at,
+            ) = item.map_err(StoreError::Sqlite)?;
+            let kind = AssessmentKind::parse(&kind_raw)?;
+            let status = AssessmentStatus::parse(&status_raw)?;
+            summary.total += 1;
+            match status {
+                AssessmentStatus::Upcoming => summary.upcoming += 1,
+                AssessmentStatus::InProgress => summary.in_progress += 1,
+                AssessmentStatus::Completed => summary.completed += 1,
+                AssessmentStatus::Skipped => summary.skipped += 1,
+            }
+            assessments.push(Assessment {
+                id,
+                company,
+                title,
+                kind,
+                due_at,
+                duration_minutes: u32::try_from(duration_i64).unwrap_or(60),
+                status,
+                prep_notes,
+                url,
+                updated_at,
+            });
+        }
+
+        assessments.sort_by(|a, b| {
+            let a_inactive = !a.status.is_active();
+            let b_inactive = !b.status.is_active();
+            a_inactive
+                .cmp(&b_inactive)
+                .then_with(|| a.due_at.cmp(&b.due_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        Ok((assessments, summary))
+    }
+
+    /// Loads a single assessment by ID (`StoreError::AssessmentNotFound` if absent).
+    pub fn get_assessment(&self, id: &str) -> Result<Assessment, StoreError> {
+        let found = self
+            .conn
+            .query_row(
+                r#"
+                SELECT id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
+                FROM assessments
+                WHERE id = ?1
+                "#,
+                params![id],
+                |row| {
+                    let id: String = row.get(0)?;
+                    let company: String = row.get(1)?;
+                    let title: String = row.get(2)?;
+                    let kind_raw: String = row.get(3)?;
+                    let due_at: String = row.get(4)?;
+                    let duration_i64: i64 = row.get(5)?;
+                    let status_raw: String = row.get(6)?;
+                    let prep_notes: String = row.get(7)?;
+                    let url: String = row.get(8)?;
+                    let updated_at: String = row.get(9)?;
+                    Ok((
+                        id,
+                        company,
+                        title,
+                        kind_raw,
+                        due_at,
+                        duration_i64,
+                        status_raw,
+                        prep_notes,
+                        url,
+                        updated_at,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+
+        match found {
+            Some((
+                id,
+                company,
+                title,
+                kind_raw,
+                due_at,
+                duration_i64,
+                status_raw,
+                prep_notes,
+                url,
+                updated_at,
+            )) => Ok(Assessment {
+                id,
+                company,
+                title,
+                kind: AssessmentKind::parse(&kind_raw)?,
+                due_at,
+                duration_minutes: u32::try_from(duration_i64).unwrap_or(60),
+                status: AssessmentStatus::parse(&status_raw)?,
+                prep_notes,
+                url,
+                updated_at,
+            }),
+            None => Err(StoreError::AssessmentNotFound(id.to_owned())),
+        }
+    }
+
+    /// Inserts or replaces a local-only `Assessment` after validating required fields and safe URL.
+    pub fn upsert_assessment(&mut self, assessment: &Assessment) -> Result<Assessment, StoreError> {
+        validate_assessment_invariants(
+            &assessment.company,
+            &assessment.title,
+            &assessment.due_at,
+            assessment.duration_minutes,
+            &assessment.url,
+        )?;
+
+        let clean_id = if assessment.id.trim().is_empty() {
+            let fallback = format!("{}-{}", assessment.company, assessment.title);
+            slugify_answer_id(&fallback)
+        } else {
+            slugify_answer_id(&assessment.id)
+        };
+        if clean_id.is_empty() {
+            return Err(StoreError::InvalidAssessment(
+                "assessment id must contain ASCII alphanumeric characters".to_owned(),
+            ));
+        }
+
+        let updated_at = if assessment.updated_at.trim().is_empty() {
+            now_iso_utc()
+        } else {
+            assessment.updated_at.trim().to_owned()
+        };
+
+        let normalized = Assessment {
+            id: clean_id,
+            company: assessment.company.trim().to_owned(),
+            title: assessment.title.trim().to_owned(),
+            kind: assessment.kind,
+            due_at: assessment.due_at.trim().to_owned(),
+            duration_minutes: assessment.duration_minutes,
+            status: assessment.status,
+            prep_notes: assessment.prep_notes.trim().to_owned(),
+            url: assessment.url.trim().to_owned(),
+            updated_at,
+        };
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO assessments (
+                    id, company, title, kind, due_at, duration_minutes, status, prep_notes, url, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(id) DO UPDATE SET
+                    company = excluded.company,
+                    title = excluded.title,
+                    kind = excluded.kind,
+                    due_at = excluded.due_at,
+                    duration_minutes = excluded.duration_minutes,
+                    status = excluded.status,
+                    prep_notes = excluded.prep_notes,
+                    url = excluded.url,
+                    updated_at = excluded.updated_at
+                "#,
+                params![
+                    &normalized.id,
+                    &normalized.company,
+                    &normalized.title,
+                    normalized.kind.as_str(),
+                    &normalized.due_at,
+                    i64::from(normalized.duration_minutes),
+                    normalized.status.as_str(),
+                    &normalized.prep_notes,
+                    &normalized.url,
+                    &normalized.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(normalized)
+    }
+
+    /// Partially updates an existing `Assessment`, re-validating invariants before persisting.
+    pub fn update_assessment(
+        &mut self,
+        id: &str,
+        patch: &AssessmentPatch,
+    ) -> Result<Assessment, StoreError> {
+        let mut current = self.get_assessment(id)?;
+        if let Some(ref company) = patch.company {
+            current.company = company.trim().to_owned();
+        }
+        if let Some(ref title) = patch.title {
+            current.title = title.trim().to_owned();
+        }
+        if let Some(kind) = patch.kind {
+            current.kind = kind;
+        }
+        if let Some(ref due_at) = patch.due_at {
+            current.due_at = due_at.trim().to_owned();
+        }
+        if let Some(duration) = patch.duration_minutes {
+            current.duration_minutes = duration;
+        }
+        if let Some(status) = patch.status {
+            current.status = status;
+        }
+        if let Some(ref prep_notes) = patch.prep_notes {
+            current.prep_notes = prep_notes.trim().to_owned();
+        }
+        if let Some(ref url) = patch.url {
+            current.url = url.trim().to_owned();
+        }
+        current.updated_at = patch
+            .updated_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(now_iso_utc);
+
+        validate_assessment_invariants(
+            &current.company,
+            &current.title,
+            &current.due_at,
+            current.duration_minutes,
+            &current.url,
+        )?;
+
+        self.conn
+            .execute(
+                r#"
+                UPDATE assessments
+                SET company = ?2,
+                    title = ?3,
+                    kind = ?4,
+                    due_at = ?5,
+                    duration_minutes = ?6,
+                    status = ?7,
+                    prep_notes = ?8,
+                    url = ?9,
+                    updated_at = ?10
+                WHERE id = ?1
+                "#,
+                params![
+                    &current.id,
+                    &current.company,
+                    &current.title,
+                    current.kind.as_str(),
+                    &current.due_at,
+                    i64::from(current.duration_minutes),
+                    current.status.as_str(),
+                    &current.prep_notes,
+                    &current.url,
+                    &current.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(current)
+    }
+
+    /// Deletes an assessment by ID (`StoreError::AssessmentNotFound` if absent).
+    pub fn delete_assessment(&mut self, id: &str) -> Result<(), StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM assessments WHERE id = ?1", params![id])
+            .map_err(StoreError::Sqlite)?;
+        if deleted == 0 {
+            return Err(StoreError::AssessmentNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Lists local-only B2B contracting leads with optional vertical/stage filters plus full-CRM
+    /// `B2bLeadSummary` counters.
+    pub fn list_b2b_leads(
+        &self,
+        vertical: Option<B2bVertical>,
+        stage: Option<B2bStage>,
+    ) -> Result<(Vec<B2bLead>, B2bLeadSummary), StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, organization, vertical, location, contact_name, contact_channel,
+                       rate_or_retainer, stage, pitch_angle, last_draft, updated_at
+                FROM b2b_leads
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let organization: String = row.get(1)?;
+                let vertical_raw: String = row.get(2)?;
+                let location: String = row.get(3)?;
+                let contact_name: String = row.get(4)?;
+                let contact_channel: String = row.get(5)?;
+                let rate_or_retainer: String = row.get(6)?;
+                let stage_raw: String = row.get(7)?;
+                let pitch_angle: String = row.get(8)?;
+                let last_draft: String = row.get(9)?;
+                let updated_at: String = row.get(10)?;
+                Ok((
+                    id,
+                    organization,
+                    vertical_raw,
+                    location,
+                    contact_name,
+                    contact_channel,
+                    rate_or_retainer,
+                    stage_raw,
+                    pitch_angle,
+                    last_draft,
+                    updated_at,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut summary = B2bLeadSummary::default();
+        let mut filtered = Vec::new();
+        for item in rows {
+            let (
+                id,
+                organization,
+                vertical_raw,
+                location,
+                contact_name,
+                contact_channel,
+                rate_or_retainer,
+                stage_raw,
+                pitch_angle,
+                last_draft,
+                updated_at,
+            ) = item.map_err(StoreError::Sqlite)?;
+            let parsed_vertical = B2bVertical::parse(&vertical_raw)?;
+            let parsed_stage = B2bStage::parse(&stage_raw)?;
+            summary.total += 1;
+            if parsed_stage.is_active_pipeline() {
+                summary.active_pipeline += 1;
+            }
+            match parsed_stage {
+                B2bStage::Pitched => summary.pitched += 1,
+                B2bStage::Discovery => summary.discovery += 1,
+                B2bStage::ActiveRetainer => summary.active_retainer += 1,
+                B2bStage::Won => summary.won += 1,
+                B2bStage::Prospect | B2bStage::Proposal | B2bStage::Passed => {}
+            }
+            if vertical.is_some_and(|v| v != parsed_vertical) {
+                continue;
+            }
+            if stage.is_some_and(|s| s != parsed_stage) {
+                continue;
+            }
+            filtered.push(B2bLead {
+                id,
+                organization,
+                vertical: parsed_vertical,
+                location,
+                contact_name,
+                contact_channel,
+                rate_or_retainer,
+                stage: parsed_stage,
+                pitch_angle,
+                last_draft,
+                updated_at,
+            });
+        }
+
+        filtered.sort_by(|a, b| {
+            a.stage
+                .sort_rank()
+                .cmp(&b.stage.sort_rank())
+                .then_with(|| {
+                    a.organization
+                        .to_ascii_lowercase()
+                        .cmp(&b.organization.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        Ok((filtered, summary))
+    }
+
+    /// Loads a single B2B lead by ID (`StoreError::B2bLeadNotFound` if absent).
+    pub fn get_b2b_lead(&self, id: &str) -> Result<B2bLead, StoreError> {
+        let found = self
+            .conn
+            .query_row(
+                r#"
+                SELECT id, organization, vertical, location, contact_name, contact_channel,
+                       rate_or_retainer, stage, pitch_angle, last_draft, updated_at
+                FROM b2b_leads
+                WHERE id = ?1
+                "#,
+                params![id],
+                |row| {
+                    let id: String = row.get(0)?;
+                    let organization: String = row.get(1)?;
+                    let vertical_raw: String = row.get(2)?;
+                    let location: String = row.get(3)?;
+                    let contact_name: String = row.get(4)?;
+                    let contact_channel: String = row.get(5)?;
+                    let rate_or_retainer: String = row.get(6)?;
+                    let stage_raw: String = row.get(7)?;
+                    let pitch_angle: String = row.get(8)?;
+                    let last_draft: String = row.get(9)?;
+                    let updated_at: String = row.get(10)?;
+                    Ok((
+                        id,
+                        organization,
+                        vertical_raw,
+                        location,
+                        contact_name,
+                        contact_channel,
+                        rate_or_retainer,
+                        stage_raw,
+                        pitch_angle,
+                        last_draft,
+                        updated_at,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+
+        match found {
+            Some((
+                id,
+                organization,
+                vertical_raw,
+                location,
+                contact_name,
+                contact_channel,
+                rate_or_retainer,
+                stage_raw,
+                pitch_angle,
+                last_draft,
+                updated_at,
+            )) => Ok(B2bLead {
+                id,
+                organization,
+                vertical: B2bVertical::parse(&vertical_raw)?,
+                location,
+                contact_name,
+                contact_channel,
+                rate_or_retainer,
+                stage: B2bStage::parse(&stage_raw)?,
+                pitch_angle,
+                last_draft,
+                updated_at,
+            }),
+            None => Err(StoreError::B2bLeadNotFound(id.to_owned())),
+        }
+    }
+
+    /// Inserts or replaces a local-only `B2bLead` after validating non-empty `organization`.
+    pub fn upsert_b2b_lead(&mut self, lead: &B2bLead) -> Result<B2bLead, StoreError> {
+        let org = lead.organization.trim();
+        if org.is_empty() {
+            return Err(StoreError::InvalidB2bLead(
+                "organization must be non-empty".to_owned(),
+            ));
+        }
+
+        let clean_id = slugify_answer_id(if lead.id.trim().is_empty() {
+            org
+        } else {
+            &lead.id
+        });
+        if clean_id.is_empty() {
+            return Err(StoreError::InvalidB2bLead(
+                "b2b lead id/organization must contain ASCII alphanumeric characters".to_owned(),
+            ));
+        }
+
+        let updated_at = if lead.updated_at.trim().is_empty() {
+            now_iso_utc()
+        } else {
+            lead.updated_at.trim().to_owned()
+        };
+
+        let normalized = B2bLead {
+            id: clean_id,
+            organization: org.to_owned(),
+            vertical: lead.vertical,
+            location: lead.location.trim().to_owned(),
+            contact_name: lead.contact_name.trim().to_owned(),
+            contact_channel: lead.contact_channel.trim().to_owned(),
+            rate_or_retainer: lead.rate_or_retainer.trim().to_owned(),
+            stage: lead.stage,
+            pitch_angle: lead.pitch_angle.trim().to_owned(),
+            last_draft: lead.last_draft.trim().to_owned(),
+            updated_at,
+        };
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO b2b_leads (
+                    id, organization, vertical, location, contact_name, contact_channel,
+                    rate_or_retainer, stage, pitch_angle, last_draft, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(id) DO UPDATE SET
+                    organization = excluded.organization,
+                    vertical = excluded.vertical,
+                    location = excluded.location,
+                    contact_name = excluded.contact_name,
+                    contact_channel = excluded.contact_channel,
+                    rate_or_retainer = excluded.rate_or_retainer,
+                    stage = excluded.stage,
+                    pitch_angle = excluded.pitch_angle,
+                    last_draft = excluded.last_draft,
+                    updated_at = excluded.updated_at
+                "#,
+                params![
+                    &normalized.id,
+                    &normalized.organization,
+                    normalized.vertical.as_str(),
+                    &normalized.location,
+                    &normalized.contact_name,
+                    &normalized.contact_channel,
+                    &normalized.rate_or_retainer,
+                    normalized.stage.as_str(),
+                    &normalized.pitch_angle,
+                    &normalized.last_draft,
+                    &normalized.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(normalized)
+    }
+
+    /// Partially updates an existing `B2bLead`, validating non-empty `organization`.
+    pub fn update_b2b_lead(
+        &mut self,
+        id: &str,
+        patch: &B2bLeadPatch,
+    ) -> Result<B2bLead, StoreError> {
+        let mut current = self.get_b2b_lead(id)?;
+        if let Some(ref organization) = patch.organization {
+            current.organization = organization.trim().to_owned();
+        }
+        if let Some(vertical) = patch.vertical {
+            current.vertical = vertical;
+        }
+        if let Some(ref location) = patch.location {
+            current.location = location.trim().to_owned();
+        }
+        if let Some(ref contact_name) = patch.contact_name {
+            current.contact_name = contact_name.trim().to_owned();
+        }
+        if let Some(ref contact_channel) = patch.contact_channel {
+            current.contact_channel = contact_channel.trim().to_owned();
+        }
+        if let Some(ref rate_or_retainer) = patch.rate_or_retainer {
+            current.rate_or_retainer = rate_or_retainer.trim().to_owned();
+        }
+        if let Some(stage) = patch.stage {
+            current.stage = stage;
+        }
+        if let Some(ref pitch_angle) = patch.pitch_angle {
+            current.pitch_angle = pitch_angle.trim().to_owned();
+        }
+        if let Some(ref last_draft) = patch.last_draft {
+            current.last_draft = last_draft.trim().to_owned();
+        }
+        current.updated_at = patch
+            .updated_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(now_iso_utc);
+
+        if current.organization.is_empty() {
+            return Err(StoreError::InvalidB2bLead(
+                "organization must be non-empty".to_owned(),
+            ));
+        }
+
+        self.conn
+            .execute(
+                r#"
+                UPDATE b2b_leads
+                SET organization = ?2,
+                    vertical = ?3,
+                    location = ?4,
+                    contact_name = ?5,
+                    contact_channel = ?6,
+                    rate_or_retainer = ?7,
+                    stage = ?8,
+                    pitch_angle = ?9,
+                    last_draft = ?10,
+                    updated_at = ?11
+                WHERE id = ?1
+                "#,
+                params![
+                    &current.id,
+                    &current.organization,
+                    current.vertical.as_str(),
+                    &current.location,
+                    &current.contact_name,
+                    &current.contact_channel,
+                    &current.rate_or_retainer,
+                    current.stage.as_str(),
+                    &current.pitch_angle,
+                    &current.last_draft,
+                    &current.updated_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        Ok(current)
+    }
+
+    /// Deletes a B2B lead by ID (`StoreError::B2bLeadNotFound` if absent).
+    pub fn delete_b2b_lead(&mut self, id: &str) -> Result<(), StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM b2b_leads WHERE id = ?1", params![id])
+            .map_err(StoreError::Sqlite)?;
+        if deleted == 0 {
+            return Err(StoreError::B2bLeadNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
     pub fn upsert_recruiter_thread(&mut self, thread: &RecruiterThread) -> Result<(), StoreError> {
         let channel_str = serde_json::to_string(&thread.channel).map_err(StoreError::Json)?;
@@ -3149,6 +4124,53 @@ fn validate_candidate_answer_invariants(
         ));
     }
     Ok(())
+}
+
+fn validate_assessment_invariants(
+    company: &str,
+    title: &str,
+    due_at: &str,
+    duration_minutes: u32,
+    url: &str,
+) -> Result<(), StoreError> {
+    if company.trim().is_empty() {
+        return Err(StoreError::InvalidAssessment(
+            "company must be non-empty".to_owned(),
+        ));
+    }
+    if title.trim().is_empty() {
+        return Err(StoreError::InvalidAssessment(
+            "title must be non-empty".to_owned(),
+        ));
+    }
+    if due_at.trim().is_empty() {
+        return Err(StoreError::InvalidAssessment(
+            "due_at must be non-empty".to_owned(),
+        ));
+    }
+    if duration_minutes == 0 || duration_minutes > 1440 {
+        return Err(StoreError::InvalidAssessment(
+            "duration_minutes must be between 1 and 1440".to_owned(),
+        ));
+    }
+    let trimmed_url = url.trim();
+    if !trimmed_url.is_empty() && !is_safe_http_url(trimmed_url) {
+        return Err(StoreError::InvalidAssessment(
+            "url must be empty or a valid http(s):// URL".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_safe_http_url(raw: &str) -> bool {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    matches!(rest, Some(host) if !host.is_empty() && !host.starts_with('/'))
 }
 
 fn slugify_answer_id(raw: &str) -> String {
