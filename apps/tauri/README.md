@@ -37,16 +37,17 @@
 `hunt-desktop --ui` (Cargo feature `webview`) boots this Tauri v2 shell. The Browser tab in `apps/ui/static` places a child wry webview over the page viewport and injects a document-start script:
 
 - The built-in script is always enabled for every http(s) URL. It forces `document.visibilityState` to `visible`, `document.hidden` to `false`, and stops `mouseleave` / `mouseout` in the capture phase.
-- User scripts are stored in local SQLite (`browser_scripts`), edited from the Browser tab or `hunt serve`, and matched with a glob (`*` by default). TypeScript is type-stripped with oxc. Parse failures are rejected on save.
+- User scripts are stored in local SQLite (`browser_scripts`), edited from the Browser tab or `hunt serve`, and matched with a glob (`*` by default). TypeScript is type-stripped with oxc. Parse failures are rejected on save. A matching script is appended as statements in the document-start bundle, so a page that forbids `eval` still runs it.
 - The child webview is outside the shell CSP, has no Tauri capability, and is recreated when the URL or enabled script set changes because wry fixes initialization scripts at creation.
 - Headless IPC and `hunt serve` can list, save, and delete scripts. `navigate_browser` returns `INVALID_ARGUMENT` when no desktop webview is attached.
 
-Build it from the Nix `desktop` shell, which adds WebKitGTK on Linux:
+The Nix `desktop` shell supplies WebKitGTK, glib-networking, the CA bundle, and the GStreamer plugins WebKit loads for media. Compile in the default dev shell. The desktop shell's link line overflows `collect2`, so take only its `PKG_CONFIG_PATH` when compiling, then run the binary with the desktop shell's runtime:
 
 ```sh
-nix develop .#desktop
-cargo build -p hunt-desktop --features webview
-cargo run -p hunt-desktop --features webview -- --db ~/.local/share/huntos/hunt.db --ui
+PKG_CONFIG_PATH="$(nix develop .#desktop --command printenv PKG_CONFIG_PATH)" \
+  nix develop --command cargo build -p hunt-desktop --features webview
+nix develop .#desktop --command ./target/debug/hunt-desktop \
+  --db ~/.local/share/huntos/hunt.db --ui
 ```
 
 ### Headless IPC Harness Commands

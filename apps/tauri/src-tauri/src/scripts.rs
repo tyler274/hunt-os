@@ -132,14 +132,16 @@ pub fn build_injection_bundle(scripts: &[BrowserScript], url: &str) -> Result<St
             continue;
         }
         let js = compile_user_script(script.language, &script.source)?;
-        bundle.push_str("\ntry { eval(");
-        bundle.push_str(
-            &serde_json::to_string(&js).map_err(|err| {
-                ScriptError::Invalid(format!("failed to encode user script: {err}"))
-            })?,
-        );
-        bundle
-            .push_str("); } catch (err) { console.error(\"HuntOS user script failed\", err); }\n");
+        // The initialization script is not subject to the page CSP. `eval` is,
+        // so a site without `unsafe-eval` would drop every user script. A
+        // parsed program is brace-balanced; the leading newline keeps a
+        // trailing line comment from swallowing the catch.
+        bundle.push_str("\ntry {\n");
+        bundle.push_str(&js);
+        if !js.ends_with('\n') {
+            bundle.push('\n');
+        }
+        bundle.push_str("} catch (err) { console.error(\"HuntOS user script failed\", err); }\n");
     }
     Ok(bundle)
 }
@@ -259,6 +261,21 @@ mod tests {
             build_injection_bundle(&scripts, "https://example.com.evil/jobs").expect("bundle");
         assert!(!evil.contains("__hunt_host"));
         assert!(evil.contains("window.__hunt_all = 1;"));
+        assert!(!bundle.contains("eval("));
+    }
+
+    #[test]
+    fn trailing_line_comment_does_not_swallow_the_catch() {
+        let scripts = vec![script(
+            "window.__hunt = 1; // trailing",
+            BrowserScriptLanguage::Js,
+            "*",
+            true,
+        )];
+        let bundle = build_injection_bundle(&scripts, "https://example.com/").expect("bundle");
+        assert!(bundle.contains("window.__hunt = 1; // trailing\n} catch (err)"));
+        assert!(!bundle.contains("eval("));
+        assert!(bundle.starts_with(BUILTIN_DOCUMENT_SCRIPT));
     }
 
     #[test]
