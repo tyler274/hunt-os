@@ -1,11 +1,26 @@
 #![forbid(unsafe_code)]
 
+pub mod pii;
+pub mod sqlite;
+pub mod tracker_io;
+
 use std::collections::BTreeMap;
-use std::fmt;
 
-use hunt_domain::{ApplicationStatus, CompanySlug, OpportunityId};
+use hunt_domain::{ApplicationStatus, CompanySlug, DomainError, OpportunityId, PolicyViolation};
+use thiserror::Error;
 
-/// Public-safe application ledger record persisted by a `HuntStore`.
+pub use pii::{
+    validate_public_opportunity, validate_public_record, validate_public_text, PiiKind,
+    PiiViolation,
+};
+pub use sqlite::SqliteStore;
+pub use tracker_io::{
+    compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
+    KindSplitStats, PipelineStats, ResumeCount, StatusCount, TotalsStats, TrackCount,
+    TrackerApplicationRow, TrackerLedgerFile, UpsertOutcome, WaveCount, CAMPAIGN_START_DATE,
+};
+
+/// Lightweight public-safe application ledger record used by `InMemoryStore` and `hunt-mcp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
     pub id: OpportunityId,
@@ -16,145 +31,28 @@ pub struct LedgerRecord {
     pub notes: String,
 }
 
-/// Categories of personally identifiable or secret material forbidden in public exports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PiiKind {
-    EmailAddress,
-    PhoneNumber,
-    SecretTokenPrefix,
-}
-
-/// Typed violation returned by the zero-PII public export validator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PiiViolation {
-    pub field: &'static str,
-    pub kind: PiiKind,
-}
-
-impl fmt::Display for PiiViolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "forbidden {:?} detected in field '{}'",
-            self.kind, self.field
-        )
-    }
-}
-
-impl std::error::Error for PiiViolation {}
-
-/// Storage boundary errors.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Storage boundary errors preserving full underlying causes.
+#[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("opportunity not found: {0}")]
     NotFound(OpportunityId),
-    PiiDetected(PiiViolation),
+    #[error("public store write rejected: {0}")]
+    PiiDetected(#[from] PiiViolation),
+    #[error("domain validation error: {0}")]
+    Domain(#[from] DomainError),
+    #[error("submission blocked by policy: {0}")]
+    Policy(#[from] PolicyViolation),
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("json serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("filesystem error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("store backend error: {0}")]
     Backend(String),
 }
 
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotFound(id) => write!(f, "opportunity not found: {id}"),
-            Self::PiiDetected(v) => write!(f, "public store write rejected: {v}"),
-            Self::Backend(msg) => write!(f, "store backend error: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for StoreError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::PiiDetected(v) => Some(v),
-            Self::NotFound(_) | Self::Backend(_) => None,
-        }
-    }
-}
-
-fn contains_email_like(text: &str) -> bool {
-    for token in text.split_whitespace() {
-        let cleaned = token.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | ',' | '.' | ';' | '"' | '\'' | '<' | '>')
-        });
-        if let Some((local, domain)) = cleaned.split_once('@') {
-            if !local.is_empty()
-                && !domain.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-                && local
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn contains_phone_like(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    for start in 0..bytes.len() {
-        if !(bytes[start].is_ascii_digit() || bytes[start] == b'(' || bytes[start] == b'+') {
-            continue;
-        }
-        let mut digits = 0u8;
-        let mut separators = 0u8;
-        for &b in &bytes[start..bytes.len().min(start + 18)] {
-            if b.is_ascii_digit() {
-                digits += 1;
-            } else if matches!(b, b'-' | b' ' | b'.' | b'(' | b')') {
-                separators += 1;
-            } else if b == b'+' && digits == 0 {
-                continue;
-            } else {
-                break;
-            }
-            if digits == 10 && separators >= 2 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn contains_secret_prefix(text: &str) -> bool {
-    const PREFIXES: &[&str] = &["ghp_", "github_pat_", "sk-", "AIza"];
-    PREFIXES.iter().any(|prefix| text.contains(prefix))
-}
-
-/// Validates a single public text field against zero-PII and zero-secret rules.
-pub fn validate_public_text(field: &'static str, text: &str) -> Result<(), PiiViolation> {
-    if contains_secret_prefix(text) {
-        return Err(PiiViolation {
-            field,
-            kind: PiiKind::SecretTokenPrefix,
-        });
-    }
-    if contains_email_like(text) {
-        return Err(PiiViolation {
-            field,
-            kind: PiiKind::EmailAddress,
-        });
-    }
-    if contains_phone_like(text) {
-        return Err(PiiViolation {
-            field,
-            kind: PiiKind::PhoneNumber,
-        });
-    }
-    Ok(())
-}
-
-/// Validates all public string fields of a `LedgerRecord`.
-pub fn validate_public_record(record: &LedgerRecord) -> Result<(), PiiViolation> {
-    validate_public_text("role", &record.role)?;
-    validate_public_text("url", &record.url)?;
-    validate_public_text("notes", &record.notes)?;
-    Ok(())
-}
-
-/// Typed persistence boundary implemented by local SQLite and public JSON snapshot stores.
+/// Typed persistence boundary implemented by lightweight in-memory stores.
 pub trait OpportunityStore {
     fn upsert(&mut self, record: LedgerRecord) -> Result<(), StoreError>;
     fn get(&self, id: &OpportunityId) -> Result<LedgerRecord, StoreError>;
@@ -176,7 +74,7 @@ impl InMemoryStore {
 
 impl OpportunityStore for InMemoryStore {
     fn upsert(&mut self, record: LedgerRecord) -> Result<(), StoreError> {
-        validate_public_record(&record).map_err(StoreError::PiiDetected)?;
+        validate_public_record(&record)?;
         self.records.insert(record.id.clone(), record);
         Ok(())
     }
@@ -205,6 +103,11 @@ impl OpportunityStore for InMemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hunt_domain::{
+        AtsPlatform, CompanyPolicy, EmailEvent, EmailEventRecord, EngagementModel, InterviewPack,
+        Opportunity, OpportunityKind, RecruiterChannel, RecruiterLock, RoleTrack, RollingCap,
+        SowStage, SubmittedVia,
+    };
 
     fn sample_record(notes: &str) -> LedgerRecord {
         LedgerRecord {
@@ -231,43 +134,379 @@ mod tests {
     }
 
     #[test]
-    fn zero_pii_validator_rejects_email_phone_and_tokens() {
+    fn zero_pii_validator_rejects_email_phone_address_ssn_and_tokens() {
         let mut store = InMemoryStore::new();
 
         let email_note = format!("Reach {}@example.test for details", "candidate");
-        let err = store
-            .upsert(sample_record(&email_note))
-            .expect_err("email must be rejected");
+        assert!(matches!(
+            store.upsert(sample_record(&email_note)),
+            Err(StoreError::PiiDetected(PiiViolation {
+                field: "notes",
+                kind: PiiKind::EmailAddress,
+            }))
+        ));
+
+        let phone_note = format!("Call ({}) {}-{} anytime", "555", "010", "0199");
+        assert!(matches!(
+            store.upsert(sample_record(&phone_note)),
+            Err(StoreError::PiiDetected(PiiViolation {
+                field: "notes",
+                kind: PiiKind::PhoneNumber,
+            }))
+        ));
+
+        let addr_note = format!("Office near {} Main {} downtown", "1234", "St");
+        assert!(matches!(
+            store.upsert(sample_record(&addr_note)),
+            Err(StoreError::PiiDetected(PiiViolation {
+                field: "notes",
+                kind: PiiKind::StreetAddress,
+            }))
+        ));
+
+        let directional_addr = format!("Located at ({} E. Washington {})", "5300", "Blvd");
+        assert!(matches!(
+            store.upsert(sample_record(&directional_addr)),
+            Err(StoreError::PiiDetected(PiiViolation {
+                field: "notes",
+                kind: PiiKind::StreetAddress,
+            }))
+        ));
+
+        // Benign prose and UUIDs must not trigger false positives.
+        assert!(store
+            .upsert(sample_record(
+                "Series A (Dec 2025, led by Jane Street) — req 3cdaf5e6-10cc-4142-a5bd-6979efb5f904"
+            ))
+            .is_ok());
+
+        let token_note = format!("token={}1234567890abcdef", "ghp_");
+        assert!(matches!(
+            store.upsert(sample_record(&token_note)),
+            Err(StoreError::PiiDetected(PiiViolation {
+                field: "notes",
+                kind: PiiKind::SecretTokenPrefix,
+            }))
+        ));
+    }
+
+    #[test]
+    fn sqlite_import_stats_policy_and_zero_pii_export_roundtrip() {
+        let fixture = r#"{
+          "schemaVersion": 1,
+          "updatedAt": "2026-12-14T23:59:00Z",
+          "dailyGoal": 100,
+          "campaignName": "Systems & Health-AI Search",
+          "applications": [
+            {
+              "id": "hippocratic-ai-16bc4536",
+              "company": "Hippocratic AI",
+              "role": "AI Engineer",
+              "reqId": "16bc4536",
+              "ats": "Ashby",
+              "track": "Healthcare & Genomics",
+              "location": "Menlo Park, CA",
+              "remoteEligible": false,
+              "compensation": "",
+              "resume": "resume-health-bio-genomics.pdf",
+              "url": "https://jobs.ashbyhq.com/Hippocratic%20AI/16bc4536/application",
+              "wave": "Wave 2 Multi-Company",
+              "status": "interview",
+              "appliedDate": "2026-12-13",
+              "submittedVia": "user_1click",
+              "notes": "Recruiter screen invite received"
+            },
+            {
+              "id": "nvidia-jr2029015",
+              "company": "NVIDIA",
+              "role": "Senior Compiler Engineer",
+              "reqId": "JR2029015",
+              "ats": "Workday",
+              "track": "GPU & Silicon",
+              "location": "Santa Clara, CA",
+              "remoteEligible": true,
+              "compensation": "$157.5k–$299k",
+              "resume": "resume-nvidia-gpu-cuda.pdf",
+              "url": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
+              "wave": "NVIDIA Wave 1",
+              "status": "submitted",
+              "appliedDate": "2026-12-14",
+              "submittedVia": "agent_auto",
+              "notes": "Verified Application Received"
+            },
+            {
+              "id": "etched-0f9c",
+              "company": "Etched",
+              "role": "Inference Software Engineer",
+              "reqId": "0f9c",
+              "ats": "Ashby",
+              "track": "GPU & Silicon",
+              "location": "San Jose, CA",
+              "remoteEligible": false,
+              "compensation": "",
+              "resume": "resume-silicon-gpu-systems.pdf",
+              "url": "https://jobs.ashbyhq.com/Etched/0f9c",
+              "wave": "Wave 3 Multi-Company",
+              "status": "ready_to_submit",
+              "appliedDate": null,
+              "submittedVia": "pending",
+              "notes": "Ready for 1-click Submit"
+            },
+            {
+              "id": "wea-190",
+              "company": "Washington Education Association",
+              "role": "Data & Applications Engineer",
+              "reqId": "190",
+              "ats": "BambooHR",
+              "track": "Union & Web",
+              "location": "Federal Way, WA",
+              "remoteEligible": false,
+              "compensation": "$150k-$206k",
+              "resume": "resume-cloud-observability.pdf",
+              "url": "https://washingtonea.bamboohr.com/careers/190",
+              "wave": "UnionJobs",
+              "status": "action_needed",
+              "appliedDate": "",
+              "submittedVia": "pending",
+              "notes": "Paused on human verification"
+            },
+            {
+              "id": "nvidia-jr2026393",
+              "company": "NVIDIA",
+              "role": "Senior System SWE - GPU SW",
+              "reqId": "JR2026393",
+              "ats": "Workday",
+              "track": "GPU & Silicon",
+              "location": "US",
+              "remoteEligible": false,
+              "compensation": "",
+              "resume": "",
+              "url": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/userHome",
+              "wave": "NVIDIA Prior Active",
+              "status": "already_applied_prior",
+              "appliedDate": "2026-09-11",
+              "submittedVia": "prior",
+              "notes": "Pre-existing Candidate Home active app"
+            },
+            {
+              "id": "google-81025931946140358",
+              "company": "Google",
+              "role": "SWE III, Rust Migration",
+              "reqId": "81025931946140358",
+              "ats": "Google",
+              "track": "Rust & Systems",
+              "location": "Seattle, WA",
+              "remoteEligible": false,
+              "compensation": "$147k-$210k",
+              "resume": "resume-google-rust-systems.pdf",
+              "url": "https://www.google.com/about/careers/applications/jobs/results/81025931946140358",
+              "wave": "Google Top 3+Alt",
+              "status": "queued",
+              "appliedDate": null,
+              "submittedVia": "pending",
+              "notes": "Google Lock #1"
+            },
+            {
+              "id": "databricks-6544383002",
+              "company": "Databricks",
+              "role": "Senior SWE - DB Engine",
+              "reqId": "6544383002",
+              "ats": "Greenhouse",
+              "track": "Rust & Systems",
+              "location": "Mountain View, CA",
+              "remoteEligible": false,
+              "compensation": "$166k-$225k",
+              "resume": "resume-silicon-gpu-systems.pdf",
+              "url": "https://www.databricks.com/company/careers/job?gh_jid=6544383002",
+              "wave": "Wave 2 Multi-Company",
+              "status": "declined",
+              "appliedDate": "2026-12-13",
+              "submittedVia": "user_submitted",
+              "notes": "Applied 2026-12-13; rejection received 2026-12-14"
+            },
+            {
+              "id": "nvidia-jr2029015-dup",
+              "company": "NVIDIA",
+              "role": "Duplicate req row",
+              "reqId": "JR2029015",
+              "ats": "Workday",
+              "track": "GPU & Silicon",
+              "location": "Santa Clara, CA",
+              "remoteEligible": true,
+              "compensation": "",
+              "resume": "",
+              "url": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
+              "wave": "NVIDIA Wave 1",
+              "status": "queued",
+              "appliedDate": null,
+              "submittedVia": "pending",
+              "notes": "Should be deduplicated in batch"
+            }
+          ]
+        }"#;
+
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        assert_eq!(store.schema_version().expect("version"), 1);
+
+        let report = store.import_tracker_json(fixture).expect("import ok");
+        assert_eq!(report.total_in_file, 8);
+        assert_eq!(report.inserted, 7);
+        assert_eq!(report.updated, 0);
+        assert_eq!(report.skipped_duplicates, 1);
+
+        // Re-importing is idempotent (0 inserted, 7 updated).
+        let report2 = store.import_tracker_json(fixture).expect("re-import ok");
+        assert_eq!(report2.inserted, 0);
+        assert_eq!(report2.updated, 7);
+
+        // Upsert a Dabney.moe B2B consulting contract opportunity.
+        let b2b_opp = Opportunity {
+            id: OpportunityId::parse("acme-rust-audit").expect("valid id"),
+            company_slug: CompanySlug::parse("acme-systems").expect("valid company"),
+            company_name: "Acme Systems".to_owned(),
+            role: "Fractional Rust & Kani Verification Architect".to_owned(),
+            req_id: "B2B-001".to_owned(),
+            ats: AtsPlatform::Custom,
+            track: RoleTrack::B2bConsulting,
+            kind: OpportunityKind::ContractB2B {
+                billing_entity: "Dabney.moe".to_owned(),
+                rate_range: Some("$225-$275/hr".to_owned()),
+                engagement_model: EngagementModel::Retainer,
+                sow_stage: SowStage::DiscoveryCall,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/consulting/b2b-001".to_owned(),
+            wave: "Dabney.moe B2B".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some("2026-12-14".to_owned()),
+            submitted_via: SubmittedVia::UserSubmitted,
+            notes: "Initial discovery proposal sent".to_owned(),
+        };
         assert_eq!(
+            store.upsert_opportunity(&b2b_opp).expect("b2b upsert"),
+            UpsertOutcome::Inserted
+        );
+
+        let stats = store
+            .compute_stats(100, "Systems & Health-AI Search", "2026-12-14T23:59:00Z")
+            .expect("stats");
+        assert_eq!(stats.totals.all, 8);
+        assert_eq!(stats.totals.interviews, 1);
+        assert_eq!(stats.totals.submitted, 3); // 1 interview + 2 submitted
+        assert_eq!(stats.totals.submitted_campaign, 4); // + 1 campaign declined (Databricks)
+        assert_eq!(stats.totals.submitted_today, 2); // NVIDIA + B2B on 2026-12-14
+        assert_eq!(stats.totals.ready_to_submit, 1);
+        assert_eq!(stats.totals.action_needed, 1);
+        assert_eq!(stats.totals.already_applied_prior, 1);
+        assert_eq!(stats.totals.queued, 1);
+        assert_eq!(stats.totals.declined, 1);
+        assert_eq!(stats.by_kind.full_time_total, 7);
+        assert_eq!(stats.by_kind.contract_b2b_total, 1);
+        assert_eq!(stats.by_kind.contract_b2b_submitted, 1);
+
+        // Policy, email events, and interview pack persistence.
+        let tower = CompanySlug::parse("tower-research-capital").expect("valid slug");
+        let policy = CompanyPolicy::new(
+            tower.clone(),
+            Some(RollingCap::new(2, 60).expect("cap")),
+            RecruiterLock::Locked {
+                channel: RecruiterChannel::AgencyOutreach,
+                reason: "Warm outreach active".to_owned(),
+            },
+        );
+        store.upsert_company_policy(&policy).expect("save policy");
+        let loaded = store
+            .get_company_policy(&tower)
+            .expect("get policy")
+            .expect("present");
+        assert_eq!(loaded, policy);
+
+        let tower_opp = OpportunityId::parse("tower-8099780").expect("id");
+        assert!(matches!(
+            store.check_submission_policy(&tower, &tower_opp),
+            Err(StoreError::Policy(
+                PolicyViolation::RecruiterLockActive { .. }
+            ))
+        ));
+
+        let ev_id = store
+            .record_email_event(&EmailEventRecord {
+                opportunity_id: Some(OpportunityId::parse("hippocratic-ai-16bc4536").expect("id")),
+                company_slug: CompanySlug::parse("hippocratic-ai").expect("slug"),
+                received_at_epoch: 1_797_300_000,
+                event: EmailEvent::InterviewInvite {
+                    stage: "30-min Recruiter Screen".to_owned(),
+                    scheduled_at: None,
+                },
+            })
+            .expect("record email event");
+        assert!(ev_id > 0);
+        assert_eq!(
+            store
+                .list_email_events(&CompanySlug::parse("hippocratic-ai").expect("slug"))
+                .expect("events")
+                .len(),
+            1
+        );
+
+        let pack = InterviewPack {
+            opportunity_id: OpportunityId::parse("hippocratic-ai-16bc4536").expect("id"),
+            company_slug: CompanySlug::parse("hippocratic-ai").expect("slug"),
+            resume_artifact: "resume-health-bio-genomics.pdf".to_owned(),
+            jd_summary: "Clinically safe voice agents and RAG".to_owned(),
+            company_brief: "Healthcare generative AI agents".to_owned(),
+            prep_topics: vec![
+                "Tivara voice agents".to_owned(),
+                "Coda Health TLA+".to_owned(),
+            ],
+        };
+        store.upsert_interview_pack(&pack).expect("save pack");
+        assert_eq!(
+            store
+                .get_interview_pack(&pack.opportunity_id)
+                .expect("get pack"),
+            pack
+        );
+
+        // Export clean snapshot to temp directory.
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hunt-store-export-test-{}", std::process::id()));
+        let export = store
+            .export_public_snapshot(
+                &tmp_dir,
+                100,
+                "Systems & Health-AI Search",
+                "2026-12-14T23:59:00Z",
+            )
+            .expect("clean export succeeds");
+        assert_eq!(export.records_exported, 8);
+        assert!(export.applications_path.is_file());
+        assert!(export.stats_path.is_file());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // Verify fail-closed zero-PII rejection on public export.
+        let mut leaky = b2b_opp;
+        leaky.notes = format!("Contact {}@example.test", "private");
+        store
+            .upsert_opportunity(&leaky)
+            .expect("local upsert allowed");
+        let err = store
+            .export_public_snapshot(
+                &tmp_dir,
+                100,
+                "Systems & Health-AI Search",
+                "2026-12-14T23:59:00Z",
+            )
+            .expect_err("public export must fail closed on PII");
+        assert!(matches!(
             err,
             StoreError::PiiDetected(PiiViolation {
                 field: "notes",
                 kind: PiiKind::EmailAddress,
             })
-        );
-
-        let phone_note = format!("Call ({}) {}-{} anytime", "555", "010", "0199");
-        let err = store
-            .upsert(sample_record(&phone_note))
-            .expect_err("phone must be rejected");
-        assert_eq!(
-            err,
-            StoreError::PiiDetected(PiiViolation {
-                field: "notes",
-                kind: PiiKind::PhoneNumber,
-            })
-        );
-
-        let token_note = format!("token={}1234567890abcdef", "ghp_");
-        let err = store
-            .upsert(sample_record(&token_note))
-            .expect_err("token prefix must be rejected");
-        assert_eq!(
-            err,
-            StoreError::PiiDetected(PiiViolation {
-                field: "notes",
-                kind: PiiKind::SecretTokenPrefix,
-            })
-        );
+        ));
+        assert!(!tmp_dir.exists());
     }
 }
