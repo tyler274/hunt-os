@@ -16,10 +16,10 @@ pub use crypto::{
     VAULT_PBKDF2_ITERATIONS, VAULT_SALT_LEN,
 };
 pub use pii::{
-    validate_public_opportunity, validate_public_record, validate_public_text, PiiKind,
-    PiiViolation,
+    validate_public_opportunity, validate_public_record, validate_public_text,
+    validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
-pub use sqlite::{EncryptedVaultReport, SqliteStore, VaultSnapshotPayload};
+pub use sqlite::{today_iso_utc, EncryptedVaultReport, SqliteStore, VaultSnapshotPayload};
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
     KindSplitStats, PipelineStats, ResumeCount, StatusCount, TotalsStats, TrackCount,
@@ -652,5 +652,92 @@ mod tests {
                 "applications.json must not be created when PII gate rejects"
             );
         }
+    }
+
+    #[test]
+    fn update_application_status_and_notes_enforces_zero_pii_and_preserves_applied_date() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let opp_id = OpportunityId::parse("acme-queued-1").expect("id");
+        let queued = Opportunity {
+            id: opp_id.clone(),
+            company_slug: CompanySlug::parse("acme").expect("slug"),
+            company_name: "Acme".to_owned(),
+            role: "Staff Rust Engineer".to_owned(),
+            req_id: "REQ-1".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: None,
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust.pdf".to_owned(),
+            url: "https://example.org/jobs/1".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "Initial note".to_owned(),
+        };
+        store.upsert_opportunity(&queued).expect("seed queued");
+
+        // 1. Missing ID fails with StoreError::NotFound
+        let missing = OpportunityId::parse("missing-id-404").expect("id");
+        assert!(matches!(
+            store.update_application_status_and_notes(
+                &missing,
+                ApplicationStatus::Submitted,
+                None,
+                None,
+                "2026-12-15",
+            ),
+            Err(StoreError::NotFound(_))
+        ));
+
+        // 2. PII in notes fails closed with StoreError::PiiDetected and leaves DB untouched
+        let pii_note = format!("Contact {}@example.test", "candidate");
+        assert!(matches!(
+            store.update_application_status_and_notes(
+                &opp_id,
+                ApplicationStatus::Submitted,
+                Some(&pii_note),
+                None,
+                "2026-12-15",
+            ),
+            Err(StoreError::PiiDetected(_))
+        ));
+        assert_eq!(
+            store.get_opportunity(&opp_id).expect("opp").status,
+            ApplicationStatus::Queued
+        );
+
+        // 3. queued -> submitted populates applied_date when blank
+        let submitted = store
+            .update_application_status_and_notes(
+                &opp_id,
+                ApplicationStatus::Submitted,
+                Some("Submitted via Greenhouse"),
+                None,
+                "2026-12-15",
+            )
+            .expect("transition to submitted");
+        assert_eq!(submitted.status, ApplicationStatus::Submitted);
+        assert_eq!(submitted.applied_date.as_deref(), Some("2026-12-15"));
+        assert_eq!(submitted.notes, "Submitted via Greenhouse");
+
+        // 4. submitted -> declined preserves existing applied_date unconditionally
+        let declined = store
+            .update_application_status_and_notes(
+                &opp_id,
+                ApplicationStatus::Declined,
+                Some("Automated rejection"),
+                None,
+                "2026-12-20",
+            )
+            .expect("transition to declined");
+        assert_eq!(declined.status, ApplicationStatus::Declined);
+        assert_eq!(declined.applied_date.as_deref(), Some("2026-12-15"));
+        assert_eq!(declined.notes, "Automated rejection");
     }
 }

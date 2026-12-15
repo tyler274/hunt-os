@@ -1045,4 +1045,284 @@ mod tests {
 
         assert_eq!(store.list_recruiter_threads().expect("threads").len(), 3);
     }
+
+    #[test]
+    fn consumer_order_and_shipping_noise_never_reconciles_while_amazon_recruiting_passes() {
+        let mut store = SqliteStore::open_in_memory().expect("in-memory store");
+
+        let amazon = sample_submitted_opp(
+            "amazon-aws-systems-2026",
+            "Amazon",
+            "Software Development Engineer - AWS Systems",
+            "AMZN-304912",
+            AtsPlatform::Workday,
+            RoleTrack::RustAndSystems,
+            "2026-12-10",
+        );
+        let apple = sample_submitted_opp(
+            "apple-coreos-2026",
+            "Apple",
+            "Senior Systems Engineer - CoreOS",
+            "APL-90112",
+            AtsPlatform::Workday,
+            RoleTrack::RustAndSystems,
+            "2026-12-11",
+        );
+        let google = sample_submitted_opp(
+            "google-cloud-2026",
+            "Google",
+            "Senior Software Engineer - Cloud Infrastructure",
+            "GOOG-55102",
+            AtsPlatform::Greenhouse,
+            RoleTrack::RustAndSystems,
+            "2026-12-12",
+        );
+        store.upsert_opportunity(&amazon).expect("seed amazon");
+        store.upsert_opportunity(&apple).expect("seed apple");
+        store.upsert_opportunity(&google).expect("seed google");
+
+        // 1. Exact dogfood regression: Whole Foods Market order update from Amazon.com
+        let whole_foods_order = RawInboundMessage {
+            message_id: "amzn-whole-foods-1".to_owned(),
+            from_address: format!("\"Amazon.com\" <{}>", synthetic_addr("order-update", "amazon.com")),
+            reply_to: None,
+            subject: "Your Whole Foods Market order is out for delivery".to_owned(),
+            snippet: "Your Amazon Fresh / Whole Foods Market order is out for delivery today."
+                .to_owned(),
+            body_text:
+                "Your Whole Foods Market order is out for delivery. Delivery verification code: 482910."
+                    .to_owned(),
+            received_at: "2026-12-15T11:00:00Z".to_owned(),
+            received_at_epoch: 1_797_361_200,
+            headers: BTreeMap::new(),
+        };
+        let wf_classified = classify_inbound_message(&whole_foods_order);
+        assert!(wf_classified.is_automated_bulk);
+        assert!(!wf_classified.is_recruiter_thread);
+        let wf_outcome =
+            reconcile_inbound_message(&mut store, &whole_foods_order).expect("reconcile wf");
+        assert_eq!(
+            wf_outcome,
+            ReconcileOutcome::FilteredIgnored {
+                message_id: "amzn-whole-foods-1".to_owned(),
+                reason: IgnoreReason::AutomatedBulkNewsletter,
+            }
+        );
+
+        // 2. Additional consumer e-commerce, shipping, billing, and statement notifications
+        let noise_cases: Vec<(&str, String, &str, &str)> = vec![
+            (
+                "noise-ship-confirm",
+                format!(
+                    "\"Amazon.com\" <{}>",
+                    synthetic_addr("ship-confirm", "amazon.com")
+                ),
+                "Your Amazon.com order has shipped",
+                "Package shipped via Amazon Logistics.",
+            ),
+            (
+                "noise-shipment-tracking",
+                format!(
+                    "\"Google Store\" <{}>",
+                    synthetic_addr("shipment-tracking", "google.com")
+                ),
+                "Delivery update for your Google Store item",
+                "Tracking number: 1Z999AA10123456784.",
+            ),
+            (
+                "noise-delivery-local",
+                format!("\"Apple\" <{}>", synthetic_addr("delivery", "apple.com")),
+                "Update from Apple",
+                "Your shipment is scheduled for tomorrow.",
+            ),
+            (
+                "noise-billing-local",
+                format!(
+                    "\"Google Cloud Billing\" <{}>",
+                    synthetic_addr("billing", "google.com")
+                ),
+                "Monthly invoice ready",
+                "Your monthly invoice is available in the console.",
+            ),
+            (
+                "noise-receipts-local",
+                format!("\"Apple\" <{}>", synthetic_addr("receipts", "apple.com")),
+                "Receipt for your purchase",
+                "Thank you for your App Store purchase.",
+            ),
+            (
+                "noise-statements-local",
+                format!(
+                    "\"Amazon Card\" <{}>",
+                    synthetic_addr("statements", "amazon.com")
+                ),
+                "Your statement is now available",
+                "Log in to view your monthly statement.",
+            ),
+            (
+                "noise-store-news-local",
+                format!(
+                    "\"Apple Store\" <{}>",
+                    synthetic_addr("store-news", "apple.com")
+                ),
+                "New accessories available now",
+                "Explore our latest store lineup.",
+            ),
+            (
+                "noise-generic-sender-subject",
+                format!(
+                    "\"Amazon.com\" <{}>",
+                    synthetic_addr("auto-confirm", "amazon.com")
+                ),
+                "Order confirmation: Your order #114-2948102",
+                "Thank you for shopping with Amazon.",
+            ),
+            (
+                "noise-generic-sender-delivered",
+                format!(
+                    "\"Google Store\" <{}>",
+                    synthetic_addr("noreply", "google.com")
+                ),
+                "Package delivered today",
+                "Your package delivered at the front door. Tracking number: 1Z999AA1.",
+            ),
+        ];
+
+        for (idx, (msg_id, from_addr, subject, body)) in noise_cases.into_iter().enumerate() {
+            let msg = RawInboundMessage {
+                message_id: msg_id.to_owned(),
+                from_address: from_addr,
+                reply_to: None,
+                subject: subject.to_owned(),
+                snippet: body.to_owned(),
+                body_text: body.to_owned(),
+                received_at: "2026-12-15T11:05:00Z".to_owned(),
+                received_at_epoch: 1_797_361_500 + (idx as u64),
+                headers: BTreeMap::new(),
+            };
+            let classified = classify_inbound_message(&msg);
+            assert!(
+                classified.is_automated_bulk,
+                "expected consumer noise to be filtered: {msg_id}"
+            );
+            assert!(
+                !classified.is_recruiter_thread,
+                "consumer noise must never spawn recruiter thread: {msg_id}"
+            );
+            let outcome = reconcile_inbound_message(&mut store, &msg).expect("reconcile noise");
+            assert_eq!(
+                outcome,
+                ReconcileOutcome::FilteredIgnored {
+                    message_id: msg_id.to_owned(),
+                    reason: IgnoreReason::AutomatedBulkNewsletter,
+                },
+                "expected FilteredIgnored for {msg_id}"
+            );
+        }
+
+        // Zero email events persisted, zero recruiter threads created, and Amazon status untouched.
+        assert!(store
+            .list_email_events(&CompanySlug::parse("amazon").expect("slug"))
+            .expect("amazon events")
+            .is_empty());
+        assert!(store.list_recruiter_threads().expect("threads").is_empty());
+        let untouched_amazon = store.get_opportunity(&amazon.id).expect("get amazon");
+        assert_eq!(untouched_amazon.status, ApplicationStatus::Submitted);
+
+        // 3. Legitimate Amazon Recruiting outreach MUST still classify & reconcile cleanly
+        let amazon_recruiter = RawInboundMessage {
+            message_id: "amzn-recruiter-1".to_owned(),
+            from_address: format!(
+                "\"Amazon Recruiting\" <{}>",
+                synthetic_addr("recruiter", "amazon.com")
+            ),
+            reply_to: None,
+            subject: "AWS Opportunity - Interview Availability".to_owned(),
+            snippet: "Hi, I would love to share details on an AWS Systems Engineering role and coordinate your interview availability."
+                .to_owned(),
+            body_text: "Hi, I am recruiting for AWS Systems Engineering (Req ID: AMZN-304912). Please share your interview availability for a recruiter screen this week."
+                .to_owned(),
+            received_at: "2026-12-15T11:30:00Z".to_owned(),
+            received_at_epoch: 1_797_363_000,
+            headers: BTreeMap::new(),
+        };
+        let rec_classified = classify_inbound_message(&amazon_recruiter);
+        assert!(!rec_classified.is_automated_bulk);
+        assert!(rec_classified.is_recruiter_thread);
+        assert_eq!(rec_classified.company_hint.as_deref(), Some("amazon"));
+
+        let rec_outcome =
+            reconcile_inbound_message(&mut store, &amazon_recruiter).expect("reconcile recruiter");
+        assert!(matches!(
+            rec_outcome,
+            ReconcileOutcome::Reconciled {
+                matched_opportunity_id: Some(ref id),
+                updated_status: Some(ApplicationStatus::Interview),
+                thread_id: Some(_),
+                interview_pack_generated: true,
+                ..
+            } if *id == amazon.id
+        ));
+
+        // 4. Legitimate amazon.jobs application receipt MUST NOT be filtered
+        let amazon_jobs_receipt = RawInboundMessage {
+            message_id: "amzn-jobs-receipt-2".to_owned(),
+            from_address: format!(
+                "\"Amazon Jobs\" <{}>",
+                synthetic_addr("no-reply", "amazon.jobs")
+            ),
+            reply_to: None,
+            subject: "Thank you for applying to Whole Foods Market Engineering at Amazon"
+                .to_owned(),
+            snippet: "We have received your application for Software Development Engineer."
+                .to_owned(),
+            body_text: "Thank you for applying to Amazon (Req ID: AMZN-304912).".to_owned(),
+            received_at: "2026-12-15T11:35:00Z".to_owned(),
+            received_at_epoch: 1_797_363_300,
+            headers: BTreeMap::new(),
+        };
+        let jobs_classified = classify_inbound_message(&amazon_jobs_receipt);
+        assert!(!jobs_classified.is_automated_bulk);
+        assert!(!jobs_classified.is_recruiter_thread);
+        assert!(matches!(
+            jobs_classified.event,
+            EmailEvent::SubmissionReceipt { .. }
+        ));
+        let jobs_outcome = reconcile_inbound_message(&mut store, &amazon_jobs_receipt)
+            .expect("reconcile amazon.jobs");
+        assert!(matches!(
+            jobs_outcome,
+            ReconcileOutcome::Reconciled {
+                matched_opportunity_id: Some(ref id),
+                thread_id: None,
+                ..
+            } if *id == amazon.id
+        ));
+
+        // 5. Conversational human recruiter email without explicit interview-invite keywords still opens a thread
+        let amazon_outreach = RawInboundMessage {
+            message_id: "amzn-recruiter-chat-3".to_owned(),
+            from_address: format!(
+                "\"Amazon Recruiting\" <{}>",
+                synthetic_addr("recruiter", "amazon.com")
+            ),
+            reply_to: None,
+            subject: "AWS Opportunity - Interview Availability".to_owned(),
+            snippet: "Would you have 15 minutes this week to connect about an AWS role?".to_owned(),
+            body_text: "Would you have 15 minutes this week to connect about an AWS Systems role?"
+                .to_owned(),
+            received_at: "2026-12-15T11:40:00Z".to_owned(),
+            received_at_epoch: 1_797_363_600,
+            headers: BTreeMap::new(),
+        };
+        let chat_classified = classify_inbound_message(&amazon_outreach);
+        assert!(!chat_classified.is_automated_bulk);
+        assert!(chat_classified.is_recruiter_thread);
+        assert!(matches!(
+            chat_classified.event,
+            EmailEvent::RecruiterOutreach { .. }
+        ));
+
+        assert_eq!(store.list_recruiter_threads().expect("threads").len(), 1);
+    }
 }

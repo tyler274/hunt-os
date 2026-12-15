@@ -655,7 +655,67 @@ tbody tr:hover { background: var(--hover); }
 .status-action_needed { background: var(--c-action-soft); color: var(--c-action); }
 .status-already_applied_prior { background: var(--c-prior-soft); color: var(--c-prior); }
 .status-queued { background: var(--c-queued-soft); color: var(--c-queued); }
+.status-offer { background: var(--c-cyan-soft); color: var(--c-cyan); border: 1px solid rgba(56, 232, 255, 0.45); }
 .status-declined { background: var(--c-declined-soft); color: var(--c-declined); }
+.status-withdrawn { background: var(--c-queued-soft); color: var(--muted); border: 1px solid var(--border); }
+
+.app-editor-panel {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(56, 232, 255, 0.36);
+  background: linear-gradient(180deg, rgba(56, 232, 255, 0.06), var(--surface-alt));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.app-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.app-editor-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.app-edit-role {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.app-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app-edit-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.app-edit-textarea {
+  min-height: 76px;
+}
+
+tbody tr.is-editing {
+  background: rgba(56, 232, 255, 0.09);
+}
 
 .link-a { color: var(--c-cyan); text-decoration: none; font-weight: 600; font-size: 12px; }
 .link-a:hover { text-decoration: underline; }
@@ -1178,6 +1238,7 @@ td.col-action { text-align: right; white-space: nowrap; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .discover-form { grid-template-columns: 1fr; }
   .resumes-grid { grid-template-columns: 1fr; }
+  .app-edit-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 440px) {

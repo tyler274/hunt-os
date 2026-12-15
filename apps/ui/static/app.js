@@ -13,16 +13,19 @@
   } catch (_) {}
 
   const STATUS_META = {
-    interview: { label: 'Interview', order: 0 },
-    submitted: { label: 'Submitted', order: 1 },
-    ready_to_submit: { label: 'Ready to Submit', order: 2 },
-    action_needed: { label: 'Action Needed', order: 3 },
-    already_applied_prior: { label: 'Prior Active', order: 4 },
-    queued: { label: 'Queued', order: 5 },
-    declined: { label: 'Declined', order: 6 },
+    offer: { label: 'Offer', order: 0 },
+    interview: { label: 'Interview', order: 1 },
+    submitted: { label: 'Submitted', order: 2 },
+    ready_to_submit: { label: 'Ready to Submit', order: 3 },
+    action_needed: { label: 'Action Needed', order: 4 },
+    already_applied_prior: { label: 'Prior Active', order: 5 },
+    queued: { label: 'Queued', order: 6 },
+    declined: { label: 'Declined', order: 7 },
+    withdrawn: { label: 'Withdrawn', order: 8 },
   };
 
   const STATUS_ORDER = [
+    'offer',
     'interview',
     'submitted',
     'ready_to_submit',
@@ -30,6 +33,7 @@
     'already_applied_prior',
     'queued',
     'declined',
+    'withdrawn',
   ];
 
   const state = {
@@ -53,6 +57,7 @@
     discoverQueuedKeys: new Set(),
     selectedThreadId: '',
     selectedPrepOpportunityId: '',
+    editingAppId: '',
     stats: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
@@ -134,6 +139,111 @@
     feedback.classList.remove('hidden');
   }
 
+  function showAppEditFeedback(message, isError) {
+    const feedback = $('app-edit-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  function openAppEditor(app) {
+    if (state.mode !== 'local_live' || !app || !app.id) return;
+    state.editingAppId = app.id;
+    const panel = $('app-editor-panel');
+    const compEl = $('app-edit-company');
+    const roleEl = $('app-edit-role');
+    const reqEl = $('app-edit-reqid');
+    const statusEl = $('app-edit-status');
+    const notesEl = $('app-edit-notes');
+    const feedbackEl = $('app-edit-feedback');
+
+    if (compEl) compEl.textContent = app.company || 'Company';
+    if (roleEl) roleEl.textContent = app.role || '—';
+    if (reqEl) {
+      if (app.reqId) {
+        reqEl.textContent = app.reqId;
+        reqEl.classList.remove('hidden');
+      } else {
+        reqEl.textContent = '';
+        reqEl.classList.add('hidden');
+      }
+    }
+    if (statusEl) {
+      const validValues = new Set(Array.from(statusEl.options).map((o) => o.value));
+      statusEl.value = validValues.has(app.status) ? app.status : 'queued';
+    }
+    if (notesEl) notesEl.value = app.notes || '';
+    if (feedbackEl) feedbackEl.classList.add('hidden');
+    if (panel) {
+      panel.classList.remove('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    renderLedger();
+    if (statusEl) statusEl.focus();
+  }
+
+  function closeAppEditor() {
+    state.editingAppId = '';
+    const panel = $('app-editor-panel');
+    if (panel) panel.classList.add('hidden');
+    renderLedger();
+  }
+
+  async function saveApplicationEdit() {
+    if (state.mode !== 'local_live' || !state.editingAppId) return;
+    const statusEl = $('app-edit-status');
+    const notesEl = $('app-edit-notes');
+    const saveBtn = $('app-edit-save-btn');
+    const appId = state.editingAppId;
+    const status = statusEl ? statusEl.value.trim() : '';
+    const notes = notesEl ? notesEl.value : '';
+
+    if (!status) {
+      showAppEditFeedback('Select a valid application status before saving.', true);
+      return;
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch(`/api/applications/${encodeURIComponent(appId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, notes }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      const updatedApp = body.application || {};
+      const labelCompany = updatedApp.company || updatedApp.company_name || $('app-edit-company')?.textContent || appId;
+      const labelRole = updatedApp.role || $('app-edit-role')?.textContent || '';
+      const stLabel = STATUS_META[status]?.label || status;
+
+      state.editingAppId = '';
+      const panel = $('app-editor-panel');
+      if (panel) panel.classList.add('hidden');
+
+      showAppEditFeedback(
+        `Updated ${labelCompany}${labelRole ? ` — ${labelRole}` : ''} to ${stLabel}.`,
+        false
+      );
+      await refreshLivePipelineData();
+    } catch (err) {
+      showAppEditFeedback(`Save failed: ${err.message || err}`, true);
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Changes';
+      }
+    }
+  }
+
   function isContractB2B(app) {
     return Boolean(app && app.kind && app.kind.kind === 'contract_b2b');
   }
@@ -173,6 +283,7 @@
   function computeStats(apps, meta, pre) {
     const dailyGoal = Number(pre?.totals?.dailyGoal || meta.dailyGoal || 100);
     const statusCounts = {
+      offer: 0,
       interview: 0,
       submitted: 0,
       ready_to_submit: 0,
@@ -180,6 +291,7 @@
       already_applied_prior: 0,
       queued: 0,
       declined: 0,
+      withdrawn: 0,
     };
 
     const allCompanies = new Set();
@@ -198,7 +310,7 @@
       if (isContractB2B(app)) contractB2BTotal += 1;
       else fullTimeTotal += 1;
 
-      const isActiveSub = st === 'submitted' || st === 'interview';
+      const isActiveSub = st === 'submitted' || st === 'interview' || st === 'offer';
       const isCampaignDec = st === 'declined' && app.submittedVia !== 'prior' && Boolean(app.appliedDate);
       const company = app.company || 'Unknown';
       allCompanies.add(company);
@@ -213,7 +325,7 @@
       }
       const c = compMap.get(company);
       c.total += 1;
-      if (st === 'interview') c.interview += 1;
+      if (st === 'interview' || st === 'offer') c.interview += 1;
       else if (st === 'submitted') c.submitted += 1;
       else if (st === 'already_applied_prior') c.prior += 1;
       else if (st === 'ready_to_submit' || st === 'action_needed') c.readyAction += 1;
@@ -251,8 +363,9 @@
 
     const totals = {
       all: apps.length,
+      offers: statusCounts.offer,
       interviews: statusCounts.interview,
-      submitted: statusCounts.submitted + statusCounts.interview,
+      submitted: statusCounts.submitted + statusCounts.interview + statusCounts.offer,
       submittedCampaign: cum || statusCounts.submitted + statusCounts.interview,
       submittedToday: dateMap.get(todayDate) || 0,
       readyToSubmit: statusCounts.ready_to_submit,
@@ -2167,29 +2280,43 @@
   }
 
   function renderLedger() {
+    const isLive = state.mode === 'local_live';
     const counts = state.stats.statusCounts;
     const pills = [{ k: 'all', label: 'All', count: state.applications.length }].concat(
-      STATUS_ORDER.map((k) => ({ k, label: STATUS_META[k].label, count: counts[k] || 0 }))
+      STATUS_ORDER
+        .filter((k) => (counts[k] || 0) > 0 || state.filters.status === k || !['offer', 'withdrawn'].includes(k))
+        .map((k) => ({ k, label: STATUS_META[k].label, count: counts[k] || 0 }))
     );
 
     const pillsEl = $('status-pills');
-    pillsEl.innerHTML = pills
-      .map(
-        (p) =>
-          `<button type="button" class="status-pill-btn ${state.filters.status === p.k ? 'is-active' : ''}" data-st="${p.k}">${esc(p.label)} <span class="tabular">${p.count}</span></button>`
-      )
-      .join('');
-    pillsEl.querySelectorAll('.status-pill-btn').forEach((btn) => {
+    pillsEl.replaceChildren();
+    for (const p of pills) {
+      const btn = createEl(
+        'button',
+        `status-pill-btn${state.filters.status === p.k ? ' is-active' : ''}`
+      );
+      btn.type = 'button';
+      btn.appendChild(document.createTextNode(`${p.label} `));
+      btn.appendChild(createEl('span', 'tabular', String(p.count)));
       btn.addEventListener('click', () => {
-        state.filters.status = btn.getAttribute('data-st') || 'all';
+        state.filters.status = p.k;
         state.page = 1;
         renderAll();
       });
-    });
+      pillsEl.appendChild(btn);
+    }
 
     $('filter-track').value = state.filters.track;
     $('filter-ats').value = state.filters.ats;
     $('filter-company').value = state.filters.company;
+
+    const editColTh = $('ledger-col-edit');
+    if (editColTh) editColTh.classList.toggle('hidden', !isLive);
+    if (!isLive) {
+      state.editingAppId = '';
+      const editorPanel = $('app-editor-panel');
+      if (editorPanel) editorPanel.classList.add('hidden');
+    }
 
     const rows = sortedApps(filteredApps());
     const active = hasFilters();
@@ -2213,47 +2340,116 @@
     const slice = rows.slice(start, end);
 
     const tbody = $('ledger-tbody');
-    if (!slice.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">No matching applications.</td></tr>';
-    } else {
-      tbody.innerHTML = slice
-        .map((a) => {
-          const href = safeUrl(a.url);
-          const stLabel = STATUS_META[a.status]?.label || a.status || 'Queued';
-          const shortRes = (a.resume || '').replace(/^resume-/, '').replace(/\.pdf$/i, '');
-          return `
-            <tr>
-              <td class="tabular">${esc(a.appliedDate || '—')}</td>
-              <td><button type="button" class="company-btn" data-co="${esc(a.company || '')}">${esc(a.company || '—')}</button></td>
-              <td>
-                <div>${esc(a.role || '—')}</div>
-                <div class="role-meta">
-                  ${a.reqId ? `<span class="chip">${esc(a.reqId)}</span>` : ''}
-                  ${a.compensation ? `<span class="chip">${esc(a.compensation)}</span>` : ''}
-                </div>
-              </td>
-              <td>${esc(a.track || '—')}</td>
-              <td><span class="chip">${esc(a.ats || '—')}</span></td>
-              <td>
-                <div>${esc(a.location || '—')}</div>
-                ${a.remoteEligible ? '<span class="remote-badge">Remote</span>' : ''}
-              </td>
-              <td>${shortRes ? `<span class="chip" title="${esc(a.resume)}">${esc(truncate(shortRes, 20))}</span>` : '—'}</td>
-              <td><span class="status-badge status-${esc(a.status || 'queued')}">${esc(stLabel)}</span></td>
-              <td style="text-align:center">${href ? `<a class="link-a" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open</a>` : '—'}</td>
-            </tr>`;
-        })
-        .join('');
-    }
+    tbody.replaceChildren();
+    const colCount = isLive ? 10 : 9;
 
-    tbody.querySelectorAll('.company-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const co = btn.getAttribute('data-co') || '';
-        state.filters.company = state.filters.company === co ? '' : co;
-        state.page = 1;
-        renderAll();
-      });
-    });
+    if (!slice.length) {
+      const tr = document.createElement('tr');
+      const td = createEl('td', 'empty-cell', 'No matching applications.');
+      td.colSpan = colCount;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const a of slice) {
+        const tr = document.createElement('tr');
+        if (isLive && a.id && a.id === state.editingAppId) {
+          tr.classList.add('is-editing');
+        }
+
+        // 1. Date
+        tr.appendChild(createEl('td', 'tabular', a.appliedDate || '—'));
+
+        // 2. Company
+        const tdCompany = document.createElement('td');
+        const companyBtn = createEl('button', 'company-btn', a.company || '—');
+        companyBtn.type = 'button';
+        companyBtn.addEventListener('click', () => {
+          const co = a.company || '';
+          state.filters.company = state.filters.company === co ? '' : co;
+          state.page = 1;
+          renderAll();
+        });
+        tdCompany.appendChild(companyBtn);
+        tr.appendChild(tdCompany);
+
+        // 3. Role & Req ID
+        const tdRole = document.createElement('td');
+        tdRole.appendChild(createEl('div', '', a.role || '—'));
+        if (a.reqId || a.compensation) {
+          const meta = createEl('div', 'role-meta');
+          if (a.reqId) meta.appendChild(createEl('span', 'chip', a.reqId));
+          if (a.compensation) meta.appendChild(createEl('span', 'chip', a.compensation));
+          tdRole.appendChild(meta);
+        }
+        tr.appendChild(tdRole);
+
+        // 4. Track
+        tr.appendChild(createEl('td', '', a.track || '—'));
+
+        // 5. ATS
+        const tdAts = document.createElement('td');
+        tdAts.appendChild(createEl('span', 'chip', a.ats || '—'));
+        tr.appendChild(tdAts);
+
+        // 6. Location
+        const tdLoc = document.createElement('td');
+        tdLoc.appendChild(createEl('div', '', a.location || '—'));
+        if (a.remoteEligible) {
+          tdLoc.appendChild(createEl('span', 'remote-badge', 'Remote'));
+        }
+        tr.appendChild(tdLoc);
+
+        // 7. Resume
+        const tdRes = document.createElement('td');
+        const shortRes = (a.resume || '').replace(/^resume-/, '').replace(/\.pdf$/i, '');
+        if (shortRes) {
+          const chip = createEl('span', 'chip', truncate(shortRes, 20));
+          chip.title = String(a.resume || '');
+          tdRes.appendChild(chip);
+        } else {
+          tdRes.textContent = '—';
+        }
+        tr.appendChild(tdRes);
+
+        // 8. Status
+        const tdStatus = document.createElement('td');
+        const stKey = STATUS_META[a.status] ? a.status : 'queued';
+        const stLabel = STATUS_META[a.status]?.label || a.status || 'Queued';
+        tdStatus.appendChild(createEl('span', `status-badge status-${stKey}`, stLabel));
+        tr.appendChild(tdStatus);
+
+        // 9. Link
+        const tdLink = document.createElement('td');
+        tdLink.style.textAlign = 'center';
+        const href = safeUrl(a.url);
+        if (href) {
+          const link = createEl('a', 'link-a', 'Open');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          tdLink.appendChild(link);
+        } else {
+          tdLink.textContent = '—';
+        }
+        tr.appendChild(tdLink);
+
+        // 10. Inline Edit button (Live Local / Demo mode only)
+        if (isLive) {
+          const tdEdit = createEl('td', 'col-action');
+          const editBtn = createEl('button', 'btn btn-sm', 'Edit');
+          editBtn.type = 'button';
+          if (a.id) {
+            editBtn.addEventListener('click', () => openAppEditor(a));
+          } else {
+            editBtn.disabled = true;
+          }
+          tdEdit.appendChild(editBtn);
+          tr.appendChild(tdEdit);
+        }
+
+        tbody.appendChild(tr);
+      }
+    }
 
     $('ledger-summary').textContent = rows.length ? `Showing ${start + 1}–${end} of ${rows.length}` : 'Showing 0';
     $('page-info').textContent = state.showAll ? 'All rows' : `Page ${state.page} / ${totalPages}`;
@@ -2327,6 +2523,43 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function exportJson() {
+    const rows = sortedApps(filteredApps());
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      mode: state.mode,
+      totalFiltered: rows.length,
+      filters: { ...state.filters },
+      applications: rows.map((r) => ({
+        id: r.id || '',
+        appliedDate: r.appliedDate || '',
+        company: r.company || '',
+        role: r.role || '',
+        reqId: r.reqId || '',
+        track: r.track || '',
+        ats: r.ats || '',
+        location: r.location || '',
+        remoteEligible: Boolean(r.remoteEligible),
+        compensation: r.compensation || '',
+        resume: r.resume || '',
+        status: r.status || 'queued',
+        url: safeUrl(r.url),
+        notes: r.notes || '',
+        kind: r.kind || null,
+      })),
+    };
+    const json = `${JSON.stringify(payload, null, 2)}\n`;
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `huntos-applications-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function switchTab(tab) {
     state.activeTab = tab;
     document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -2360,8 +2593,16 @@
 
     $('export-csv-btn').addEventListener('click', exportCsv);
     $('export-csv-ledger').addEventListener('click', exportCsv);
+    $('ledger-export-csv-btn').addEventListener('click', exportCsv);
+    $('ledger-export-json-btn').addEventListener('click', exportJson);
     $('clear-filters-btn').addEventListener('click', clearFilters);
     $('active-filter-chip').addEventListener('click', clearFilters);
+
+    $('app-edit-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveApplicationEdit();
+    });
+    $('app-edit-cancel-btn').addEventListener('click', closeAppEditor);
 
     $('search-input').addEventListener('input', (e) => {
       state.filters.search = e.target.value;

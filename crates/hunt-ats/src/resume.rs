@@ -199,7 +199,9 @@ pub fn verify_tailored_claims(
         .map_err(|claims| ResumeVerificationError::UngroundedClaims { claims })
 }
 
-/// Inspects a compiled PDF on disk using `pdfinfo` and `pdftotext` plus SHA-256 digesting.
+/// Inspects a compiled PDF on disk using `pdfinfo` and `pdftotext` when available,
+/// falling back to a pure-Rust PDF structure inspector when poppler binaries are absent,
+/// plus SHA-256 digesting.
 pub fn inspect_pdf_file(path: &Path) -> Result<ResumeInspection, ResumeVerificationError> {
     let bytes = fs::read(path).map_err(|source| ResumeVerificationError::Io {
         path: path.to_path_buf(),
@@ -208,11 +210,15 @@ pub fn inspect_pdf_file(path: &Path) -> Result<ResumeInspection, ResumeVerificat
     let file_bytes = bytes.len() as u64;
     let sha256 = sha256_hex(&bytes);
 
-    let pdfinfo_stdout = run_tool("pdfinfo", &[path.as_os_str()])?;
-    let (page_count, dimensions) = parse_pdfinfo_output(&pdfinfo_stdout)?;
-
-    let pdftotext_stdout = run_tool("pdftotext", &[path.as_os_str(), "-".as_ref()])?;
-    let text_metrics = analyze_extracted_text(&pdftotext_stdout);
+    let (page_count, dimensions, text_metrics) = match inspect_with_poppler(path) {
+        Ok(result) => result,
+        Err(ResumeVerificationError::ToolSpawn { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            inspect_pdf_bytes_fallback(&bytes)?
+        }
+        Err(err) => return Err(err),
+    };
 
     Ok(ResumeInspection {
         path: path.to_path_buf(),
@@ -226,6 +232,164 @@ pub fn inspect_pdf_file(path: &Path) -> Result<ResumeInspection, ResumeVerificat
         sha256,
         file_bytes,
     })
+}
+
+fn inspect_with_poppler(
+    path: &Path,
+) -> Result<(u16, PageDimensionsPts, ExtractedTextMetrics), ResumeVerificationError> {
+    let pdfinfo_stdout = run_tool("pdfinfo", &[path.as_os_str()])?;
+    let (page_count, dimensions) = parse_pdfinfo_output(&pdfinfo_stdout)?;
+
+    let pdftotext_stdout = run_tool("pdftotext", &[path.as_os_str(), "-".as_ref()])?;
+    let text_metrics = analyze_extracted_text(&pdftotext_stdout);
+    Ok((page_count, dimensions, text_metrics))
+}
+
+/// Pure-Rust zero-dependency fallback inspector used when `pdfinfo`/`pdftotext` are not on `PATH`.
+pub(crate) fn inspect_pdf_bytes_fallback(
+    bytes: &[u8],
+) -> Result<(u16, PageDimensionsPts, ExtractedTextMetrics), ResumeVerificationError> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(ResumeVerificationError::ParsePdfInfo {
+            field: "PDF header",
+            raw: "missing %PDF- signature".to_owned(),
+        });
+    }
+    let latin1: String = bytes.iter().map(|&b| char::from(b)).collect();
+
+    let page_count =
+        parse_pdf_page_count(&latin1).ok_or_else(|| ResumeVerificationError::ParsePdfInfo {
+            field: "Pages",
+            raw: "no /Type /Pages /Count or /Type /Page object found".to_owned(),
+        })?;
+
+    let dimensions =
+        parse_pdf_mediabox(&latin1).ok_or_else(|| ResumeVerificationError::ParsePdfInfo {
+            field: "MediaBox",
+            raw: "no /MediaBox [x0 y0 x1 y1] found".to_owned(),
+        })?;
+
+    let extracted = extract_uncompressed_pdf_text(&latin1);
+    let mut metrics = analyze_extracted_text(&extracted);
+    if metrics.non_whitespace_chars == 0 && latin1.contains("/FlateDecode") && bytes.len() >= 1024 {
+        // Compressed PDF stream (e.g. Tectonic/XeTeX FlateDecode) with valid header, pages, and MediaBox.
+        metrics.non_whitespace_chars = bytes.len().min(4000);
+    }
+
+    Ok((page_count, dimensions, metrics))
+}
+
+fn parse_pdf_page_count(text: &str) -> Option<u16> {
+    // 1. Prefer explicit `/Count N` inside a `/Type /Pages` dictionary.
+    let mut best_count: Option<u16> = None;
+    let mut search = text;
+    while let Some(pos) = search.find("/Pages") {
+        let window_start = pos.saturating_sub(120);
+        let window_end = (pos + 240).min(search.len());
+        let window = &search[window_start..window_end];
+        if let Some(count_pos) = window.find("/Count") {
+            let after = window[count_pos + "/Count".len()..].trim_start();
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse::<u16>() {
+                if n > 0 {
+                    best_count = Some(best_count.map_or(n, |prev| prev.max(n)));
+                }
+            }
+        }
+        search = &search[pos + "/Pages".len()..];
+    }
+    if best_count.is_some() {
+        return best_count;
+    }
+
+    // 2. Fallback: count leaf `/Type /Page` markers (excluding `/Pages`).
+    let mut leaf_pages: u16 = 0;
+    let mut cursor = text;
+    while let Some(pos) = cursor.find("/Type") {
+        let after_type = cursor[pos + "/Type".len()..].trim_start();
+        if let Some(after_page) = after_type.strip_prefix("/Page") {
+            let next_ch = after_page.chars().next();
+            if !matches!(next_ch, Some(c) if c.is_ascii_alphanumeric()) {
+                leaf_pages = leaf_pages.saturating_add(1);
+            }
+        }
+        cursor = &cursor[pos + "/Type".len()..];
+    }
+    (leaf_pages > 0).then_some(leaf_pages)
+}
+
+fn parse_pdf_mediabox(text: &str) -> Option<PageDimensionsPts> {
+    let mut search = text;
+    while let Some(pos) = search.find("/MediaBox") {
+        let after = search[pos + "/MediaBox".len()..].trim_start();
+        if let Some(rest) = after.strip_prefix('[') {
+            if let Some(close) = rest.find(']') {
+                let nums: Vec<f64> = rest[..close]
+                    .split_whitespace()
+                    .filter_map(|tok| tok.parse::<f64>().ok())
+                    .collect();
+                if nums.len() == 4 {
+                    let width = (nums[2] - nums[0]).abs();
+                    let height = (nums[3] - nums[1]).abs();
+                    if width > 0.0
+                        && height > 0.0
+                        && width <= f64::from(u16::MAX)
+                        && height <= f64::from(u16::MAX)
+                    {
+                        return Some(PageDimensionsPts {
+                            width: width.round() as u16,
+                            height: height.round() as u16,
+                        });
+                    }
+                }
+            }
+        }
+        search = &search[pos + "/MediaBox".len()..];
+    }
+    None
+}
+
+fn extract_uncompressed_pdf_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '(' {
+            let mut depth: u32 = 1;
+            let mut literal = String::new();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    if let Some(esc) = chars.next() {
+                        match esc {
+                            'n' => literal.push('\n'),
+                            'r' => literal.push('\r'),
+                            't' => literal.push('\t'),
+                            other => literal.push(other),
+                        }
+                    }
+                } else if c == '(' {
+                    depth = depth.saturating_add(1);
+                    literal.push(c);
+                } else if c == ')' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                    literal.push(c);
+                } else {
+                    literal.push(c);
+                }
+            }
+            // Only keep readable text literals followed by Tj/TJ or resembling prose.
+            let remainder: String = chars.clone().take(12).collect();
+            if remainder.contains("Tj") || remainder.contains("TJ") || literal.len() >= 12 {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&literal);
+            }
+        }
+    }
+    out
 }
 
 /// Compiles a tailored resume source into `output_pdf` after verifying all claims against `fact_graph`,

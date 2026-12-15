@@ -4,8 +4,9 @@ pub mod ipc;
 pub mod sidecar;
 
 pub use ipc::{
-    HuntDesktopHost, InterviewPackPayload, IpcError, IpcErrorBody, IpcRequest, IpcResponse,
-    OpportunityFilter, PolicyCheckPayload, PublishPagesParams, PublishPagesPayload,
+    DraftReplyPayload, HuntDesktopHost, InterviewPackPayload, IpcError, IpcErrorBody, IpcRequest,
+    IpcResponse, OpportunityFilter, PolicyCheckPayload, PublishPagesParams, PublishPagesPayload,
+    ResumeGatePayload, UpdateApplicationStatusPayload,
 };
 pub use sidecar::{
     validate_launch_spec, SidecarError, SidecarKind, SidecarLaunchSpec, SidecarState,
