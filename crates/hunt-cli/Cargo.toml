@@ -14,10 +14,8 @@ hunt-ats = { workspace = true }
 hunt-comms = { workspace = true }
 hunt-domain = { workspace = true }
 hunt-store = { workspace = true }
-thiserror = { workspace = true }
-
-[dev-dependencies]
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true

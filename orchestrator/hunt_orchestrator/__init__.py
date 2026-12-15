@@ -16,7 +16,9 @@ from hunt_orchestrator.comms_bridge import (
     ReplyDraft,
     SecretProvider,
     SecurityCodeMatch,
+    build_reply_draft_from_inbound,
     extract_greenhouse_security_code,
+    extract_linkedin_thread_url,
     normalize_inbound_email,
 )
 from hunt_orchestrator.config import (
@@ -114,7 +116,9 @@ __all__ = [
     "ToolResultEvent",
     "VertexExpressConfig",
     "VertexStandardConfig",
+    "build_reply_draft_from_inbound",
     "extract_greenhouse_security_code",
+    "extract_linkedin_thread_url",
     "normalize_inbound_email",
     "redact_sensitive_arguments",
     "stream_sdk_response",

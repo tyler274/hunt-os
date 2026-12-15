@@ -33,6 +33,7 @@
   ];
 
   const state = {
+    mode: 'static', // 'static' | 'local_live'
     activeTab: 'overview',
     meta: {
       campaignName: 'Local-First Job Search Operating System',
@@ -40,6 +41,9 @@
       dailyGoal: 100,
     },
     applications: [],
+    liveContracts: null,
+    liveThreads: [],
+    livePrepPacks: [],
     stats: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
@@ -224,7 +228,117 @@
   }
 
   // --- Data & Vault Loading ------------------------------------------------
+  async function probeLocalLiveApi() {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 1200) : null;
+    try {
+      const resp = await fetch('/api/health', {
+        cache: 'no-cache',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (!resp.ok) return false;
+      const body = await resp.json();
+      return Boolean(body && body.ok === true && body.mode === 'local_live');
+    } catch (_) {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function fetchLivePrepPacks(applications) {
+    const interviewing = applications.filter((a) => a && a.status === 'interview' && a.id);
+    if (!interviewing.length) return [];
+    const results = await Promise.allSettled(
+      interviewing.map(async (opp) => {
+        const resp = await fetch(`/api/prep/${encodeURIComponent(opp.id)}`, { cache: 'no-cache' });
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        return { opportunity: opp, pack: data.pack || data, markdown: data.markdown || '' };
+      })
+    );
+    return results
+      .filter((r) => r.status === 'fulfilled' && r.value)
+      .map((r) => r.value);
+  }
+
+  async function refreshLiveThreads() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/threads', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const threads = await resp.json();
+      state.liveThreads = Array.isArray(threads) ? threads : [];
+      renderThreadsView();
+    } catch (_) {}
+  }
+
+  async function approveLiveDraft(threadId, messageId) {
+    const feedback = $('threads-feedback');
+    try {
+      const resp = await fetch(`/api/threads/${encodeURIComponent(threadId)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message_id: messageId,
+          approved_at: new Date().toISOString(),
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      if (feedback) {
+        feedback.textContent = `Draft approved for thread ${threadId} (staged for manual or gated dispatch; never auto-sent).`;
+        feedback.classList.remove('hidden');
+      }
+      await refreshLiveThreads();
+    } catch (err) {
+      if (feedback) {
+        feedback.textContent = `Approval failed: ${err.message || err}`;
+        feedback.classList.remove('hidden');
+      }
+    }
+  }
+
+  async function loadLocalLiveData() {
+    state.mode = 'local_live';
+    const [appsRes, statsRes, contractsRes, threadsRes] = await Promise.allSettled([
+      fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    const ledger = appsRes.status === 'fulfilled' && appsRes.value ? appsRes.value : {};
+    const preStats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+    state.liveContracts = contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)
+      ? contractsRes.value
+      : null;
+    state.liveThreads = threadsRes.status === 'fulfilled' && Array.isArray(threadsRes.value)
+      ? threadsRes.value
+      : [];
+
+    state.meta = {
+      campaignName: ledger.campaignName || preStats?.campaignName || state.meta.campaignName,
+      updatedAt: ledger.updatedAt || preStats?.updatedAt || '',
+      dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
+    };
+    state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
+    state.stats = computeStats(state.applications, state.meta, preStats);
+    state.livePrepPacks = await fetchLivePrepPacks(state.applications);
+
+    updateVaultAvailabilityUi();
+    populateDropdowns();
+    renderAll();
+  }
+
   async function loadData() {
+    if (await probeLocalLiveApi()) {
+      await loadLocalLiveData();
+      return;
+    }
+
     const [appsRes, statsRes, vaultRes] = await Promise.allSettled([
       fetch('./data/applications.json', { cache: 'no-cache' }).then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -244,7 +358,7 @@
     if (appsRes.status !== 'fulfilled') {
       const banner = $('banner');
       banner.textContent =
-        'Unable to load ./data/applications.json. Serve this directory over HTTP (e.g., python3 -m http.server -d docs 8080) or publish via `hunt publish-pages`.';
+        'Unable to load ./data/applications.json. Serve this directory over HTTP (e.g., python3 -m http.server -d docs 8080) or run `hunt serve`.';
       banner.classList.remove('hidden');
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
       return;
@@ -331,6 +445,15 @@
     const dot = $('vault-tab-dot');
     const avail = $('vault-availability');
 
+    if (state.mode === 'local_live') {
+      pill.textContent = 'Live Local SQLite';
+      pill.className = 'pill pill-vault-unlocked';
+      dot.classList.add('hidden');
+      $('threads-refresh-btn').classList.remove('hidden');
+      avail.textContent = 'Connected to live local HuntOS SQLite server (`hunt serve`). Recruiter threads and interview prep packs are available directly in their tabs.';
+      return;
+    }
+
     if (state.vaultUnlockedData) {
       pill.textContent = 'Vault Unlocked';
       pill.className = 'pill pill-vault-unlocked';
@@ -339,6 +462,8 @@
       $('vault-unlocked-view').classList.remove('hidden');
       $('vault-lock-btn').classList.remove('hidden');
       renderUnlockedVault();
+      renderThreadsView();
+      renderPrepView();
       return;
     }
 
@@ -439,6 +564,113 @@
     renderCharts();
     renderLedger();
     renderContracts();
+    renderThreadsView();
+    renderPrepView();
+  }
+
+  function renderThreadsView() {
+    const listEl = $('live-threads-list');
+    const countPill = $('threads-count-pill');
+    const isLive = state.mode === 'local_live';
+    const vaultData = state.vaultUnlockedData || {};
+    const threads = isLive
+      ? state.liveThreads
+      : vaultData.recruiter_threads || vaultData.recruiterThreads || vaultData.threads || [];
+
+    countPill.textContent = String(threads.length);
+    countPill.classList.toggle('hidden', threads.length === 0);
+
+    if (!threads.length) {
+      listEl.innerHTML = isLive
+        ? '<div class="vault-item">No recruiter threads in local SQLite yet. Run <code>hunt sync-gmail</code> to reconcile Email and LinkedIn threads.</div>'
+        : '<div class="vault-item">Recruiter threads are private. Start <code>hunt serve</code> locally or unlock your Encrypted Vault tab to view Email and LinkedIn threads.</div>';
+      return;
+    }
+
+    listEl.innerHTML = threads
+      .map((th) => {
+        const threadId = th.thread_id || th.threadId || '';
+        const company = th.company_slug || th.companySlug || 'Company';
+        const counterpart = th.counterpart_label || th.counterpartLabel || 'Recruiter';
+        const channel = th.channel || 'email';
+        const msgs = Array.isArray(th.messages) ? th.messages : [];
+        return `
+          <article class="vault-item">
+            <div class="vault-item-head">
+              <span>${esc(company)} · ${esc(counterpart)}</span>
+              <span class="chip">${esc(channel)}</span>
+            </div>
+            ${msgs
+              .map((m) => {
+                const approvalObj = m.approval_state || m.approvalState || {};
+                const st = typeof approvalObj === 'string' ? approvalObj : approvalObj.state || 'recorded';
+                const isDraft = st === 'draft';
+                const msgId = m.id || '';
+                const approveBtn = isLive && isDraft
+                  ? `<button type="button" class="btn btn-primary btn-sm approve-draft-btn" data-thread-id="${esc(threadId)}" data-msg-id="${esc(msgId)}">Approve Draft Reply</button>`
+                  : '';
+                return `
+                  <div class="vault-msg vault-msg-row">
+                    <div>
+                      <strong>${esc(m.direction || '')} [${esc(st)}]</strong>
+                      ${m.subject ? `<span> — ${esc(m.subject)}</span>` : ''}
+                      <div>${esc(m.body || '')}</div>
+                    </div>
+                    ${approveBtn}
+                  </div>`;
+              })
+              .join('')}
+          </article>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.approve-draft-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tid = btn.getAttribute('data-thread-id') || '';
+        const mid = btn.getAttribute('data-msg-id') || '';
+        if (tid) approveLiveDraft(tid, mid);
+      });
+    });
+  }
+
+  function renderPrepView() {
+    const listEl = $('live-prep-list');
+    const countPill = $('prep-count-pill');
+    const isLive = state.mode === 'local_live';
+    const vaultData = state.vaultUnlockedData || {};
+    const packs = isLive
+      ? state.livePrepPacks
+      : (vaultData.interview_packs || vaultData.interviewPacks || []).map((p) => ({ pack: p, markdown: '' }));
+
+    countPill.textContent = String(packs.length);
+    countPill.classList.toggle('hidden', packs.length === 0);
+
+    if (!packs.length) {
+      listEl.innerHTML = isLive
+        ? '<div class="vault-item">No interview prep packs stored for interviewing opportunities yet.</div>'
+        : '<div class="vault-item">Interview prep packs are available in local live mode (<code>hunt serve</code>) or after unlocking your Encrypted Vault.</div>';
+      return;
+    }
+
+    listEl.innerHTML = packs
+      .map((entry) => {
+        const pk = entry.pack || entry;
+        const opp = entry.opportunity || {};
+        const topics = Array.isArray(pk.prep_topics || pk.prepTopics) ? pk.prep_topics || pk.prepTopics : [];
+        const md = entry.markdown || '';
+        return `
+          <article class="vault-item">
+            <div class="vault-item-head">
+              <span>${esc(opp.company || pk.company_slug || pk.companySlug || '')} — ${esc(opp.role || pk.opportunity_id || pk.opportunityId || '')}</span>
+              <span class="chip">${esc(pk.resume_artifact || pk.resumeArtifact || '')}</span>
+            </div>
+            <div>${esc(pk.jd_summary || pk.jdSummary || '')}</div>
+            ${pk.company_brief || pk.companyBrief ? `<div class="vault-msg">${esc(pk.company_brief || pk.companyBrief)}</div>` : ''}
+            <div class="vault-msg">${topics.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')}</div>
+            ${md ? `<pre class="prep-markdown">${esc(md)}</pre>` : ''}
+          </article>`;
+      })
+      .join('');
   }
 
   function renderHeaderAndKpis() {
@@ -863,8 +1095,18 @@
   }
 
   function renderContracts() {
-    const contracts = state.applications.filter(isContractB2B);
-    const w2Count = state.applications.length - contracts.length;
+    const contracts = Array.isArray(state.liveContracts)
+      ? state.liveContracts.map((c) => ({
+          company: c.company_name || c.company || '',
+          role: c.role || '',
+          kind: c.kind || {},
+          compensation: c.compensation || '',
+          notes: c.notes || '',
+          location: c.location || '',
+          url: c.url || '',
+        }))
+      : state.applications.filter(isContractB2B);
+    const w2Count = Math.max(0, state.applications.length - contracts.length);
     $('contracts-summary').innerHTML = `
       <span class="pill tabular">W-2 Full-Time: ${w2Count}</span>
       <span class="pill tabular">B2B Contracts: ${contracts.length}</span>
@@ -924,7 +1166,7 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'contracts', 'vault']) {
+    for (const key of ['overview', 'ledger', 'contracts', 'threads', 'prep', 'vault']) {
       $(`panel-${key}`).classList.toggle('hidden', key !== tab);
     }
   }
@@ -1034,7 +1276,11 @@
       state.vaultUnlockedData = null;
       $('vault-passphrase').value = '';
       updateVaultAvailabilityUi();
+      renderThreadsView();
+      renderPrepView();
     });
+
+    $('threads-refresh-btn').addEventListener('click', refreshLiveThreads);
 
     document.addEventListener('keydown', (e) => {
       if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {

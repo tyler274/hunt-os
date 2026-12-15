@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 
+use hunt_cli::{start_local_server, LocalServerConfig};
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug,
     EngagementModel, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
@@ -598,4 +601,393 @@ fn hunt_cli_publish_pages_bundles_ui_and_decryptable_encrypted_vault() {
         .expect("run publish-pages missing env");
     assert_eq!(missing_env_out.status.code(), Some(1));
     assert!(!tmp.path.join("should-not-write").exists());
+}
+
+fn tcp_http_request(addr: SocketAddr, request: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect loopback server");
+    stream
+        .write_all(request.as_bytes())
+        .expect("write http request");
+    stream.flush().expect("flush http request");
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read http response");
+    let (head, body) = raw
+        .split_once("\r\n\r\n")
+        .expect("valid HTTP response framing");
+    let status_line = head.lines().next().expect("status line");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse::<u16>()
+        .expect("numeric status code");
+    (status_code, body.to_owned())
+}
+
+#[test]
+fn hunt_cli_sync_gmail_reconciles_fixture_idempotently_and_supports_dry_run() {
+    let tmp = TempDirGuard::new("hunt-cli-sync-gmail");
+    let db_path = tmp.path.join("hunt.db");
+    let fixture_path = tmp.path.join("gmail-fixture.json");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("hippocratic-ai-16bc4536").expect("id"),
+            company_slug: CompanySlug::parse("hippocratic-ai").expect("slug"),
+            company_name: "Hippocratic AI".to_owned(),
+            role: "Senior AI Systems Engineer".to_owned(),
+            req_id: "16BC4536".to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::HealthcareAndGenomics,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-health-bio-genomics.pdf".to_owned(),
+            url: "https://example.org/jobs/16bc4536".to_owned(),
+            wave: "Wave 2".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some("2026-12-13".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Initial submission".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed opp");
+    }
+
+    let li_hit_reply = format!("{}@{}", "hit-reply", "linkedin.com");
+    let fixture = serde_json::json!({
+        "messages": [
+            {
+                "message_id": "gmail-invite-101",
+                "from_address": format!("Recruiting <{}@{}>", "recruiting", "example.com"),
+                "reply_to": null,
+                "subject": "Interview invitation at Hippocratic AI",
+                "snippet": "Schedule your recruiter screen via you.ashbyhq.com",
+                "body_text": "We would love to invite you to interview for Senior AI Systems Engineer (Job ID: 16BC4536).",
+                "received_at": "2026-12-15T09:00:00Z",
+                "received_at_epoch": 1_797_354_000,
+                "headers": {}
+            },
+            {
+                "message_id": "gmail-li-reply-102",
+                "from_address": format!("Recruiter Lead <{li_hit_reply}>"),
+                "reply_to": li_hit_reply,
+                "subject": "Message replied: Senior AI Systems Engineer at Hippocratic AI",
+                "snippet": "Great connecting on LinkedIn!",
+                "body_text": "Reply at https://www.linkedin.com/messaging/thread/2-xyz789/",
+                "received_at": "2026-12-15T09:15:00Z",
+                "received_at_epoch": 1_797_354_900,
+                "headers": {}
+            }
+        ]
+    });
+    fs::write(
+        &fixture_path,
+        serde_json::to_string_pretty(&fixture).expect("json"),
+    )
+    .expect("write fixture");
+
+    // 1. Dry-run classifies without mutating DB
+    let dry_out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+            "--dry-run",
+        ])
+        .output()
+        .expect("run sync-gmail dry-run");
+    assert!(dry_out.status.success());
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(
+        dry_stdout
+            .contains("SYNC DRY-RUN: scanned=2 reconciled=2 duplicates=0 interviews=1 threads=2"),
+        "stdout: {dry_stdout}"
+    );
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let opp = store
+            .get_opportunity(&OpportunityId::parse("hippocratic-ai-16bc4536").expect("id"))
+            .expect("opp");
+        assert_eq!(opp.status, ApplicationStatus::Submitted);
+        assert!(store.list_recruiter_threads().expect("threads").is_empty());
+    }
+
+    // 2. Live reconcile updates status, preserves applied_date, creates InterviewPack & threads
+    let sync_out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+        ])
+        .output()
+        .expect("run sync-gmail");
+    assert!(sync_out.status.success());
+    let sync_stdout = String::from_utf8_lossy(&sync_out.stdout);
+    assert!(
+        sync_stdout.contains("SYNC OK: scanned=2 reconciled=2 duplicates=0 interviews=1 threads=2"),
+        "stdout: {sync_stdout}"
+    );
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let opp = store
+            .get_opportunity(&OpportunityId::parse("hippocratic-ai-16bc4536").expect("id"))
+            .expect("opp");
+        assert_eq!(opp.status, ApplicationStatus::Interview);
+        assert_eq!(opp.applied_date.as_deref(), Some("2026-12-13"));
+        assert!(store.get_interview_pack(&opp.id).is_ok());
+        assert_eq!(store.list_recruiter_threads().expect("threads").len(), 2);
+    }
+
+    // 3. Repeat sync is 100% idempotent
+    let repeat_out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+        ])
+        .output()
+        .expect("run sync-gmail repeat");
+    assert!(repeat_out.status.success());
+    let repeat_stdout = String::from_utf8_lossy(&repeat_out.stdout);
+    assert!(
+        repeat_stdout
+            .contains("SYNC OK: scanned=2 reconciled=0 duplicates=2 interviews=0 threads=0"),
+        "stdout: {repeat_stdout}"
+    );
+}
+
+#[test]
+fn hunt_serve_loopback_serves_ui_and_all_live_json_apis() {
+    let tmp = TempDirGuard::new("hunt-cli-serve");
+    let db_path = tmp.path.join("hunt.db");
+    let ui_dir = tmp.path.join("ui");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><h1>HuntOS Local</h1>",
+    )
+    .expect("index");
+    fs::write(ui_dir.join("styles.css"), "body { color: #111; }").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('live');").expect("js");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("acme-rust-99").expect("id"),
+            company_slug: CompanySlug::parse("acme").expect("slug"),
+            company_name: "Acme Systems".to_owned(),
+            role: "Staff Rust Engineer".to_owned(),
+            req_id: "REQ-99".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Staff".to_owned()),
+                compensation_range: Some("$210k-$290k".to_owned()),
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/jobs/99".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Interview,
+            applied_date: Some("2026-12-14".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Interviewing".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed w2");
+
+        let b2b = Opportunity {
+            id: OpportunityId::parse("nextdata-b2b-01").expect("id"),
+            company_slug: CompanySlug::parse("nextdata").expect("slug"),
+            company_name: "Nextdata".to_owned(),
+            role: "Senior AI Platform Contract".to_owned(),
+            req_id: "B2B-01".to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::B2bConsulting,
+            kind: OpportunityKind::ContractB2B {
+                billing_entity: "Dabney.moe".to_owned(),
+                rate_range: Some("$200-$250/hr".to_owned()),
+                engagement_model: EngagementModel::Retainer,
+                sow_stage: SowStage::DiscoveryCall,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/contracts/01".to_owned(),
+            wave: "Dabney.moe B2B".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "B2B lead".to_owned(),
+        };
+        store.upsert_opportunity(&b2b).expect("seed b2b");
+
+        let tower = CompanySlug::parse("tower-research-capital").expect("slug");
+        store
+            .upsert_company_policy(&CompanyPolicy::new(
+                tower,
+                None,
+                RecruiterLock::Locked {
+                    channel: RecruiterChannel::AgencyOutreach,
+                    reason: "Active agency lock".to_owned(),
+                },
+            ))
+            .expect("seed lock");
+
+        let thread = RecruiterThread {
+            thread_id: "thread-acme-inmail".to_owned(),
+            company_slug: opp.company_slug.clone(),
+            opportunity_id: Some(opp.id.clone()),
+            channel: CommunicationChannel::LinkedInInMail,
+            counterpart_label: "Recruiter".to_owned(),
+            messages: vec![RecruiterMessage {
+                id: "draft-1".to_owned(),
+                company_slug: opp.company_slug.clone(),
+                opportunity_id: Some(opp.id.clone()),
+                sender_label: "Candidate".to_owned(),
+                channel: CommunicationChannel::LinkedInInMail,
+                direction: MessageDirection::Outbound,
+                subject: Some("Re: Staff Rust Engineer".to_owned()),
+                body: "Looking forward to speaking.".to_owned(),
+                timestamp: "2026-12-15T09:00:00Z".to_owned(),
+                approval_state: ReplyApprovalState::Draft,
+            }],
+        };
+        store.upsert_recruiter_thread(&thread).expect("seed thread");
+
+        let pack = InterviewPack {
+            opportunity_id: opp.id.clone(),
+            company_slug: opp.company_slug.clone(),
+            resume_artifact: "resume-rust-systems-agents.pdf (sha256:01234567)".to_owned(),
+            jd_summary: "Rust runtime systems".to_owned(),
+            company_brief: "Acme Systems".to_owned(),
+            prep_topics: vec!["ElyMalloc".to_owned()],
+        };
+        store.upsert_interview_pack(&pack).expect("seed pack");
+    }
+
+    let handle = start_local_server(LocalServerConfig::new(db_path, Some(ui_dir), 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+    assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+    // Static UI + traversal block
+    let (status_root, body_root) =
+        tcp_http_request(addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(status_root, 200);
+    assert!(body_root.contains("HuntOS Local"));
+
+    let (status_trav, _) = tcp_http_request(
+        addr,
+        "GET /../Cargo.toml HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(status_trav, 403);
+
+    // /api/health
+    let (s_health, b_health) =
+        tcp_http_request(addr, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_health, 200);
+    let health: serde_json::Value = serde_json::from_str(&b_health).expect("health json");
+    assert_eq!(health["ok"], serde_json::json!(true));
+    assert_eq!(health["mode"], serde_json::json!("local_live"));
+
+    // /api/stats
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200);
+    let stats: serde_json::Value = serde_json::from_str(&b_stats).expect("stats json");
+    assert_eq!(stats["totals"]["all"], serde_json::json!(2));
+
+    // /api/applications
+    let (s_apps, b_apps) = tcp_http_request(
+        addr,
+        "GET /api/applications HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_apps, 200);
+    let apps: serde_json::Value = serde_json::from_str(&b_apps).expect("apps json");
+    assert_eq!(apps["applications"].as_array().expect("arr").len(), 2);
+
+    // /api/contracts
+    let (s_contracts, b_contracts) = tcp_http_request(
+        addr,
+        "GET /api/contracts HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_contracts, 200);
+    let contracts: serde_json::Value = serde_json::from_str(&b_contracts).expect("contracts json");
+    assert_eq!(contracts.as_array().expect("arr").len(), 1);
+    assert_eq!(
+        contracts[0]["kind"]["billing_entity"],
+        serde_json::json!("Dabney.moe")
+    );
+
+    // /api/threads
+    let (s_threads, b_threads) =
+        tcp_http_request(addr, "GET /api/threads HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_threads, 200);
+    let threads: serde_json::Value = serde_json::from_str(&b_threads).expect("threads json");
+    assert_eq!(threads.as_array().expect("arr").len(), 1);
+    assert_eq!(
+        threads[0]["messages"][0]["approval_state"]["state"],
+        serde_json::json!("draft")
+    );
+
+    // /api/prep/<id> (200 + 404)
+    let (s_prep, b_prep) = tcp_http_request(
+        addr,
+        "GET /api/prep/acme-rust-99 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_prep, 200);
+    let prep: serde_json::Value = serde_json::from_str(&b_prep).expect("prep json");
+    assert!(prep["markdown"]
+        .as_str()
+        .expect("md")
+        .contains("Acme Systems"));
+
+    let (s_prep_404, _) = tcp_http_request(
+        addr,
+        "GET /api/prep/missing-opp HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_prep_404, 404);
+
+    // /api/policy-check
+    let (s_pol, b_pol) = tcp_http_request(
+        addr,
+        "GET /api/policy-check?company=tower-research-capital&opportunity=tower-1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_pol, 200);
+    let pol: serde_json::Value = serde_json::from_str(&b_pol).expect("policy json");
+    assert_eq!(pol["allowed"], serde_json::json!(false));
+    assert!(pol["violation"]
+        .as_str()
+        .expect("violation")
+        .contains("recruiter lock"));
+
+    // POST /api/threads/<id>/approve transitions Draft -> Approved (never auto-sends!)
+    let approve_body = r#"{"approved_at":"2026-12-15T09:30:00Z"}"#;
+    let approve_req = format!(
+        "POST /api/threads/thread-acme-inmail/approve HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        approve_body.len(),
+        approve_body
+    );
+    let (s_app, b_app) = tcp_http_request(addr, &approve_req);
+    assert_eq!(s_app, 200);
+    let approved: serde_json::Value = serde_json::from_str(&b_app).expect("approved json");
+    assert_eq!(approved["ok"], serde_json::json!(true));
+    assert_eq!(
+        approved["message"]["approval_state"]["state"],
+        serde_json::json!("approved")
+    );
+
+    handle.shutdown();
 }

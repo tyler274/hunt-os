@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod server;
+pub mod sync_gmail;
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;
@@ -15,9 +18,16 @@ use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
 use hunt_store::{SqliteStore, StoreError, UpsertOutcome};
 use thiserror::Error;
 
-const DEFAULT_DAILY_GOAL: u16 = 100;
-const DEFAULT_CAMPAIGN_NAME: &str = "Systems, GPU, AI Infra & Health-AI Job Search";
-const DEFAULT_UPDATED_AT: &str = "2026-12-14T23:59:00Z";
+pub use server::{
+    serve_blocking, start_local_server, LocalServerConfig, LocalServerHandle, DEFAULT_SERVE_PORT,
+};
+pub use sync_gmail::{
+    parse_messages_json, run_sync_gmail, SyncGmailOptions, SyncGmailSummary, DEFAULT_GMAIL_QUERY,
+};
+
+pub(crate) const DEFAULT_DAILY_GOAL: u16 = 100;
+pub(crate) const DEFAULT_CAMPAIGN_NAME: &str = "Systems, GPU, AI Infra & Health-AI Job Search";
+pub(crate) const DEFAULT_UPDATED_AT: &str = "2026-12-14T23:59:00Z";
 
 /// Typed CLI parsing and execution errors.
 #[derive(Debug, Error)]
@@ -84,6 +94,8 @@ pub enum Command {
         db_path: PathBuf,
         opportunity: OpportunityId,
     },
+    SyncGmail(SyncGmailOptions),
+    Serve(LocalServerConfig),
     Help,
 }
 
@@ -107,6 +119,8 @@ pub fn usage_text() -> &'static str {
   hunt discover --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs> --board <slug> [--query <kw>] [--location <loc>...] [--exclude-req <id>...] [--verify-liveness] [--db <db_path>] [--limit <N>]
   hunt threads --db <db_path>
   hunt prep --db <db_path> --opportunity <id>
+  hunt sync-gmail --db <db_path> [--account <acct>]... [--query <q>] [--dry-run] [--input-json <fixture_path>]
+  hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
 "
 }
 
@@ -155,6 +169,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "discover" => parse_discover(rest),
         "threads" => parse_threads(rest),
         "prep" => parse_prep(rest),
+        "sync-gmail" => parse_sync_gmail(rest),
+        "serve" => parse_serve(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -559,6 +575,89 @@ fn parse_prep(args: &[String]) -> Result<Command, CliError> {
     })
 }
 
+fn parse_sync_gmail(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut accounts: Vec<String> = Vec::new();
+    let mut query = DEFAULT_GMAIL_QUERY.to_owned();
+    let mut dry_run = false;
+    let mut input_json: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--account" => {
+                let raw = next_flag_value(args, &mut i, "--account")?;
+                for acct in raw.split(',') {
+                    let trimmed = acct.trim();
+                    if !trimmed.is_empty() {
+                        accounts.push(trimmed.to_owned());
+                    }
+                }
+            }
+            "--query" => query = next_flag_value(args, &mut i, "--query")?,
+            "--dry-run" => dry_run = true,
+            "--input-json" => {
+                input_json = Some(PathBuf::from(next_flag_value(
+                    args,
+                    &mut i,
+                    "--input-json",
+                )?));
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for sync-gmail: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let db_path = db_path
+        .ok_or_else(|| CliError::InvalidArgs("sync-gmail requires --db <db_path>".to_owned()))?;
+    Ok(Command::SyncGmail(SyncGmailOptions {
+        db_path,
+        accounts,
+        query,
+        dry_run,
+        input_json,
+    }))
+}
+
+fn parse_serve(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut ui_dir: Option<PathBuf> = None;
+    let mut port = DEFAULT_SERVE_PORT;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--ui-dir" => {
+                ui_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--ui-dir")?));
+            }
+            "--port" => {
+                let raw = next_flag_value(args, &mut i, "--port")?;
+                port = parse_u16_flag(&raw, "--port")?;
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for serve: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let db_path =
+        db_path.ok_or_else(|| CliError::InvalidArgs("serve requires --db <db_path>".to_owned()))?;
+    Ok(Command::Serve(LocalServerConfig::new(
+        db_path, ui_dir, port,
+    )))
+}
+
 /// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
     let transport = UreqTransport::new();
@@ -898,6 +997,14 @@ pub fn execute_with_transport(
             let opp = store.get_opportunity(&opportunity).ok();
             let rendered = render_interview_pack_markdown(&pack, opp.as_ref());
             Ok(CommandOutcome::Ok(rendered))
+        }
+        Command::SyncGmail(opts) => {
+            let summary = run_sync_gmail(&opts)?;
+            Ok(CommandOutcome::Ok(summary.format_line()))
+        }
+        Command::Serve(config) => {
+            serve_blocking(config)?;
+            Ok(CommandOutcome::Ok("HUNT SERVE: stopped".to_owned()))
         }
     }
 }

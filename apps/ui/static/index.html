@@ -37,6 +37,14 @@
       <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">Overview</button>
       <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">Ledger</button>
       <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
+      <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
+        <span>Recruiter Threads</span>
+        <span id="threads-count-pill" class="tab-count tabular hidden">0</span>
+      </button>
+      <button type="button" role="tab" class="nav-tab" data-tab="prep" aria-selected="false">
+        <span>Interview Prep</span>
+        <span id="prep-count-pill" class="tab-count tabular hidden">0</span>
+      </button>
       <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
         <span>Encrypted Vault</span>
         <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
@@ -238,7 +246,35 @@
       </div>
     </section>
 
-    <!-- Tab 4: Client-Side WebCrypto AES-256-GCM Encrypted Vault -->
+    <!-- Tab 4: Unified Recruiter Threads (Live SQLite or Unlocked Vault) -->
+    <section id="panel-threads" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Recruiter Threads (Email &amp; LinkedIn InMail / Chat)</h2>
+            <p id="threads-subtitle" class="card-desc">Draft replies require explicit human approval before dispatch</p>
+          </div>
+          <button id="threads-refresh-btn" class="btn btn-sm hidden" type="button">Refresh Threads</button>
+        </div>
+        <div id="threads-feedback" class="vault-feedback hidden" role="status"></div>
+        <div id="live-threads-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Interview Prep Packs (Live SQLite or Unlocked Vault) -->
+    <section id="panel-prep" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Interview Prep Packs</h2>
+            <p id="prep-subtitle" class="card-desc">Exact submitted resume artifacts, JD requirements, and talking points for interviewing opportunities</p>
+          </div>
+        </div>
+        <div id="live-prep-list" class="stack-list"></div>
+      </div>
+    </section>
+
+    <!-- Tab 6: Client-Side WebCrypto AES-256-GCM Encrypted Vault -->
     <section id="panel-vault" class="tab-panel hidden">
       <div class="card vault-card">
         <div class="card-head">
