@@ -17,15 +17,16 @@ use hunt_ats::{
     ResumeGateError, UreqTransport, MIN_RESUME_EXTRACTED_CHARS,
 };
 use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyDispatcher};
+use hunt_desktop::{builtin_browser_script, compile_user_script, require_http_url};
 use hunt_domain::{
     slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel, FactGraph,
     MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, NewPracticeProblem, PracticeAttempt, PracticeDifficulty,
-    PracticeLanguage, PracticeTestCase, SqliteStore, StoreError, TrackerApplicationRow,
-    TrackerLedgerFile,
+    today_iso_utc, validate_no_pii, BrowserScriptFilter, NewBrowserScript, NewPracticeProblem,
+    PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase, SqliteStore,
+    StoreError, TrackerApplicationRow, TrackerLedgerFile,
 };
 use serde_json::{json, Value};
 
@@ -466,6 +467,24 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
         }
     }
 
+    if raw_path == "/api/browser/scripts" && req.method == "GET" {
+        return api_list_browser_scripts(config);
+    }
+
+    if raw_path == "/api/browser/scripts" && req.method == "POST" {
+        return api_upsert_browser_script(config, &req.body);
+    }
+
+    if raw_path == "/api/browser/navigate" && req.method == "POST" {
+        return api_browser_navigate(&req.body);
+    }
+
+    if let Some(id_segment) = raw_path.strip_prefix("/api/browser/scripts/") {
+        if req.method == "DELETE" && !id_segment.is_empty() && !id_segment.contains('/') {
+            return api_delete_browser_script(config, &percent_decode(id_segment));
+        }
+    }
+
     if raw_path.starts_with("/api/") {
         return HttpResponse::json_error(
             404,
@@ -479,6 +498,89 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
     }
 
     HttpResponse::json_error(405, "Method Not Allowed", "method not allowed")
+}
+
+fn api_list_browser_scripts(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(store) => store,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let scripts = match store.list_browser_scripts(BrowserScriptFilter::All) {
+        Ok(scripts) => scripts,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let builtin = match serde_json::to_value(builtin_browser_script()) {
+        Ok(value) => value,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let scripts = match serde_json::to_value(scripts) {
+        Ok(value) => value,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    HttpResponse::json_ok(&json!({
+        "builtin": builtin,
+        "scripts": scripts,
+        "injection": "desktop-shell"
+    }))
+}
+
+fn api_upsert_browser_script(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let input: NewBrowserScript = match serde_json::from_slice(body) {
+        Ok(input) => input,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+    if let Err(err) = compile_user_script(input.language, &input.source) {
+        return HttpResponse::json_error(400, "Bad Request", err.to_string());
+    }
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(store) => store,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.upsert_browser_script(&input) {
+        Ok(saved) => match serde_json::to_value(saved) {
+            Ok(value) => HttpResponse::json_ok(&value),
+            Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+        },
+        Err(err) => browser_store_error(err),
+    }
+}
+
+fn api_delete_browser_script(config: &LocalServerConfig, id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(store) => store,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.delete_browser_script(id) {
+        Ok(()) => HttpResponse::json_ok(&json!({ "deleted": id })),
+        Err(err) => browser_store_error(err),
+    }
+}
+
+fn api_browser_navigate(body: &[u8]) -> HttpResponse {
+    let payload: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+    let Some(url) = payload.get("url").and_then(Value::as_str) else {
+        return HttpResponse::json_error(400, "Bad Request", "missing url");
+    };
+    if let Err(err) = require_http_url(url) {
+        return HttpResponse::json_error(400, "Bad Request", err.to_string());
+    }
+    HttpResponse::json_error(
+        409,
+        "Conflict",
+        "script injection runs in the HuntOS desktop shell (`hunt-desktop --ui`); this session has no embedded webview",
+    )
+}
+
+fn browser_store_error(err: StoreError) -> HttpResponse {
+    match err {
+        StoreError::BrowserScriptNotFound(id) => {
+            HttpResponse::json_error(404, "Not Found", format!("browser script not found: {id}"))
+        }
+        other => HttpResponse::json_error(400, "Bad Request", other.to_string()),
+    }
 }
 
 fn api_stats(config: &LocalServerConfig) -> HttpResponse {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-delete-script"
+description = "Enables the browser_delete_script command without any pre-configured scope."
+commands.allow = ["browser_delete_script"]
+
+[[permission]]
+identifier = "deny-browser-delete-script"
+description = "Denies the browser_delete_script command without any pre-configured scope."
+commands.deny = ["browser_delete_script"]

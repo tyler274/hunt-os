@@ -21,12 +21,33 @@
 | `sidecar_status` | *(none)* | Returns live `SidecarStatusSnapshot` including buffered NDJSON telemetry and safety-pause counts. |
 | `start_sidecar` | `{ spec }` | Launches an allowlisted local `hunt-mcp` or `orchestrator/` Python sidecar process. |
 | `stop_sidecar` | *(none)* | Closes stdin for graceful EOF shutdown, then kills and reaps the child process cleanly. |
+| `list_browser_scripts` | *(none)* | Returns the locked built-in document-start script plus saved user scripts. |
+| `upsert_browser_script` | `{ id?, name, language, source, enabled?, match_pattern? }` | Parses JS or type-strips TS, then stores the original source. |
+| `delete_browser_script` | `{ id }` | Deletes a user script. The built-in id is rejected. |
+| `navigate_browser` | `{ url }` | Accepts only http(s). Headless sessions return `INVALID_ARGUMENT` because injection runs in `--ui`. |
 
 ### Supervised Sidecar Lifecycle (`SidecarSupervisor`)
 
 - **Allowlisted Executables Only**: Accepts strictly `hunt-mcp` (`SidecarKind::HuntMcp`) or Python/orchestrator entrypoints (`SidecarKind::AntigravityOrchestrator`); rejects arbitrary shell interpreters (`sh`, `bash`, `cmd.exe`, `powershell`) and inline `python -c` execution.
 - **Bounded NDJSON Telemetry**: Streams child stdout/stderr lines into a bounded ring buffer (`DEFAULT_TELEMETRY_CAPACITY = 256`), parses NDJSON events, and highlights `safety_pause` / `pause_reason` signals.
 - **Zero Orphaned Processes**: `stop()` and `Drop` both close child stdin, wait briefly for graceful exit, kill if needed, reap the child PID, and join reader threads.
+
+### Embedded Debug Browser
+
+`hunt-desktop --ui` (Cargo feature `webview`) boots this Tauri v2 shell. The Browser tab in `apps/ui/static` places a child wry webview over the page viewport and injects a document-start script:
+
+- The built-in script is always enabled for every http(s) URL. It forces `document.visibilityState` to `visible`, `document.hidden` to `false`, and stops `mouseleave` / `mouseout` in the capture phase.
+- User scripts are stored in local SQLite (`browser_scripts`), edited from the Browser tab or `hunt serve`, and matched with a glob (`*` by default). TypeScript is type-stripped with oxc. Parse failures are rejected on save.
+- The child webview is outside the shell CSP, has no Tauri capability, and is recreated when the URL or enabled script set changes because wry fixes initialization scripts at creation.
+- Headless IPC and `hunt serve` can list, save, and delete scripts. `navigate_browser` returns `INVALID_ARGUMENT` when no desktop webview is attached.
+
+Build it from the Nix `desktop` shell, which adds WebKitGTK on Linux:
+
+```sh
+nix develop .#desktop
+cargo build -p hunt-desktop --features webview
+cargo run -p hunt-desktop --features webview -- --db ~/.local/share/huntos/hunt.db --ui
+```
 
 ### Headless IPC Harness Commands
 

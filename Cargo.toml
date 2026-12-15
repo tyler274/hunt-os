@@ -26,6 +26,7 @@ hunt-domain = { path = "crates/hunt-domain" }
 hunt-store = { path = "crates/hunt-store" }
 hunt-ats = { path = "crates/hunt-ats" }
 hunt-comms = { path = "crates/hunt-comms" }
+hunt-desktop = { path = "apps/tauri/src-tauri" }
 hunt-mcp = { path = "crates/hunt-mcp" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 rusqlite = { version = "0.41", features = ["bundled"] }

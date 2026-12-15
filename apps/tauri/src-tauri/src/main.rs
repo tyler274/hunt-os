@@ -12,6 +12,7 @@ enum Mode {
     Help,
     Healthcheck,
     StdioIpc,
+    Ui,
 }
 
 struct CliOptions {
@@ -23,6 +24,7 @@ fn usage() -> &'static str {
     "Usage:
   hunt-desktop --db <path|:memory:> --stdio-ipc
   hunt-desktop [--db <path|:memory:>] --healthcheck
+  hunt-desktop --db <path> --ui
 "
 }
 
@@ -42,6 +44,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             }
             "--stdio-ipc" => mode = Mode::StdioIpc,
             "--healthcheck" => mode = Mode::Healthcheck,
+            "--ui" => mode = Mode::Ui,
             "-h" | "--help" => {
                 return Ok(CliOptions {
                     db_path: None,
@@ -110,6 +113,24 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             ExitCode::SUCCESS
+        }
+        Mode::Ui => {
+            #[cfg(feature = "webview")]
+            {
+                if let Err(err) = hunt_desktop::run_desktop_shell(opts.db_path) {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(1);
+                }
+                ExitCode::SUCCESS
+            }
+            #[cfg(not(feature = "webview"))]
+            {
+                let _ = opts;
+                eprintln!(
+                    "error: the embedded browser is built with `cargo build -p hunt-desktop --features webview`"
+                );
+                ExitCode::from(1)
+            }
         }
     }
 }

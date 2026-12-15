@@ -1,0 +1,13 @@
+{
+  "identifier": "main",
+  "description": "HuntOS shell. The embedded browser webview is not granted this capability.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-browser-list-scripts",
+    "allow-browser-upsert-script",
+    "allow-browser-delete-script",
+    "allow-browser-navigate",
+    "allow-browser-set-viewport"
+  ]
+}

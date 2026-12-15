@@ -20,8 +20,9 @@ pub use pii::{
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
 pub use sqlite::{
-    today_iso_utc, EncryptedVaultReport, NewPracticeProblem, PracticeAttempt, PracticeDifficulty,
-    PracticeLanguage, PracticeProblem, PracticeTestCase, SqliteStore, VaultSnapshotPayload,
+    today_iso_utc, BrowserScript, BrowserScriptFilter, BrowserScriptLanguage, EncryptedVaultReport,
+    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
+    PracticeProblem, PracticeTestCase, SqliteStore, VaultSnapshotPayload,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
@@ -54,6 +55,8 @@ pub enum StoreError {
     },
     #[error("practice problem not found: {0}")]
     PracticeProblemNotFound(String),
+    #[error("browser script not found: {0}")]
+    BrowserScriptNotFound(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -744,5 +747,121 @@ mod tests {
         assert_eq!(declined.status, ApplicationStatus::Declined);
         assert_eq!(declined.applied_date.as_deref(), Some("2026-12-15"));
         assert_eq!(declined.notes, "Automated rejection");
+    }
+
+    #[test]
+    fn browser_scripts_round_trip_and_stay_out_of_exports() {
+        let mut store = SqliteStore::open_in_memory().expect("memory db");
+        assert!(store
+            .list_browser_scripts(BrowserScriptFilter::All)
+            .expect("empty list")
+            .is_empty());
+
+        let marker = "window.__HUNT_BROWSER_MARKER__ = 1";
+        let saved = store
+            .upsert_browser_script(&NewBrowserScript {
+                id: Some("keep-debug".to_owned()),
+                name: "Debug hook".to_owned(),
+                language: BrowserScriptLanguage::Js,
+                source: marker.to_owned(),
+                enabled: true,
+                match_pattern: "*".to_owned(),
+            })
+            .expect("insert js");
+        assert_eq!(saved.id, "keep-debug");
+        assert!(saved.enabled);
+
+        let ts = store
+            .upsert_browser_script(&NewBrowserScript {
+                id: None,
+                name: "Typed hook".to_owned(),
+                language: BrowserScriptLanguage::Ts,
+                source: "const label: string = \"ts\";".to_owned(),
+                enabled: false,
+                match_pattern: "https://example.com/*".to_owned(),
+            })
+            .expect("insert ts");
+        assert!(!ts.enabled);
+        assert_eq!(ts.language, BrowserScriptLanguage::Ts);
+
+        let all = store
+            .list_browser_scripts(BrowserScriptFilter::All)
+            .expect("all");
+        assert_eq!(all.len(), 2);
+        let enabled = store
+            .list_browser_scripts(BrowserScriptFilter::Enabled)
+            .expect("enabled");
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].id, "keep-debug");
+
+        let updated = store
+            .upsert_browser_script(&NewBrowserScript {
+                id: Some(saved.id.clone()),
+                name: "Debug hook".to_owned(),
+                language: BrowserScriptLanguage::Js,
+                source: marker.to_owned(),
+                enabled: false,
+                match_pattern: "*".to_owned(),
+            })
+            .expect("update");
+        assert_eq!(updated.created_at, saved.created_at);
+        assert!(!updated.enabled);
+        assert_eq!(
+            store
+                .list_browser_scripts(BrowserScriptFilter::Enabled)
+                .expect("enabled after update")
+                .len(),
+            0
+        );
+
+        store.delete_browser_script(&ts.id).expect("delete ts");
+        assert!(matches!(
+            store.delete_browser_script(&ts.id),
+            Err(StoreError::BrowserScriptNotFound(_))
+        ));
+        assert_eq!(
+            store
+                .list_browser_scripts(BrowserScriptFilter::All)
+                .expect("remaining")
+                .len(),
+            1
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "hunt-browser-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        store
+            .export_public_snapshot(&dir, 1, "Campaign", "2026-12-15T00:00:00Z")
+            .expect("public export");
+        let applications = std::fs::read_to_string(dir.join("applications.json")).expect("apps");
+        let stats = std::fs::read_to_string(dir.join("stats.json")).expect("stats");
+        assert!(!applications.contains("__HUNT_BROWSER_MARKER__"));
+        assert!(!stats.contains("__HUNT_BROWSER_MARKER__"));
+        assert!(!applications.contains("browser_scripts"));
+
+        let vault_path = dir.join("vault.json");
+        store
+            .export_encrypted_vault(
+                &vault_path,
+                "vault-pass",
+                1,
+                "Campaign",
+                "2026-12-15T00:00:00Z",
+            )
+            .expect("vault");
+        let envelope_json = std::fs::read_to_string(&vault_path).expect("vault bytes");
+        assert!(!envelope_json.contains("__HUNT_BROWSER_MARKER__"));
+        let envelope: EncryptedVaultEnvelope =
+            serde_json::from_str(&envelope_json).expect("envelope");
+        let plaintext = decrypt_vault_json(&envelope, "vault-pass").expect("decrypt");
+        assert!(!plaintext.contains("__HUNT_BROWSER_MARKER__"));
+        assert!(!plaintext.contains("browser_scripts"));
+        let payload: VaultSnapshotPayload = serde_json::from_str(&plaintext).expect("payload");
+        assert!(payload.opportunities.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

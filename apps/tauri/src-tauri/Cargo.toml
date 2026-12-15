@@ -14,9 +14,23 @@ hunt-ats.workspace = true
 hunt-comms.workspace = true
 hunt-domain.workspace = true
 hunt-store.workspace = true
+oxc_allocator = "=0.163.0"
+oxc_codegen = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_semantic = "=0.163.0"
+oxc_span = "=0.163.0"
+oxc_transformer = "=0.163.0"
 serde.workspace = true
 serde_json.workspace = true
+tauri = { version = "2", optional = true, features = ["unstable"] }
 thiserror.workspace = true
+url = { version = "2", optional = true }
+
+[features]
+webview = ["dep:tauri", "dep:url", "tauri-build"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
 
 [lints]
 workspace = true
