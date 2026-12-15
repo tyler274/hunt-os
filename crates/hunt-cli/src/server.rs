@@ -5,10 +5,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hunt_ats::{
     discover_opportunities, inspect_pdf_file, sha256_file, sha256_hex, verify_one_page_resume,
@@ -22,19 +23,30 @@ use hunt_domain::{
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    today_iso_utc, validate_no_pii, SqliteStore, StoreError, TrackerApplicationRow,
+    today_iso_utc, validate_no_pii, NewPracticeProblem, PracticeAttempt, PracticeDifficulty,
+    PracticeLanguage, PracticeTestCase, SqliteStore, StoreError, TrackerApplicationRow,
     TrackerLedgerFile,
 };
 use serde_json::{json, Value};
 
-use crate::demo::{demo_discovery_catalog, demo_fact_graph, demo_resume_catalog};
+use crate::demo::{
+    demo_discovery_catalog, demo_fact_graph, demo_resume_catalog,
+    seed_default_practice_problems_if_empty,
+};
 use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED_AT};
 
 static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static PRACTICE_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const PRACTICE_CASE_TIMEOUT: Duration = Duration::from_secs(5);
+const PRACTICE_COMPILE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_PRACTICE_OUTPUT_BYTES: usize = 64 * 1024;
 
 pub const DEFAULT_SERVE_PORT: u16 = 8787;
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+const MAX_SCREENSHOT_BODY_BYTES: usize = 10 * 1024 * 1024;
 const CONNECTION_TIMEOUT_SECS: u64 = 5;
+const PRACTICE_SOLVER_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_IMAGE_BASE64_CHARS: usize = (8 * 1024 * 1024_usize).div_ceil(3) * 4 + 4096;
 
 /// Metadata served at `GET /api/demo/info` when running in interactive `hunt demo` mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +283,15 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
         .ok_or_else(|| "missing request target".to_owned())?
         .to_owned();
 
+    let max_body_bytes = if method == "POST"
+        && target.split_once('?').map_or(target.as_str(), |(p, _)| p)
+            == "/api/practice/solve-screenshot"
+    {
+        MAX_SCREENSHOT_BODY_BYTES
+    } else {
+        MAX_REQUEST_BODY_BYTES
+    };
+
     let mut content_length: usize = 0;
     loop {
         let mut header_line = String::new();
@@ -286,7 +307,7 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
                     .trim()
                     .parse::<usize>()
                     .map_err(|err| format!("invalid Content-Length: {err}"))?;
-                if content_length > MAX_REQUEST_BODY_BYTES {
+                if content_length > max_body_bytes {
                     return Err("request body exceeds maximum allowed size".to_owned());
                 }
             }
@@ -401,6 +422,33 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/prep/generate" && req.method == "POST" {
         return api_generate_prep_pack(config, &req.body);
+    }
+
+    if raw_path == "/api/practice/problems" && req.method == "GET" {
+        return api_list_practice_problems(config);
+    }
+
+    if raw_path == "/api/practice/problems" && req.method == "POST" {
+        return api_create_practice_problem(config, &req.body);
+    }
+
+    if raw_path == "/api/practice/solve-screenshot" && req.method == "POST" {
+        return api_solve_practice_screenshot(config, &req.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/practice/problems/") {
+        if let Some(id_segment) = rest.strip_suffix("/run") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let problem_id = percent_decode(id_segment);
+                return api_run_practice_solution(config, &problem_id, &req.body);
+            }
+        }
+        if let Some(id_segment) = rest.strip_suffix("/attempts") {
+            if req.method == "GET" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let problem_id = percent_decode(id_segment);
+                return api_list_practice_attempts(config, &problem_id);
+            }
+        }
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/threads/") {
@@ -1828,6 +1876,972 @@ fn api_update_application_status(
         Err(StoreError::Backend(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
         Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     }
+}
+
+fn api_list_practice_problems(config: &LocalServerConfig) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if let Err(err) = seed_default_practice_problems_if_empty(&mut store) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+    match store.list_practice_problems() {
+        Ok(problems) => HttpResponse::json_ok(&json!({ "problems": problems })),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_create_practice_problem(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let title = match required_non_empty_str(&parsed, "title") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let difficulty_raw = match required_non_empty_str(&parsed, "difficulty") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let difficulty = match PracticeDifficulty::parse(difficulty_raw) {
+        Ok(d) => d,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+    let prompt_md = match required_non_empty_str(&parsed, "prompt_md") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let category = parsed
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom")
+        .to_owned();
+    let constraints = parsed
+        .get("constraints")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    let hints: Vec<String> = match parsed.get("hints") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::String(s)) => s
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'hints' must be an array of strings",
+            );
+        }
+    };
+
+    let Some(raw_cases) = parsed.get("test_cases").and_then(Value::as_array) else {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "missing required non-empty array field 'test_cases'",
+        );
+    };
+    if raw_cases.is_empty() {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "practice problem must include at least one test case",
+        );
+    }
+
+    let mut test_cases = Vec::with_capacity(raw_cases.len());
+    for (idx, item) in raw_cases.iter().enumerate() {
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Case {}", idx + 1));
+        let input = item
+            .get("input")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let Some(expected_output) = item
+            .get("expected_output")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                format!("test case '{label}' requires non-empty 'expected_output'"),
+            );
+        };
+        test_cases.push(PracticeTestCase {
+            label,
+            input,
+            expected_output,
+        });
+    }
+
+    let starter_code_python = parsed
+        .get("starter_code_python")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            "import sys\n\ndef solve():\n    data = sys.stdin.read()\n    # TODO: write solution and print output to stdout\n\nif __name__ == '__main__':\n    solve()\n"
+                .to_owned()
+        });
+    let starter_code_rust = parsed
+        .get("starter_code_rust")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    // TODO: write solution and print output to stdout\n}\n"
+                .to_owned()
+        });
+    let starter_code_cpp = parsed
+        .get("starter_code_cpp")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            "#include <iostream>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n    // TODO: write solution and print output to stdout\n    return 0;\n}\n"
+                .to_owned()
+        });
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if let Err(err) = seed_default_practice_problems_if_empty(&mut store) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    let new_problem = NewPracticeProblem {
+        id: None,
+        title,
+        difficulty,
+        category,
+        prompt_md,
+        constraints,
+        hints,
+        starter_code_python,
+        starter_code_rust,
+        starter_code_cpp,
+        test_cases,
+        source_tag: "user_custom".to_owned(),
+    };
+
+    match store.create_practice_problem(&new_problem) {
+        Ok(problem) => HttpResponse::json(
+            201,
+            "Created",
+            &json!({
+                "created": true,
+                "problem": problem
+            }),
+        ),
+        Err(StoreError::PiiDetected(violation)) => HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!("practice problem rejected by zero-PII guard: {violation}"),
+        ),
+        Err(StoreError::Backend(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_list_practice_attempts(config: &LocalServerConfig, problem_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if let Err(err) = seed_default_practice_problems_if_empty(&mut store) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+    match store.list_practice_attempts(problem_id) {
+        Ok(attempts) => HttpResponse::json_ok(&json!({
+            "problem_id": problem_id,
+            "attempts": attempts
+        })),
+        Err(StoreError::PracticeProblemNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("practice problem '{problem_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_run_practice_solution(
+    config: &LocalServerConfig,
+    problem_id: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let lang_raw = match required_non_empty_str(&parsed, "language") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let language = match PracticeLanguage::parse(lang_raw) {
+        Ok(l) => l,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let code = match required_non_empty_str(&parsed, "code") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let notes = match parsed.get("notes") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => {
+            if let Err(violation) = validate_no_pii("notes", s) {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    format!("notes rejected by zero-PII guard: {violation}"),
+                );
+            }
+            s.trim().to_owned()
+        }
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'notes' must be a string");
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if let Err(err) = seed_default_practice_problems_if_empty(&mut store) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    let problem = match store.get_practice_problem(problem_id) {
+        Ok(p) => p,
+        Err(StoreError::PracticeProblemNotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("practice problem '{problem_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let run_report = execute_practice_test_suite(language, code, &problem.test_cases);
+
+    let seq = PRACTICE_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let attempt_id = format!("attempt-{seq}-{nanos}");
+    let created_at = format!("{}T00:00:00Z", today_iso_utc());
+
+    let attempt = PracticeAttempt {
+        id: attempt_id.clone(),
+        problem_id: problem.id.clone(),
+        language,
+        passed_tests: run_report.passed,
+        total_tests: run_report.total,
+        runtime_ms: run_report.runtime_ms,
+        notes,
+        created_at,
+    };
+    if let Err(err) = store.record_practice_attempt(&attempt) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+
+    HttpResponse::json_ok(&json!({
+        "attempt_id": attempt_id,
+        "problem_id": problem.id,
+        "language": language.as_str(),
+        "passed": run_report.passed,
+        "total": run_report.total,
+        "all_passed": run_report.all_passed,
+        "compile_error": run_report.compile_error,
+        "runtime_ms": run_report.runtime_ms,
+        "results": run_report.results
+    }))
+}
+
+fn api_solve_practice_screenshot(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let lang_raw = parsed
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("python");
+    let language = match PracticeLanguage::parse(lang_raw) {
+        Ok(l) => l,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let raw_image = parsed
+        .get("image_base64")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut mime_type = parsed
+        .get("mime_type")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let problem_text = parsed
+        .get("problem_text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let image_base64 = raw_image.map(|raw| {
+        if let Some(rest) = raw.strip_prefix("data:") {
+            if let Some((hdr, data)) = rest.split_once(";base64,") {
+                if mime_type.is_none() {
+                    mime_type = Some(hdr.trim().to_ascii_lowercase());
+                }
+                return data.trim();
+            }
+        }
+        raw
+    });
+
+    if image_base64.is_none() && problem_text.is_none() {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "provide at least one of 'image_base64' or non-empty 'problem_text'",
+        );
+    }
+
+    if let Some(ref mime) = mime_type {
+        if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                format!(
+                    "unsupported mime_type '{mime}'; expected image/png, image/jpeg, or image/webp"
+                ),
+            );
+        }
+    }
+
+    if let Some(img) = image_base64 {
+        if mime_type.is_none() {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'mime_type' (image/png, image/jpeg, or image/webp) is required when 'image_base64' is provided",
+            );
+        }
+        if img.len() > MAX_IMAGE_BASE64_CHARS {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "image payload exceeds maximum allowed size (8 MiB decoded)",
+            );
+        }
+    }
+
+    if config.demo_info.is_some() {
+        return HttpResponse::json_ok(&demo_screenshot_walkthrough(language));
+    }
+
+    let api_key_present = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let orchestrator_dir = resolve_orchestrator_dir();
+
+    if !api_key_present {
+        return HttpResponse::json_ok(&unconfigured_screenshot_response(
+            "Set GEMINI_API_KEY in your local environment to enable live multimodal screenshot analysis (or launch hunt demo to preview the walkthrough).",
+        ));
+    }
+    let Some(orch_dir) = orchestrator_dir else {
+        return HttpResponse::json_ok(&unconfigured_screenshot_response(
+            "Local orchestrator/ module not found alongside hunt-cli (launch from the HuntOS repo root or use hunt demo to preview the walkthrough).",
+        ));
+    };
+
+    let solver_req = json!({
+        "image_base64": image_base64,
+        "mime_type": mime_type,
+        "problem_text": problem_text,
+        "language": language.as_str(),
+        "demo_mode": false
+    });
+    let req_bytes = serde_json::to_string(&solver_req).unwrap_or_else(|_| "{}".to_owned());
+
+    match run_practice_solver_subprocess(&orch_dir, &req_bytes) {
+        Ok(val) => HttpResponse::json_ok(&val),
+        Err(SolverInvokeError::ToolUnavailable(note)) => {
+            HttpResponse::json_ok(&unconfigured_screenshot_response(&note))
+        }
+        Err(SolverInvokeError::Failed(msg)) => HttpResponse::json_error(502, "Bad Gateway", msg),
+    }
+}
+
+enum SolverInvokeError {
+    ToolUnavailable(String),
+    Failed(String),
+}
+
+fn resolve_orchestrator_dir() -> Option<PathBuf> {
+    for candidate in [Path::new("orchestrator"), Path::new("../../orchestrator")] {
+        if candidate
+            .join("hunt_orchestrator/practice_solver.py")
+            .is_file()
+        {
+            if let Ok(canon) = fs::canonicalize(candidate) {
+                return Some(canon);
+            }
+        }
+    }
+    None
+}
+
+fn run_practice_solver_subprocess(
+    orchestrator_dir: &Path,
+    stdin_json: &str,
+) -> Result<Value, SolverInvokeError> {
+    let start = Instant::now();
+    let mut child = ProcessCommand::new("python3")
+        .args(["-m", "hunt_orchestrator.practice_solver"])
+        .env("PYTHONPATH", orchestrator_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                SolverInvokeError::ToolUnavailable(
+                    "python3 not found on PATH; install python3 and set GEMINI_API_KEY for live multimodal screenshot analysis."
+                        .to_owned(),
+                )
+            } else {
+                SolverInvokeError::Failed(format!("failed to launch practice_solver: {err}"))
+            }
+        })?;
+
+    if let Some(mut stdin_pipe) = child.stdin.take() {
+        let _ = stdin_pipe.write_all(stdin_json.as_bytes());
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread =
+        thread::spawn(move || stdout_pipe.map(read_capped_stream).unwrap_or_default());
+    let stderr_thread =
+        thread::spawn(move || stderr_pipe.map(read_capped_stream).unwrap_or_default());
+
+    let deadline = start + PRACTICE_SOLVER_TIMEOUT;
+    let mut timed_out = false;
+    let mut exit_success = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_success = status.success();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if timed_out {
+        return Err(SolverInvokeError::Failed(
+            "multimodal screenshot solver timed out after 30s".to_owned(),
+        ));
+    }
+    if !exit_success {
+        return Err(SolverInvokeError::Failed(format!(
+            "practice_solver failed: {}",
+            stderr.trim()
+        )));
+    }
+    serde_json::from_str::<Value>(stdout.trim()).map_err(|err| {
+        SolverInvokeError::Failed(format!("invalid JSON from practice_solver: {err}"))
+    })
+}
+
+fn unconfigured_screenshot_response(note: &str) -> Value {
+    json!({
+        "mode": "unconfigured",
+        "title": "Multimodal Screenshot Solver Not Configured",
+        "difficulty": "medium",
+        "category": "custom",
+        "problem_summary": "Live screenshot analysis requires a local GEMINI_API_KEY and python3.",
+        "reasoning_steps": [],
+        "time_complexity": "N/A",
+        "space_complexity": "N/A",
+        "edge_cases": [],
+        "solution_code": "",
+        "suggested_test_cases": [],
+        "note": note
+    })
+}
+
+fn demo_screenshot_walkthrough(language: PracticeLanguage) -> Value {
+    let solution_code = match language {
+        PracticeLanguage::Python => {
+            "from collections import deque\nimport sys\n\ndef solve():\n    tokens = list(map(int, sys.stdin.read().split()))\n    if not tokens:\n        return\n    n, k = tokens[0], tokens[1]\n    nums = tokens[2:2 + n]\n    dq = deque()\n    out = []\n    for i, val in enumerate(nums):\n        while dq and dq[0] <= i - k:\n            dq.popleft()\n        while dq and nums[dq[-1]] <= val:\n            dq.pop()\n        dq.append(i)\n        if i + 1 >= k:\n            out.append(str(nums[dq[0]]))\n    print(' '.join(out))\n\nif __name__ == '__main__':\n    solve()\n"
+        }
+        PracticeLanguage::Rust => {
+            "use std::collections::VecDeque;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let nums: Vec<i64> = input.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    if nums.len() < 2 { return; }\n    let n = nums[0] as usize;\n    let k = nums[1] as usize;\n    let arr = &nums[2..2 + n];\n    let mut dq: VecDeque<usize> = VecDeque::new();\n    let mut out = Vec::new();\n    for i in 0..n {\n        while dq.front().is_some_and(|&idx| idx + k <= i) {\n            dq.pop_front();\n        }\n        while dq.back().is_some_and(|&idx| arr[idx] <= arr[i]) {\n            dq.pop_back();\n        }\n        dq.push_back(i);\n        if i + 1 >= k {\n            out.push(arr[*dq.front().unwrap()].to_string());\n        }\n    }\n    println!(\"{}\", out.join(\" \"));\n}\n"
+        }
+        PracticeLanguage::Cpp => {
+            "#include <deque>\n#include <iostream>\n#include <vector>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n    int n = 0, k = 0;\n    if (!(std::cin >> n >> k)) return 0;\n    std::vector<long long> a(n);\n    for (int i = 0; i < n; ++i) std::cin >> a[i];\n    std::deque<int> dq;\n    bool first = true;\n    for (int i = 0; i < n; ++i) {\n        while (!dq.empty() && dq.front() <= i - k) dq.pop_front();\n        while (!dq.empty() && a[dq.back()] <= a[i]) dq.pop_back();\n        dq.push_back(i);\n        if (i + 1 >= k) {\n            if (!first) std::cout << ' ';\n            std::cout << a[dq.front()];\n            first = false;\n        }\n    }\n    std::cout << '\\n';\n    return 0;\n}\n"
+        }
+    };
+
+    json!({
+        "mode": "demo_fallback",
+        "title": "Sliding Window Maximum (Monotonic Deque)",
+        "difficulty": "hard",
+        "category": "arrays",
+        "problem_summary": "Given N integers and window size K (1 <= K <= N), return the maximum element in every contiguous window of length K moving from left to right. Stdin: line 1 `N K`, line 2 `N` integers. Stdout: space-separated window maxima.",
+        "reasoning_steps": [
+            "Brute force rescans all K elements per window in O(N * K), which times out for N = 10^5.",
+            "Maintain a monotonic decreasing deque of indices: any earlier element <= current value can never become a future maximum, so pop it from the back.",
+            "Evict the front index once it falls outside the window boundary (`idx <= i - k`).",
+            "Every index is pushed once and popped at most once, guaranteeing O(N) total time with the window max always at `dq[0]`."
+        ],
+        "time_complexity": "O(n)",
+        "space_complexity": "O(k)",
+        "edge_cases": [
+            "k == 1 (every element is its own window maximum)",
+            "k == n (single output equal to global maximum)",
+            "All negative numbers or strictly decreasing array",
+            "Duplicate maximum values inside the same window"
+        ],
+        "solution_code": solution_code,
+        "suggested_test_cases": [
+            {
+                "label": "Standard window k=3",
+                "input": "8 3\n1 3 -1 -3 5 3 6 7\n",
+                "expected_output": "3 3 5 5 6 7"
+            },
+            {
+                "label": "Strictly decreasing & negatives",
+                "input": "5 2\n-1 -2 -3 -4 -5\n",
+                "expected_output": "-1 -2 -3 -4"
+            },
+            {
+                "label": "Window size one",
+                "input": "3 1\n4 2 9\n",
+                "expected_output": "4 2 9"
+            }
+        ],
+        "note": "Demo mode preview: deterministic offline walkthrough (zero network calls). Run `hunt serve` with GEMINI_API_KEY set for live multimodal screenshot analysis."
+    })
+}
+
+struct IsolatedTempDir {
+    path: PathBuf,
+}
+
+impl IsolatedTempDir {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let seq = PRACTICE_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("{prefix}-{}-{seq}-{nanos}", std::process::id()));
+        fs::create_dir_all(&path)
+            .map_err(|err| format!("failed to create isolated run dir: {err}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for IsolatedTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct PracticeRunReport {
+    passed: usize,
+    total: usize,
+    all_passed: bool,
+    compile_error: Option<String>,
+    runtime_ms: u64,
+    results: Vec<Value>,
+}
+
+struct ChildRunOutcome {
+    stdout: String,
+    stderr: String,
+    success: bool,
+    timed_out: bool,
+    elapsed_ms: u64,
+}
+
+fn execute_practice_test_suite(
+    language: PracticeLanguage,
+    code: &str,
+    test_cases: &[PracticeTestCase],
+) -> PracticeRunReport {
+    let total = test_cases.len();
+    let sandbox = match IsolatedTempDir::create("hunt-practice") {
+        Ok(dir) => dir,
+        Err(msg) => {
+            return PracticeRunReport {
+                passed: 0,
+                total,
+                all_passed: false,
+                compile_error: Some(msg),
+                runtime_ms: 0,
+                results: Vec::new(),
+            };
+        }
+    };
+
+    let (exec_program, exec_args): (PathBuf, Vec<String>) =
+        match language {
+            PracticeLanguage::Python => {
+                let script_path = sandbox.path.join("solution.py");
+                if let Err(err) = fs::write(&script_path, code) {
+                    return PracticeRunReport {
+                        passed: 0,
+                        total,
+                        all_passed: false,
+                        compile_error: Some(format!("failed to stage Python source: {err}")),
+                        runtime_ms: 0,
+                        results: Vec::new(),
+                    };
+                }
+                (
+                    PathBuf::from("python3"),
+                    vec!["-I".to_owned(), script_path.to_string_lossy().into_owned()],
+                )
+            }
+            PracticeLanguage::Rust => {
+                let src_path = sandbox.path.join("solution.rs");
+                let bin_path = sandbox.path.join("solution_bin");
+                if let Err(err) = fs::write(&src_path, code) {
+                    return PracticeRunReport {
+                        passed: 0,
+                        total,
+                        all_passed: false,
+                        compile_error: Some(format!("failed to stage Rust source: {err}")),
+                        runtime_ms: 0,
+                        results: Vec::new(),
+                    };
+                }
+                match run_child_with_timeout(
+                    Path::new("rustc"),
+                    &[
+                        "--edition",
+                        "2021",
+                        "-O",
+                        &src_path.to_string_lossy(),
+                        "-o",
+                        &bin_path.to_string_lossy(),
+                    ],
+                    &sandbox.path,
+                    "",
+                    PRACTICE_COMPILE_TIMEOUT,
+                ) {
+                    Ok(out) if out.success && !out.timed_out => (bin_path, Vec::new()),
+                    Ok(out) => {
+                        let msg = if out.timed_out {
+                            "Rust compilation timed out".to_owned()
+                        } else if !out.stderr.trim().is_empty() {
+                            out.stderr.trim().to_owned()
+                        } else {
+                            "rustc exited with non-zero status".to_owned()
+                        };
+                        return PracticeRunReport {
+                            passed: 0,
+                            total,
+                            all_passed: false,
+                            compile_error: Some(msg),
+                            runtime_ms: out.elapsed_ms,
+                            results: Vec::new(),
+                        };
+                    }
+                    Err(msg) => {
+                        return PracticeRunReport {
+                            passed: 0,
+                            total,
+                            all_passed: false,
+                            compile_error: Some(msg),
+                            runtime_ms: 0,
+                            results: Vec::new(),
+                        };
+                    }
+                }
+            }
+            PracticeLanguage::Cpp => {
+                let src_path = sandbox.path.join("solution.cpp");
+                let bin_path = sandbox.path.join("solution_bin");
+                if let Err(err) = fs::write(&src_path, code) {
+                    return PracticeRunReport {
+                        passed: 0,
+                        total,
+                        all_passed: false,
+                        compile_error: Some(format!("failed to stage C++ source: {err}")),
+                        runtime_ms: 0,
+                        results: Vec::new(),
+                    };
+                }
+                let src_arg = src_path.to_string_lossy().into_owned();
+                let bin_arg = bin_path.to_string_lossy().into_owned();
+                let compile_args = ["-std=c++20", "-O2", &src_arg, "-o", &bin_arg];
+
+                let mut last_err: Option<String> = None;
+                let mut compiled = false;
+                let mut compile_ms = 0_u64;
+                for compiler in ["c++", "g++", "clang++"] {
+                    match run_child_with_timeout(
+                        Path::new(compiler),
+                        &compile_args,
+                        &sandbox.path,
+                        "",
+                        PRACTICE_COMPILE_TIMEOUT,
+                    ) {
+                        Ok(out) if out.success && !out.timed_out => {
+                            compiled = true;
+                            break;
+                        }
+                        Ok(out) => {
+                            compile_ms = out.elapsed_ms;
+                            last_err = Some(if out.timed_out {
+                                format!("{compiler} compilation timed out")
+                            } else if !out.stderr.trim().is_empty() {
+                                out.stderr.trim().to_owned()
+                            } else {
+                                format!("{compiler} exited with non-zero status")
+                            });
+                            break;
+                        }
+                        Err(msg) => {
+                            last_err = Some(msg);
+                        }
+                    }
+                }
+                if !compiled {
+                    return PracticeRunReport {
+                        passed: 0,
+                        total,
+                        all_passed: false,
+                        compile_error: Some(last_err.unwrap_or_else(|| {
+                            "tool_unavailable: no C++ compiler found".to_owned()
+                        })),
+                        runtime_ms: compile_ms,
+                        results: Vec::new(),
+                    };
+                }
+                (bin_path, Vec::new())
+            }
+        };
+
+    let arg_refs: Vec<&str> = exec_args.iter().map(String::as_str).collect();
+    let mut results = Vec::with_capacity(total);
+    let mut passed_count = 0_usize;
+    let mut total_ms = 0_u64;
+
+    for tc in test_cases {
+        match run_child_with_timeout(
+            &exec_program,
+            &arg_refs,
+            &sandbox.path,
+            &tc.input,
+            PRACTICE_CASE_TIMEOUT,
+        ) {
+            Ok(outcome) => {
+                total_ms = total_ms.saturating_add(outcome.elapsed_ms);
+                let actual_norm = normalize_practice_output(&outcome.stdout);
+                let expected_norm = normalize_practice_output(&tc.expected_output);
+                let case_passed =
+                    outcome.success && !outcome.timed_out && actual_norm == expected_norm;
+                if case_passed {
+                    passed_count += 1;
+                }
+                results.push(json!({
+                    "label": tc.label,
+                    "input": tc.input,
+                    "expected_output": expected_norm,
+                    "actual_output": actual_norm,
+                    "stderr": outcome.stderr.trim(),
+                    "passed": case_passed,
+                    "timed_out": outcome.timed_out,
+                    "elapsed_ms": outcome.elapsed_ms
+                }));
+            }
+            Err(tool_err) => {
+                return PracticeRunReport {
+                    passed: 0,
+                    total,
+                    all_passed: false,
+                    compile_error: Some(tool_err),
+                    runtime_ms: total_ms,
+                    results: Vec::new(),
+                };
+            }
+        }
+    }
+
+    PracticeRunReport {
+        passed: passed_count,
+        total,
+        all_passed: total > 0 && passed_count == total,
+        compile_error: None,
+        runtime_ms: total_ms,
+        results,
+    }
+}
+
+fn normalize_practice_output(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+fn read_capped_stream<R: Read>(mut reader: R) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = MAX_PRACTICE_OUTPUT_BYTES.saturating_sub(buf.len());
+                if remaining > 0 {
+                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn run_child_with_timeout(
+    program: &Path,
+    args: &[&str],
+    workdir: &Path,
+    stdin_data: &str,
+    timeout: Duration,
+) -> Result<ChildRunOutcome, String> {
+    let start = Instant::now();
+    let mut child = ProcessCommand::new(program)
+        .args(args)
+        .current_dir(workdir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "tool_unavailable: required toolchain '{}' was not found on PATH",
+                    program.display()
+                )
+            } else {
+                format!("failed to spawn '{}': {err}", program.display())
+            }
+        })?;
+
+    if let Some(mut stdin_pipe) = child.stdin.take() {
+        let _ = stdin_pipe.write_all(stdin_data.as_bytes());
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread =
+        thread::spawn(move || stdout_pipe.map(read_capped_stream).unwrap_or_default());
+    let stderr_thread =
+        thread::spawn(move || stderr_pipe.map(read_capped_stream).unwrap_or_default());
+
+    let deadline = start + timeout;
+    let mut timed_out = false;
+    let mut exit_success = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_success = status.success();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(ChildRunOutcome {
+        stdout,
+        stderr,
+        success: exit_success,
+        timed_out,
+        elapsed_ms,
+    })
 }
 
 fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpResponse {

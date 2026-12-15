@@ -52,6 +52,19 @@
     livePrepPacks: [],
     liveResumes: [],
     liveResumesMode: '',
+    practiceProblems: [],
+    practiceFilter: 'all',
+    selectedPracticeId: '',
+    practiceLang: 'python',
+    practiceDrafts: new Map(),
+    practiceDirty: new Set(),
+    practiceHintsOpen: false,
+    practiceLastRun: null,
+    practiceAttempts: [],
+    practiceTimerSeconds: 0,
+    practiceTimerInterval: null,
+    practiceScreenshot: null,
+    practiceSolution: null,
     discoverResults: [],
     discoverMode: '',
     discoverQueuedKeys: new Set(),
@@ -145,6 +158,499 @@
     feedback.textContent = String(message || '');
     feedback.classList.toggle('is-error', Boolean(isError));
     feedback.classList.remove('hidden');
+  }
+
+  function showPracticeFeedback(message, isError) {
+    const feedback = $('practice-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  function formatPracticeTimer(totalSeconds) {
+    const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hrs = Math.floor(secs / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    const rem = secs % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(rem)}` : `${pad(mins)}:${pad(rem)}`;
+  }
+
+  function updatePracticeTimerUi() {
+    const disp = $('practice-timer-display');
+    const toggleBtn = $('practice-timer-toggle');
+    if (disp) disp.textContent = formatPracticeTimer(state.practiceTimerSeconds);
+    if (toggleBtn) toggleBtn.textContent = state.practiceTimerInterval ? 'Pause' : 'Start';
+  }
+
+  function togglePracticeTimer() {
+    if (state.practiceTimerInterval) {
+      clearInterval(state.practiceTimerInterval);
+      state.practiceTimerInterval = null;
+    } else {
+      state.practiceTimerInterval = setInterval(() => {
+        state.practiceTimerSeconds += 1;
+        updatePracticeTimerUi();
+      }, 1000);
+    }
+    updatePracticeTimerUi();
+  }
+
+  function resetPracticeTimer() {
+    if (state.practiceTimerInterval) {
+      clearInterval(state.practiceTimerInterval);
+      state.practiceTimerInterval = null;
+    }
+    state.practiceTimerSeconds = 0;
+    updatePracticeTimerUi();
+  }
+
+  function getPracticeStarterCode(problem, lang) {
+    if (!problem || typeof problem !== 'object') return '';
+    if (lang === 'rust') return problem.starter_code_rust || '';
+    if (lang === 'cpp') return problem.starter_code_cpp || '';
+    return problem.starter_code_python || '';
+  }
+
+  function practiceDraftKey(problemId, lang) {
+    return `${problemId || ''}::${lang || 'python'}`;
+  }
+
+  async function fetchPracticeProblems(keepSelection) {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/practice/problems', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.practiceProblems = Array.isArray(body.problems) ? body.problems : [];
+      if (!keepSelection || !state.practiceProblems.some((p) => p && p.id === state.selectedPracticeId)) {
+        state.selectedPracticeId = state.practiceProblems[0]?.id || '';
+      }
+      renderPracticeView();
+      if (state.selectedPracticeId) {
+        await fetchPracticeAttempts(state.selectedPracticeId);
+      }
+    } catch (_) {}
+  }
+
+  async function fetchPracticeAttempts(problemId) {
+    if (state.mode !== 'local_live' || !problemId) {
+      state.practiceAttempts = [];
+      renderPracticeAttempts();
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/practice/problems/${encodeURIComponent(problemId)}/attempts`, {
+        cache: 'no-cache',
+      });
+      if (!resp.ok) {
+        state.practiceAttempts = [];
+        renderPracticeAttempts();
+        return;
+      }
+      const body = await resp.json();
+      if (state.selectedPracticeId === problemId) {
+        state.practiceAttempts = Array.isArray(body.attempts) ? body.attempts : [];
+        renderPracticeAttempts();
+      }
+    } catch (_) {
+      state.practiceAttempts = [];
+      renderPracticeAttempts();
+    }
+  }
+
+  function appendPracticeCaseRow(defaults) {
+    const container = $('practice-new-cases');
+    if (!container) return;
+    const idx = container.children.length + 1;
+    const row = createEl('div', 'practice-case-row');
+
+    const labelInput = createEl('input', 'search-input discover-input');
+    labelInput.type = 'text';
+    labelInput.placeholder = `Case ${idx}`;
+    labelInput.value = defaults?.label || `Case ${idx}`;
+    labelInput.setAttribute('aria-label', 'Test case label');
+    labelInput.setAttribute('data-case-field', 'label');
+
+    const inArea = createEl('textarea', 'practice-case-textarea');
+    inArea.rows = 2;
+    inArea.placeholder = 'Stdin input…';
+    inArea.value = defaults?.input || '';
+    inArea.setAttribute('aria-label', 'Test case input');
+    inArea.setAttribute('data-case-field', 'input');
+
+    const outArea = createEl('textarea', 'practice-case-textarea');
+    outArea.rows = 2;
+    outArea.placeholder = 'Expected stdout…';
+    outArea.value = defaults?.expected_output || '';
+    outArea.setAttribute('aria-label', 'Test case expected output');
+    outArea.setAttribute('data-case-field', 'expected_output');
+
+    const rmBtn = createEl('button', 'btn btn-sm btn-ghost', 'Remove');
+    rmBtn.type = 'button';
+    rmBtn.addEventListener('click', () => {
+      if (container.children.length > 1) {
+        row.remove();
+      }
+    });
+
+    row.appendChild(labelInput);
+    row.appendChild(inArea);
+    row.appendChild(outArea);
+    row.appendChild(rmBtn);
+    container.appendChild(row);
+  }
+
+  function resetPracticeCreateForm() {
+    const form = $('practice-create-form');
+    if (form) form.reset();
+    const casesEl = $('practice-new-cases');
+    if (casesEl) {
+      casesEl.replaceChildren();
+      appendPracticeCaseRow({ label: 'Case 1', input: '', expected_output: '' });
+    }
+  }
+
+  async function submitCustomPracticeProblem() {
+    if (state.mode !== 'local_live') return;
+    const title = ($('practice-new-title')?.value || '').trim();
+    const difficulty = ($('practice-new-difficulty')?.value || 'medium').trim().toLowerCase();
+    const category = ($('practice-new-category')?.value || '').trim() || 'custom';
+    const promptMd = ($('practice-new-prompt')?.value || '').trim();
+    const constraints = ($('practice-new-constraints')?.value || '').trim();
+    const hintsRaw = ($('practice-new-hints')?.value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    const submitBtn = $('practice-new-submit');
+
+    const testCases = [];
+    const casesEl = $('practice-new-cases');
+    if (casesEl) {
+      Array.from(casesEl.querySelectorAll('.practice-case-row')).forEach((row, i) => {
+        const label = (row.querySelector('[data-case-field="label"]')?.value || '').trim() || `Case ${i + 1}`;
+        const input = row.querySelector('[data-case-field="input"]')?.value ?? '';
+        const expected = (row.querySelector('[data-case-field="expected_output"]')?.value ?? '').trim();
+        if (expected || input.trim()) {
+          testCases.push({ label, input, expected_output: expected });
+        }
+      });
+    }
+
+    if (!title) {
+      showPracticeFeedback('Custom problem title is required.', true);
+      $('practice-new-title')?.focus();
+      return;
+    }
+    if (!promptMd) {
+      showPracticeFeedback('Problem statement is required.', true);
+      $('practice-new-prompt')?.focus();
+      return;
+    }
+    if (!testCases.length || testCases.some((tc) => !tc.expected_output)) {
+      showPracticeFeedback('Provide at least 1 test case with a non-empty expected output.', true);
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const payload = {
+        title,
+        difficulty,
+        category,
+        prompt_md: promptMd,
+        constraints,
+        hints: hintsRaw,
+        test_cases: testCases,
+      };
+      const resp = await fetch('/api/practice/problems', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      const created = body.problem;
+      if (created && created.id) {
+        state.practiceProblems = [
+          created,
+          ...state.practiceProblems.filter((p) => p && p.id !== created.id),
+        ];
+        state.selectedPracticeId = created.id;
+        state.practiceFilter = 'all';
+        state.practiceHintsOpen = false;
+        state.practiceLastRun = null;
+      }
+
+      resetPracticeCreateForm();
+      $('practice-create-panel')?.classList.add('hidden');
+      showPracticeFeedback(`Saved custom problem "${created?.title || title}" to Practice Lab.`, false);
+      renderPracticeView();
+      if (state.selectedPracticeId) {
+        await fetchPracticeAttempts(state.selectedPracticeId);
+      }
+    } catch (err) {
+      showPracticeFeedback(`Failed to save custom problem: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Problem to Lab';
+      }
+    }
+  }
+
+  async function runPracticeSolution() {
+    if (state.mode !== 'local_live') return;
+    const problemId = state.selectedPracticeId;
+    if (!problemId) {
+      showPracticeFeedback('Select a practice problem first.', true);
+      return;
+    }
+
+    const lang = ($('practice-lang')?.value || state.practiceLang || 'python').trim();
+    const code = $('practice-code')?.value || '';
+    const notes = ($('practice-run-notes')?.value || '').trim();
+    const runBtn = $('practice-run-btn');
+
+    if (!code.trim()) {
+      showPracticeFeedback('Write or paste code in the editor before running tests.', true);
+      $('practice-code')?.focus();
+      return;
+    }
+
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.textContent = 'Running Tests…';
+    }
+
+    try {
+      const payload = { language: lang, code };
+      if (notes) payload.notes = notes;
+      const resp = await fetch(`/api/practice/problems/${encodeURIComponent(problemId)}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      state.practiceLastRun = { problemId, response: body };
+      renderPracticeResults();
+      if (body.all_passed) {
+        showPracticeFeedback(
+          `ALL PASSED (${body.passed}/${body.total} tests in ${body.runtime_ms ?? 0} ms)!`,
+          false
+        );
+      } else {
+        showPracticeFeedback(
+          `${body.passed ?? 0} / ${body.total ?? 0} tests passed (${body.runtime_ms ?? 0} ms). Inspect diffs below.`,
+          true
+        );
+      }
+      await fetchPracticeProblems(true);
+    } catch (err) {
+      showPracticeFeedback(`Test runner error: ${err.message || err}`, true);
+    } finally {
+      if (runBtn) {
+        runBtn.disabled = false;
+        runBtn.textContent = 'Run Tests Locally';
+      }
+    }
+  }
+
+  const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+  const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+
+  function clearPracticeScreenshot() {
+    state.practiceScreenshot = null;
+    const input = $('practice-screenshot-input');
+    if (input) input.value = '';
+    const preview = $('practice-screenshot-preview');
+    if (preview) preview.classList.add('hidden');
+    const thumb = $('practice-screenshot-thumb');
+    if (thumb) thumb.removeAttribute('src');
+    const clearBtn = $('practice-screenshot-clear-btn');
+    if (clearBtn) clearBtn.classList.add('hidden');
+  }
+
+  function handlePracticeScreenshotFile(file) {
+    if (!file) return;
+    const mime = String(file.type || '').toLowerCase();
+    if (!ALLOWED_SCREENSHOT_MIMES.has(mime)) {
+      showPracticeFeedback('Unsupported image type. Use PNG, JPEG, or WebP screenshots.', true);
+      return;
+    }
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      showPracticeFeedback('Screenshot exceeds the 8 MiB limit. Crop or compress the image first.', true);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const prefixMatch = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/i);
+      if (!prefixMatch) {
+        showPracticeFeedback('Failed to encode screenshot as a valid base64 PNG/JPEG/WebP data URL.', true);
+        return;
+      }
+      state.practiceScreenshot = {
+        mimeType: prefixMatch[1].toLowerCase(),
+        base64: prefixMatch[2],
+        dataUrl,
+        name: file.name || 'clipboard-screenshot.png',
+        sizeBytes: file.size,
+      };
+      const thumb = $('practice-screenshot-thumb');
+      const meta = $('practice-screenshot-meta');
+      const preview = $('practice-screenshot-preview');
+      const clearBtn = $('practice-screenshot-clear-btn');
+      if (thumb) thumb.src = dataUrl;
+      if (meta) {
+        const kb = Math.max(1, Math.round(file.size / 1024));
+        meta.textContent = `${state.practiceScreenshot.name} (${kb} KiB · ${state.practiceScreenshot.mimeType})`;
+      }
+      if (preview) preview.classList.remove('hidden');
+      if (clearBtn) clearBtn.classList.remove('hidden');
+      showPracticeFeedback('Screenshot loaded locally. Click "Analyze & Explain Solution" to generate concise reasoning.', false);
+    };
+    reader.onerror = () => {
+      showPracticeFeedback('Unable to read image file locally.', true);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function analyzePracticeScreenshot() {
+    if (state.mode !== 'local_live') return;
+    const textVal = ($('practice-screenshot-text')?.value || '').trim();
+    const shot = state.practiceScreenshot;
+    const btn = $('practice-solve-btn');
+
+    if (!shot && !textVal) {
+      showPracticeFeedback('Paste or choose a screenshot, or enter problem text before analyzing.', true);
+      $('practice-screenshot-text')?.focus();
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Analyzing…';
+    }
+
+    try {
+      const payload = {
+        language: $('practice-lang')?.value || state.practiceLang || 'python',
+      };
+      if (shot) {
+        payload.image_base64 = shot.base64;
+        payload.mime_type = shot.mimeType;
+      }
+      if (textVal) payload.problem_text = textVal;
+
+      const resp = await fetch('/api/practice/solve-screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      state.practiceSolution = body;
+      renderPracticeSolution();
+      showPracticeFeedback(
+        body.mode === 'unconfigured'
+          ? (body.note || 'Screenshot solver requires GEMINI_API_KEY in live mode.')
+          : `Analyzed "${body.title || 'Problem'}" (${body.mode || 'ready'}).`,
+        body.mode === 'unconfigured'
+      );
+    } catch (err) {
+      showPracticeFeedback(`Screenshot analysis failed: ${err.message || err}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Analyze & Explain Solution';
+      }
+    }
+  }
+
+  async function saveSolvedAsPracticeProblem(sol, btn) {
+    if (state.mode !== 'local_live' || !sol) return;
+    const title = String(sol.title || '').trim() || 'Imported Practice Problem';
+    const difficulty = ['easy', 'medium', 'hard'].includes(String(sol.difficulty || '').toLowerCase())
+      ? String(sol.difficulty).toLowerCase()
+      : 'medium';
+    const category = String(sol.category || 'custom').trim() || 'custom';
+    const promptMd = String(sol.problem_summary || title).trim();
+    const hints = Array.isArray(sol.reasoning_steps)
+      ? sol.reasoning_steps.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const suggested = Array.isArray(sol.suggested_test_cases)
+      ? sol.suggested_test_cases
+          .filter((tc) => tc && String(tc.expected_output || '').trim())
+          .map((tc, i) => ({
+            label: String(tc.label || `Sample ${i + 1}`),
+            input: String(tc.input ?? ''),
+            expected_output: String(tc.expected_output ?? '').trim(),
+          }))
+      : [];
+    const testCases = suggested.length
+      ? suggested
+      : [{ label: 'Sample 1', input: '1\n', expected_output: '1' }];
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch('/api/practice/problems', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          difficulty,
+          category,
+          prompt_md: promptMd,
+          constraints: '',
+          hints,
+          test_cases: testCases,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      const created = body.problem;
+      if (created && created.id) {
+        state.practiceProblems = [
+          created,
+          ...state.practiceProblems.filter((p) => p && p.id !== created.id),
+        ];
+        state.selectedPracticeId = created.id;
+        state.practiceFilter = 'all';
+        state.practiceLastRun = null;
+      }
+      showPracticeFeedback(`Saved "${created?.title || title}" into your permanent Practice Lab bank.`, false);
+      renderPracticeView();
+      if (state.selectedPracticeId) {
+        await fetchPracticeAttempts(state.selectedPracticeId);
+      }
+    } catch (err) {
+      showPracticeFeedback(`Save as Practice Problem failed: ${err.message || err}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Save as Practice Problem';
+      }
+    }
   }
 
   function openAppEditor(app) {
@@ -1002,12 +1508,13 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, practiceRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/resumes', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
       fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
     ]);
@@ -1027,6 +1534,14 @@
       state.liveResumes = [];
       state.liveResumesMode = '';
     }
+    if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
+      state.practiceProblems = practiceRes.value.problems;
+      if (!state.selectedPracticeId && state.practiceProblems.length) {
+        state.selectedPracticeId = state.practiceProblems[0].id || '';
+      }
+    } else {
+      state.practiceProblems = [];
+    }
     state.demoInfo = demoRes.status === 'fulfilled' ? demoRes.value : null;
     if (vaultRes.status === 'fulfilled' && vaultRes.value) {
       state.vaultEnvelope = vaultRes.value;
@@ -1045,6 +1560,9 @@
     updateVaultAvailabilityUi();
     populateDropdowns();
     renderAll();
+    if (state.selectedPracticeId) {
+      fetchPracticeAttempts(state.selectedPracticeId);
+    }
   }
 
   async function loadData() {
@@ -1090,6 +1608,7 @@
       renderResumesView();
       renderThreadsView();
       renderPrepView();
+      renderPracticeView();
       return;
     }
 
@@ -1302,6 +1821,443 @@
     renderContracts();
     renderThreadsView();
     renderPrepView();
+    renderPracticeView();
+  }
+
+  function filteredPracticeProblems() {
+    const f = state.practiceFilter;
+    return state.practiceProblems.filter((p) => {
+      if (!p) return false;
+      if (f === 'custom') return p.source_tag === 'user_custom';
+      if (f === 'easy' || f === 'medium' || f === 'hard') {
+        return String(p.difficulty || '').toLowerCase() === f;
+      }
+      return true;
+    });
+  }
+
+  function renderPracticeView() {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('practice-static-notice');
+    const liveWrap = $('practice-live-wrap');
+    const newBtn = $('practice-new-btn');
+    const countPill = $('practice-count-pill');
+    const progressEl = $('practice-progress');
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+    if (newBtn) newBtn.classList.toggle('hidden', !isLive);
+
+    const total = state.practiceProblems.length;
+    const solved = state.practiceProblems.filter((p) => p && p.solved === true).length;
+    if (countPill) {
+      countPill.textContent = String(total);
+      countPill.classList.toggle('hidden', !isLive || total === 0);
+    }
+    if (progressEl) {
+      progressEl.textContent = isLive ? `${solved} / ${total} Solved` : 'Static Mode';
+    }
+    updatePracticeTimerUi();
+
+    if (!isLive) return;
+
+    renderPracticeFilterPills();
+    renderPracticeProblemList();
+    renderPracticeDetail();
+    renderPracticeResults();
+    renderPracticeAttempts();
+    renderPracticeSolution();
+  }
+
+  function renderPracticeFilterPills() {
+    const pillsEl = $('practice-filter-pills');
+    if (!pillsEl) return;
+    pillsEl.replaceChildren();
+
+    const probs = state.practiceProblems;
+    const defs = [
+      { key: 'all', label: 'All', count: probs.length },
+      { key: 'easy', label: 'Easy', count: probs.filter((p) => String(p?.difficulty || '').toLowerCase() === 'easy').length },
+      { key: 'medium', label: 'Medium', count: probs.filter((p) => String(p?.difficulty || '').toLowerCase() === 'medium').length },
+      { key: 'hard', label: 'Hard', count: probs.filter((p) => String(p?.difficulty || '').toLowerCase() === 'hard').length },
+      { key: 'custom', label: 'Custom', count: probs.filter((p) => p?.source_tag === 'user_custom').length },
+    ];
+
+    for (const d of defs) {
+      const btn = createEl(
+        'button',
+        `status-pill-btn${state.practiceFilter === d.key ? ' is-active' : ''}`
+      );
+      btn.type = 'button';
+      btn.appendChild(document.createTextNode(`${d.label} `));
+      btn.appendChild(createEl('span', 'tabular', String(d.count)));
+      btn.addEventListener('click', () => {
+        state.practiceFilter = d.key;
+        renderPracticeView();
+      });
+      pillsEl.appendChild(btn);
+    }
+  }
+
+  function renderPracticeProblemList() {
+    const listEl = $('practice-problem-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const rows = filteredPracticeProblems();
+    if (!rows.length) {
+      listEl.appendChild(createEl('div', 'vault-item', 'No practice problems match this filter.'));
+      return;
+    }
+
+    if (!rows.some((p) => p.id === state.selectedPracticeId)) {
+      state.selectedPracticeId = rows[0].id;
+    }
+
+    for (const p of rows) {
+      const isSelected = p.id === state.selectedPracticeId;
+      const card = createEl('button', `practice-problem-card${isSelected ? ' is-selected' : ''}`);
+      card.type = 'button';
+      card.addEventListener('click', () => {
+        if (state.selectedPracticeId !== p.id) {
+          state.selectedPracticeId = p.id;
+          state.practiceHintsOpen = false;
+          renderPracticeProblemList();
+          renderPracticeDetail();
+          renderPracticeResults();
+          fetchPracticeAttempts(p.id);
+        }
+      });
+
+      card.appendChild(createEl('div', 'practice-problem-title', p.title || p.id));
+
+      const meta = createEl('div', 'role-meta');
+      const diff = String(p.difficulty || 'medium').toLowerCase();
+      const diffCls = ['easy', 'medium', 'hard'].includes(diff) ? `diff-${diff}` : 'diff-medium';
+      meta.appendChild(createEl('span', `diff-badge ${diffCls}`, diff));
+      if (p.category) meta.appendChild(createEl('span', 'chip', p.category));
+      if (p.source_tag === 'user_custom') {
+        meta.appendChild(createEl('span', 'practice-custom-badge', 'Custom'));
+      }
+      if (p.solved === true) {
+        meta.appendChild(createEl('span', 'practice-solved-badge', 'Solved ✓'));
+      } else if (Number(p.attempt_count || 0) > 0) {
+        meta.appendChild(
+          createEl('span', 'chip tabular', `${p.best_passed ?? 0}/${p.total_tests ?? 0}`)
+        );
+      }
+      card.appendChild(meta);
+      listEl.appendChild(card);
+    }
+  }
+
+  function renderPracticeDetail() {
+    const prob = state.practiceProblems.find((p) => p && p.id === state.selectedPracticeId);
+    const titleEl = $('practice-detail-title');
+    const badgesEl = $('practice-detail-badges');
+    const promptEl = $('practice-detail-prompt');
+    const constraintsEl = $('practice-detail-constraints');
+    const hintsBtn = $('practice-hints-toggle');
+    const hintsList = $('practice-hints-list');
+    const samplesEl = $('practice-sample-cases');
+    const langSel = $('practice-lang');
+    const codeEl = $('practice-code');
+    const runBtn = $('practice-run-btn');
+
+    if (!prob) {
+      if (titleEl) titleEl.textContent = 'No problem selected';
+      if (badgesEl) badgesEl.replaceChildren();
+      if (promptEl) promptEl.textContent = 'Select a problem from the sidebar or add a custom problem to begin.';
+      if (constraintsEl) constraintsEl.classList.add('hidden');
+      if (hintsBtn) hintsBtn.classList.add('hidden');
+      if (hintsList) hintsList.classList.add('hidden');
+      if (samplesEl) samplesEl.replaceChildren();
+      if (codeEl) codeEl.value = '';
+      if (runBtn) runBtn.disabled = true;
+      return;
+    }
+
+    if (runBtn) runBtn.disabled = false;
+    if (titleEl) titleEl.textContent = prob.title || prob.id;
+
+    if (badgesEl) {
+      badgesEl.replaceChildren();
+      const diff = String(prob.difficulty || 'medium').toLowerCase();
+      const diffCls = ['easy', 'medium', 'hard'].includes(diff) ? `diff-${diff}` : 'diff-medium';
+      badgesEl.appendChild(createEl('span', `diff-badge ${diffCls}`, diff));
+      if (prob.category) badgesEl.appendChild(createEl('span', 'chip', prob.category));
+      if (prob.source_tag === 'user_custom') {
+        badgesEl.appendChild(createEl('span', 'practice-custom-badge', 'Custom'));
+      }
+      if (prob.solved === true) {
+        badgesEl.appendChild(createEl('span', 'practice-solved-badge', 'Solved ✓'));
+      } else {
+        badgesEl.appendChild(
+          createEl('span', 'chip tabular', `${prob.best_passed ?? 0}/${prob.total_tests ?? (prob.test_cases?.length || 0)} best`)
+        );
+      }
+    }
+
+    if (promptEl) promptEl.textContent = prob.prompt_md || '';
+
+    if (constraintsEl) {
+      if (prob.constraints && String(prob.constraints).trim()) {
+        constraintsEl.textContent = `Constraints:\n${prob.constraints}`;
+        constraintsEl.classList.remove('hidden');
+      } else {
+        constraintsEl.textContent = '';
+        constraintsEl.classList.add('hidden');
+      }
+    }
+
+    const hints = Array.isArray(prob.hints) ? prob.hints.filter(Boolean) : [];
+    if (hintsBtn && hintsList) {
+      hintsList.replaceChildren();
+      if (hints.length) {
+        hintsBtn.classList.remove('hidden');
+        hintsBtn.textContent = state.practiceHintsOpen
+          ? `Hide Hints (${hints.length})`
+          : `Show Hints (${hints.length})`;
+        for (const h of hints) {
+          hintsList.appendChild(createEl('li', '', h));
+        }
+        hintsList.classList.toggle('hidden', !state.practiceHintsOpen);
+      } else {
+        hintsBtn.classList.add('hidden');
+        hintsList.classList.add('hidden');
+      }
+    }
+
+    if (samplesEl) {
+      samplesEl.replaceChildren();
+      const cases = Array.isArray(prob.test_cases) ? prob.test_cases.slice(0, 3) : [];
+      for (const tc of cases) {
+        const card = createEl('div', 'practice-sample-card');
+        card.appendChild(createEl('strong', '', tc.label || 'Sample'));
+        card.appendChild(createEl('span', 'card-desc', 'Input'));
+        card.appendChild(createEl('pre', 'practice-io-pre', tc.input ?? ''));
+        card.appendChild(createEl('span', 'card-desc', 'Expected Output'));
+        card.appendChild(createEl('pre', 'practice-io-pre', tc.expected_output ?? ''));
+        samplesEl.appendChild(card);
+      }
+    }
+
+    const lang = state.practiceLang || 'python';
+    if (langSel) langSel.value = lang;
+    if (codeEl) {
+      const key = practiceDraftKey(prob.id, lang);
+      const nextCode = state.practiceDirty.has(key)
+        ? (state.practiceDrafts.get(key) ?? '')
+        : getPracticeStarterCode(prob, lang);
+      if (codeEl.value !== nextCode) {
+        codeEl.value = nextCode;
+      }
+    }
+  }
+
+  function renderPracticeResults() {
+    const box = $('practice-results');
+    if (!box) return;
+    box.replaceChildren();
+
+    const last = state.practiceLastRun;
+    if (!last || last.problemId !== state.selectedPracticeId || !last.response) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    box.classList.remove('hidden');
+    const r = last.response;
+    const isPass = Boolean(r.all_passed);
+
+    const summary = createEl('div', `practice-results-summary ${isPass ? 'is-pass' : 'is-fail'}`);
+    summary.appendChild(
+      createEl(
+        'span',
+        '',
+        isPass
+          ? `ALL PASSED · ${r.passed ?? 0} / ${r.total ?? 0} tests`
+          : `${r.passed ?? 0} / ${r.total ?? 0} PASSED`
+      )
+    );
+    summary.appendChild(createEl('span', 'tabular', `${r.runtime_ms ?? 0} ms`));
+    box.appendChild(summary);
+
+    if (r.compile_error) {
+      const errWrap = createEl('div', 'practice-result-card is-fail');
+      errWrap.appendChild(createEl('strong', '', 'Compiler / Runtime Error'));
+      errWrap.appendChild(createEl('pre', 'practice-io-pre', r.compile_error));
+      box.appendChild(errWrap);
+    }
+
+    const results = Array.isArray(r.results) ? r.results : [];
+    for (const tc of results) {
+      const card = createEl('div', `practice-result-card ${tc.passed ? 'is-pass' : 'is-fail'}`);
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', tc.label || 'Test Case'));
+
+      const right = createEl('div', 'role-meta');
+      const statusText = tc.timed_out ? 'TIMEOUT' : tc.passed ? 'PASS' : 'FAIL';
+      right.appendChild(createEl('span', `gate-badge ${tc.passed ? 'gate-pass' : 'gate-fail'}`, statusText));
+      right.appendChild(createEl('span', 'chip tabular', `${tc.elapsed_ms ?? 0} ms`));
+      head.appendChild(right);
+      card.appendChild(head);
+
+      const grid = createEl('div', 'practice-result-grid');
+
+      const colIn = document.createElement('div');
+      colIn.appendChild(createEl('span', 'card-desc', 'Input'));
+      colIn.appendChild(createEl('pre', 'practice-io-pre', tc.input ?? ''));
+      grid.appendChild(colIn);
+
+      const colExp = document.createElement('div');
+      colExp.appendChild(createEl('span', 'card-desc', 'Expected Output'));
+      colExp.appendChild(createEl('pre', 'practice-io-pre', tc.expected_output ?? ''));
+      grid.appendChild(colExp);
+
+      const colAct = document.createElement('div');
+      colAct.appendChild(createEl('span', 'card-desc', 'Actual Output'));
+      colAct.appendChild(createEl('pre', 'practice-io-pre', tc.actual_output ?? ''));
+      grid.appendChild(colAct);
+
+      card.appendChild(grid);
+
+      if (tc.stderr && String(tc.stderr).trim()) {
+        card.appendChild(createEl('span', 'card-desc', 'stderr'));
+        card.appendChild(createEl('pre', 'practice-io-pre', tc.stderr));
+      }
+
+      box.appendChild(card);
+    }
+  }
+
+  function renderPracticeAttempts() {
+    const listEl = $('practice-attempts');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const attempts = Array.isArray(state.practiceAttempts) ? state.practiceAttempts : [];
+    if (!attempts.length) {
+      listEl.appendChild(createEl('div', 'vault-item', 'No local test runs recorded for this problem yet.'));
+      return;
+    }
+
+    for (const att of attempts) {
+      const row = createEl('div', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      const passed = Number(att.passed_tests ?? 0);
+      const total = Number(att.total_tests ?? 0);
+      const allOk = total > 0 && passed >= total;
+
+      const left = createEl('div', 'role-meta');
+      left.appendChild(createEl('span', `gate-badge ${allOk ? 'gate-pass' : 'gate-fail'}`, `${passed}/${total} passed`));
+      left.appendChild(createEl('span', 'chip', att.language || 'python'));
+      left.appendChild(createEl('span', 'chip tabular', `${att.runtime_ms ?? 0} ms`));
+      head.appendChild(left);
+
+      head.appendChild(
+        createEl('span', 'card-desc tabular', String(att.created_at || '').slice(0, 19).replace('T', ' '))
+      );
+      row.appendChild(head);
+
+      if (att.notes && String(att.notes).trim()) {
+        row.appendChild(createEl('div', 'vault-msg', att.notes));
+      }
+      listEl.appendChild(row);
+    }
+  }
+
+  function renderPracticeSolution() {
+    const panel = $('practice-solution-panel');
+    if (!panel) return;
+    panel.replaceChildren();
+
+    const sol = state.practiceSolution;
+    if (!sol || typeof sol !== 'object') {
+      panel.classList.add('hidden');
+      return;
+    }
+
+    panel.classList.remove('hidden');
+
+    if (sol.note) {
+      panel.appendChild(createEl('div', 'readonly-note', sol.note));
+    }
+
+    const head = createEl('div', 'practice-solution-head');
+    head.appendChild(createEl('h4', '', sol.title || 'Analyzed Problem'));
+    const badges = createEl('div', 'role-meta');
+    const diff = String(sol.difficulty || 'medium').toLowerCase();
+    const diffCls = ['easy', 'medium', 'hard'].includes(diff) ? `diff-${diff}` : 'diff-medium';
+    badges.appendChild(createEl('span', `diff-badge ${diffCls}`, diff));
+    if (sol.category) badges.appendChild(createEl('span', 'chip', sol.category));
+    if (sol.time_complexity) badges.appendChild(createEl('span', 'complexity-pill-time', `Time: ${sol.time_complexity}`));
+    if (sol.space_complexity) badges.appendChild(createEl('span', 'complexity-pill-space', `Space: ${sol.space_complexity}`));
+    head.appendChild(badges);
+    panel.appendChild(head);
+
+    if (sol.problem_summary) {
+      panel.appendChild(createEl('div', 'practice-prompt', sol.problem_summary));
+    }
+
+    const steps = Array.isArray(sol.reasoning_steps) ? sol.reasoning_steps.filter(Boolean) : [];
+    if (steps.length) {
+      panel.appendChild(createEl('strong', '', 'Concise Reasoning Steps'));
+      const ol = createEl('ol', 'practice-reasoning-list');
+      for (const step of steps) {
+        ol.appendChild(createEl('li', '', step));
+      }
+      panel.appendChild(ol);
+    }
+
+    const edges = Array.isArray(sol.edge_cases) ? sol.edge_cases.filter(Boolean) : [];
+    if (edges.length) {
+      panel.appendChild(createEl('strong', '', 'Key Edge Cases'));
+      const ul = createEl('ul', 'practice-edge-list');
+      for (const edge of edges) {
+        ul.appendChild(createEl('li', '', edge));
+      }
+      panel.appendChild(ul);
+    }
+
+    if (sol.solution_code && String(sol.solution_code).trim()) {
+      panel.appendChild(createEl('strong', '', 'Reference Solution Code'));
+      const pre = createEl('pre', 'prep-markdown');
+      pre.appendChild(createEl('code', '', sol.solution_code));
+      panel.appendChild(pre);
+    }
+
+    const actions = createEl('div', 'practice-solution-actions');
+    if (sol.solution_code && String(sol.solution_code).trim()) {
+      const loadBtn = createEl('button', 'btn btn-primary btn-sm', 'Load Code into Editor');
+      loadBtn.type = 'button';
+      loadBtn.addEventListener('click', () => {
+        const codeEl = $('practice-code');
+        const lang = $('practice-lang')?.value || state.practiceLang || 'python';
+        const key = practiceDraftKey(state.selectedPracticeId, lang);
+        state.practiceDrafts.set(key, sol.solution_code);
+        state.practiceDirty.add(key);
+        if (codeEl) {
+          codeEl.value = sol.solution_code;
+          codeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          codeEl.focus();
+        }
+        showPracticeFeedback('Loaded reference solution into the editor. Click "Run Tests Locally" to execute.', false);
+      });
+      actions.appendChild(loadBtn);
+    }
+
+    const saveBtn = createEl('button', 'btn btn-sm', 'Save as Practice Problem');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', () => saveSolvedAsPracticeProblem(sol, saveBtn));
+    actions.appendChild(saveBtn);
+
+    if (Array.isArray(sol.suggested_test_cases) && sol.suggested_test_cases.length) {
+      actions.appendChild(
+        createEl('span', 'chip tabular', `${sol.suggested_test_cases.length} suggested test case(s)`)
+      );
+    }
+    panel.appendChild(actions);
   }
 
   function renderResumesView() {
@@ -2567,7 +3523,7 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'vault']) {
+    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'practice', 'vault']) {
       $(`panel-${key}`).classList.toggle('hidden', key !== tab);
     }
   }
@@ -2717,6 +3673,119 @@
       const entry = findActivePrepEntry(getPrepPacksList());
       downloadPrepMarkdown(entry);
     });
+
+    // Offline Coding Practice Lab controls
+    resetPracticeCreateForm();
+
+    $('practice-timer-toggle').addEventListener('click', togglePracticeTimer);
+    $('practice-timer-reset').addEventListener('click', resetPracticeTimer);
+
+    $('practice-new-btn').addEventListener('click', () => {
+      const panel = $('practice-create-panel');
+      if (!panel) return;
+      const willOpen = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !willOpen);
+      if (willOpen) $('practice-new-title')?.focus();
+    });
+
+    $('practice-new-cancel').addEventListener('click', () => {
+      $('practice-create-panel')?.classList.add('hidden');
+    });
+
+    $('practice-add-case-btn').addEventListener('click', () => {
+      appendPracticeCaseRow();
+    });
+
+    $('practice-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitCustomPracticeProblem();
+    });
+
+    $('practice-hints-toggle').addEventListener('click', () => {
+      state.practiceHintsOpen = !state.practiceHintsOpen;
+      renderPracticeDetail();
+    });
+
+    $('practice-lang').addEventListener('change', (e) => {
+      state.practiceLang = e.target.value || 'python';
+      renderPracticeDetail();
+    });
+
+    $('practice-code').addEventListener('input', (e) => {
+      const key = practiceDraftKey(state.selectedPracticeId, state.practiceLang);
+      state.practiceDrafts.set(key, e.target.value);
+      state.practiceDirty.add(key);
+    });
+
+    $('practice-code').addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const ta = e.target;
+        const start = ta.selectionStart;
+        const end = ta.selectionEnd;
+        const val = ta.value;
+        ta.value = `${val.slice(0, start)}  ${val.slice(end)}`;
+        ta.selectionStart = start + 2;
+        ta.selectionEnd = start + 2;
+        const key = practiceDraftKey(state.selectedPracticeId, state.practiceLang);
+        state.practiceDrafts.set(key, ta.value);
+        state.practiceDirty.add(key);
+      }
+    });
+
+    $('practice-reset-code-btn').addEventListener('click', () => {
+      const prob = state.practiceProblems.find((p) => p && p.id === state.selectedPracticeId);
+      if (!prob) return;
+      const key = practiceDraftKey(prob.id, state.practiceLang);
+      state.practiceDrafts.delete(key);
+      state.practiceDirty.delete(key);
+      renderPracticeDetail();
+    });
+
+    $('practice-run-btn').addEventListener('click', runPracticeSolution);
+
+    // Screenshot Paste / Drag-and-Drop / File Picker
+    $('practice-screenshot-input').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (file) handlePracticeScreenshotFile(file);
+    });
+
+    $('practice-screenshot-clear-btn').addEventListener('click', clearPracticeScreenshot);
+
+    const dropzone = $('practice-screenshot-zone');
+    if (dropzone) {
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handlePracticeScreenshotFile(file);
+      });
+    }
+
+    document.addEventListener('paste', (e) => {
+      if (state.activeTab !== 'practice' || state.mode !== 'local_live') return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item && item.kind === 'file' && ALLOWED_SCREENSHOT_MIMES.has(String(item.type || '').toLowerCase())) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            handlePracticeScreenshotFile(file);
+            break;
+          }
+        }
+      }
+    });
+
+    $('practice-solve-btn').addEventListener('click', analyzePracticeScreenshot);
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {
