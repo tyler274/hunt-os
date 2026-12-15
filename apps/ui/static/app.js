@@ -21,6 +21,21 @@
   ];
   const VALID_TAB_SET = new Set(VALID_TABS);
 
+  const TAB_BREADCRUMBS = {
+    overview: 'Command / Overview',
+    swarm: 'Command / Swarm & Chat',
+    ledger: 'Pipeline / Ledger',
+    discover: 'Pipeline / Discover',
+    threads: 'Pipeline / Threads',
+    contracts: 'Pipeline / Contracts & B2B',
+    answers: 'Candidate Kit / Answer Vault',
+    resumes: 'Candidate Kit / Resumes',
+    prep: 'Candidate Kit / Interview Prep',
+    practice: 'Candidate Kit / Practice Lab',
+    browser: 'Workspace / Browser',
+    vault: 'Workspace / Vault & Sync',
+  };
+
   // Apply persisted theme immediately without inline scripts (CSP script-src 'self' safe).
   try {
     const saved = localStorage.getItem(THEME_KEY);
@@ -74,6 +89,16 @@
     answersFilters: { search: '', category: 'all', status: 'all' },
     answersCreateOpen: false,
     editingAnswerId: '',
+    assessments: [],
+    assessmentsSummary: null,
+    assessmentCreateOpen: false,
+    b2bLeads: [],
+    b2bSummary: null,
+    b2bFilters: { search: '', vertical: 'all', stage: 'all' },
+    b2bCreateOpen: false,
+    b2bDraftsByLeadId: new Map(),
+    sidebarCollapsed: false,
+    mobileDrawerOpen: false,
     practiceProblems: [],
     practiceFilter: 'all',
     selectedPracticeId: '',
@@ -203,6 +228,23 @@
           answer_text: $('answers-new-text')?.value || '',
           notes: $('answers-new-notes')?.value || '',
         },
+        b2bFilters: {
+          search: state.b2bFilters.search || '',
+          vertical: state.b2bFilters.vertical || 'all',
+          stage: state.b2bFilters.stage || 'all',
+        },
+        b2bCreateDraft: {
+          open: Boolean(state.b2bCreateOpen),
+          organization: $('b2b-new-org')?.value || '',
+          vertical: $('b2b-new-vertical')?.value || 'rust_systems',
+          stage: $('b2b-new-stage')?.value || 'prospect',
+          location: $('b2b-new-location')?.value || '',
+          rate_or_retainer: $('b2b-new-rate')?.value || '',
+          contact_name: $('b2b-new-contact')?.value || '',
+          contact_channel: $('b2b-new-channel')?.value || '',
+          pitch_angle: $('b2b-new-pitch')?.value || '',
+        },
+        sidebarCollapsed: Boolean(state.sidebarCollapsed),
         liveSyncEnabled: Boolean(state.liveSyncEnabled),
         scrollY: Math.max(0, Math.round(window.scrollY || 0)),
       };
@@ -294,6 +336,33 @@
           $('answers-new-notes').value = d.notes;
         }
       }
+      if (saved.b2bFilters && typeof saved.b2bFilters === 'object') {
+        state.b2bFilters.search = typeof saved.b2bFilters.search === 'string' ? saved.b2bFilters.search : '';
+        if (['all', 'legal_ai', 'boutique_law', 'gpu_compute', 'healthcare_compliance', 'rust_systems', 'other'].includes(saved.b2bFilters.vertical)) {
+          state.b2bFilters.vertical = saved.b2bFilters.vertical;
+        }
+        if (['all', 'prospect', 'pitched', 'discovery', 'proposal', 'active_retainer', 'won', 'passed'].includes(saved.b2bFilters.stage)) {
+          state.b2bFilters.stage = saved.b2bFilters.stage;
+        }
+        if ($('b2b-search')) $('b2b-search').value = state.b2bFilters.search;
+        if ($('b2b-vertical-filter')) $('b2b-vertical-filter').value = state.b2bFilters.vertical;
+        if ($('b2b-stage-filter')) $('b2b-stage-filter').value = state.b2bFilters.stage;
+      }
+      if (saved.b2bCreateDraft && typeof saved.b2bCreateDraft === 'object') {
+        const b = saved.b2bCreateDraft;
+        state.b2bCreateOpen = Boolean(b.open);
+        const form = $('b2b-create-form');
+        if (form) form.classList.toggle('hidden', !state.b2bCreateOpen);
+        if (typeof b.organization === 'string' && $('b2b-new-org')) $('b2b-new-org').value = b.organization;
+        if (typeof b.vertical === 'string' && $('b2b-new-vertical')) $('b2b-new-vertical').value = b.vertical;
+        if (typeof b.stage === 'string' && $('b2b-new-stage')) $('b2b-new-stage').value = b.stage;
+        if (typeof b.location === 'string' && $('b2b-new-location')) $('b2b-new-location').value = b.location;
+        if (typeof b.rate_or_retainer === 'string' && $('b2b-new-rate')) $('b2b-new-rate').value = b.rate_or_retainer;
+        if (typeof b.contact_name === 'string' && $('b2b-new-contact')) $('b2b-new-contact').value = b.contact_name;
+        if (typeof b.contact_channel === 'string' && $('b2b-new-channel')) $('b2b-new-channel').value = b.contact_channel;
+        if (typeof b.pitch_angle === 'string' && $('b2b-new-pitch')) $('b2b-new-pitch').value = b.pitch_angle;
+      }
+      if (typeof saved.sidebarCollapsed === 'boolean') state.sidebarCollapsed = saved.sidebarCollapsed;
       if (typeof saved.liveSyncEnabled === 'boolean') state.liveSyncEnabled = saved.liveSyncEnabled;
       if (typeof saved.scrollY === 'number' && Number.isFinite(saved.scrollY) && saved.scrollY > 0) {
         state.pendingRestoreScrollY = Math.round(saved.scrollY);
@@ -303,9 +372,43 @@
     const hashTab = parseTabFromHash();
     const savedTab = saved && VALID_TAB_SET.has(saved.activeTab) ? saved.activeTab : '';
     const initialTab = hashTab || savedTab || 'overview';
+    applySidebarUi();
     switchTab(initialTab, { skipHistory: true, skipSave: true });
     syncUrlHash(initialTab, false);
     updateLiveSyncUi();
+  }
+
+  function applySidebarUi() {
+    const shell = $('app-shell');
+    const collapseBtn = $('nav-collapse-toggle');
+    if (shell) shell.classList.toggle('is-sidebar-collapsed', Boolean(state.sidebarCollapsed));
+    if (collapseBtn) collapseBtn.setAttribute('aria-pressed', state.sidebarCollapsed ? 'true' : 'false');
+  }
+
+  function toggleSidebarCollapse() {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    applySidebarUi();
+    saveUiState();
+  }
+
+  function openMobileDrawer() {
+    state.mobileDrawerOpen = true;
+    const sidebar = $('app-sidebar');
+    const backdrop = $('nav-drawer-backdrop');
+    const toggleBtn = $('nav-drawer-toggle');
+    if (sidebar) sidebar.classList.add('is-open');
+    if (backdrop) backdrop.classList.remove('hidden');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeMobileDrawer() {
+    state.mobileDrawerOpen = false;
+    const sidebar = $('app-sidebar');
+    const backdrop = $('nav-drawer-backdrop');
+    const toggleBtn = $('nav-drawer-toggle');
+    if (sidebar) sidebar.classList.remove('is-open');
+    if (backdrop) backdrop.classList.add('hidden');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
   }
 
   function applyPendingScrollRestore() {
@@ -363,12 +466,14 @@
     state.liveSyncInFlight = true;
     const savedScrollY = window.scrollY;
     try {
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes] = await Promise.allSettled([
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes] = await Promise.allSettled([
         fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       ]);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
@@ -392,14 +497,24 @@
         state.candidateAnswers = answersRes.value.answers;
         state.candidateAnswersSummary = answersRes.value.summary || null;
       }
+      if (assessmentsRes.status === 'fulfilled' && assessmentsRes.value && Array.isArray(assessmentsRes.value.assessments)) {
+        state.assessments = assessmentsRes.value.assessments;
+        state.assessmentsSummary = assessmentsRes.value.summary || null;
+      }
+      if (b2bRes.status === 'fulfilled' && b2bRes.value && Array.isArray(b2bRes.value.leads)) {
+        state.b2bLeads = b2bRes.value.leads;
+        state.b2bSummary = b2bRes.value.summary || null;
+      }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
       populateDropdowns();
       populatePrepOpportunitySelect();
       renderHeaderAndKpis();
+      renderDeadlinesSection();
       renderCharts();
       renderLedger();
       renderContracts();
+      renderB2bCrmSection();
       renderThreadsView();
       renderAnswersView({ preserveInlineEditor: true });
 
@@ -409,6 +524,663 @@
     } catch (_) {
     } finally {
       state.liveSyncInFlight = false;
+    }
+  }
+
+  // --- Active Deadlines & Assessments + Dabney.moe B2B CRM -----------------
+  const ASSESSMENT_KIND_LABELS = {
+    ai_interview: 'AI Interview',
+    coding_oa: 'Coding OA',
+    recruiter_screen: 'Recruiter Screen',
+    technical_loop: 'Technical Loop',
+    take_home: 'Take-Home',
+    b2b_discovery: 'B2B Discovery',
+  };
+
+  const B2B_VERTICAL_LABELS = {
+    legal_ai: 'Legal AI',
+    boutique_law: 'Boutique Law',
+    gpu_compute: 'GPU / Compute',
+    healthcare_compliance: 'Healthcare Compliance',
+    rust_systems: 'Rust Systems',
+    other: 'Other',
+  };
+
+  const B2B_STAGE_LABELS = {
+    prospect: 'Prospect',
+    pitched: 'Pitched',
+    discovery: 'Discovery',
+    proposal: 'Proposal',
+    active_retainer: 'Active Retainer',
+    won: 'Won',
+    passed: 'Passed',
+  };
+
+  function showDeadlinesFeedback(message, isError) {
+    const el = $('deadlines-feedback');
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.classList.toggle('is-error', Boolean(isError));
+    el.classList.remove('hidden');
+  }
+
+  function showB2bFeedback(message, isError) {
+    const el = $('b2b-feedback');
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.classList.toggle('is-error', Boolean(isError));
+    el.classList.remove('hidden');
+  }
+
+  function formatRelativeCountdown(dueAt, status) {
+    const st = String(status || 'upcoming').toLowerCase();
+    if (st === 'completed') return { label: 'Completed', urgency: 'done' };
+    if (st === 'skipped') return { label: 'Skipped', urgency: 'done' };
+
+    const ts = Date.parse(String(dueAt || ''));
+    if (!Number.isFinite(ts)) {
+      return { label: String(dueAt || 'Scheduled'), urgency: 'upcoming' };
+    }
+
+    const diffMs = ts - Date.now();
+    const absHours = Math.floor(Math.abs(diffMs) / 3600000);
+    const absMins = Math.floor((Math.abs(diffMs) % 3600000) / 60000);
+    if (diffMs <= 0) {
+      const overdueStr = absHours >= 24
+        ? `${Math.floor(absHours / 24)}d ${absHours % 24}h`
+        : absHours > 0
+          ? `${absHours}h ${absMins}m`
+          : `${Math.max(1, absMins)}m`;
+      return { label: `Overdue ${overdueStr}`, urgency: 'urgent' };
+    }
+    if (absHours < 48) {
+      const rem = absHours > 0 ? `${absHours}h ${absMins}m` : `${Math.max(1, absMins)}m`;
+      return { label: `Due in ${rem} · URGENT`, urgency: 'urgent' };
+    }
+    const days = Math.floor(absHours / 24);
+    const remHours = absHours % 24;
+    return { label: `Due in ${days}d ${remHours}h`, urgency: 'upcoming' };
+  }
+
+  async function fetchAssessments() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/assessments', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.assessments = Array.isArray(body.assessments) ? body.assessments : [];
+      state.assessmentsSummary = body.summary || null;
+      renderDeadlinesSection();
+    } catch (_) {}
+  }
+
+  async function createAssessment() {
+    if (state.mode !== 'local_live') return;
+    const companyEl = $('assessment-new-company');
+    const titleEl = $('assessment-new-title');
+    const kindEl = $('assessment-new-kind');
+    const dueEl = $('assessment-new-due');
+    const durEl = $('assessment-new-duration');
+    const statusEl = $('assessment-new-status');
+    const urlEl = $('assessment-new-url');
+    const notesEl = $('assessment-new-notes');
+    const submitBtn = $('assessment-new-submit');
+
+    const company = companyEl ? companyEl.value.trim() : '';
+    const title = titleEl ? titleEl.value.trim() : '';
+    const kind = kindEl ? kindEl.value.trim() : 'ai_interview';
+    const rawDue = dueEl ? dueEl.value.trim() : '';
+    const durationMinutes = Math.max(5, Math.min(1440, Number(durEl?.value || 60) || 60));
+    const status = statusEl ? statusEl.value.trim() : 'upcoming';
+    const rawUrl = urlEl ? urlEl.value.trim() : '';
+    const prepNotes = notesEl ? notesEl.value.trim() : '';
+
+    if (!company) {
+      showDeadlinesFeedback('Company name is required.', true);
+      companyEl?.focus();
+      return;
+    }
+    if (!title) {
+      showDeadlinesFeedback('Assessment or interview title is required.', true);
+      titleEl?.focus();
+      return;
+    }
+    if (!rawDue) {
+      showDeadlinesFeedback('Due date and time are required.', true);
+      dueEl?.focus();
+      return;
+    }
+    if (rawUrl && !safeUrl(rawUrl)) {
+      showDeadlinesFeedback('URL must start with http:// or https://.', true);
+      urlEl?.focus();
+      return;
+    }
+
+    const parsedDue = new Date(rawDue);
+    const dueIso = Number.isFinite(parsedDue.getTime()) ? parsedDue.toISOString() : rawDue;
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch('/api/assessments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          company,
+          title,
+          kind,
+          due_at: dueIso,
+          duration_minutes: durationMinutes,
+          status,
+          url: rawUrl,
+          prep_notes: prepNotes,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      $('assessment-create-form')?.reset();
+      state.assessmentCreateOpen = false;
+      $('assessment-create-form')?.classList.add('hidden');
+      showDeadlinesFeedback(`Added deadline: ${company} — ${title}.`, false);
+      await fetchAssessments();
+    } catch (err) {
+      showDeadlinesFeedback(`Failed to add deadline: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Deadline';
+      }
+    }
+  }
+
+  async function markAssessmentCompleted(id, btn) {
+    if (state.mode !== 'local_live' || !id) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Updating…';
+    }
+    try {
+      const resp = await fetch(`/api/assessments/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      showDeadlinesFeedback(`Marked "${body.assessment?.title || id}" as completed.`, false);
+      await fetchAssessments();
+    } catch (err) {
+      showDeadlinesFeedback(`Failed to update deadline: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Mark Completed';
+      }
+    }
+  }
+
+  async function deleteAssessment(id, btn) {
+    if (state.mode !== 'local_live' || !id) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+    }
+    try {
+      const resp = await fetch(`/api/assessments/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      showDeadlinesFeedback(`Deleted deadline "${id}".`, false);
+      await fetchAssessments();
+    } catch (err) {
+      showDeadlinesFeedback(`Delete failed: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Delete';
+      }
+    }
+  }
+
+  function renderDeadlinesSection() {
+    const isLive = state.mode === 'local_live';
+    const addBtn = $('assessment-add-toggle');
+    const staticNote = $('deadlines-static-note');
+    const statUp = $('deadlines-stat-upcoming');
+    const statDone = $('deadlines-stat-completed');
+    const listEl = $('deadlines-list');
+
+    if (addBtn) addBtn.classList.toggle('hidden', !isLive);
+    if (staticNote) staticNote.classList.toggle('hidden', isLive);
+    if (!isLive) {
+      $('assessment-create-form')?.classList.add('hidden');
+    }
+
+    const items = Array.isArray(state.assessments) ? state.assessments : [];
+    const summary = state.assessmentsSummary || {
+      upcoming: items.filter((a) => ['upcoming', 'in_progress'].includes(String(a?.status || '').toLowerCase())).length,
+      completed: items.filter((a) => String(a?.status || '').toLowerCase() === 'completed').length,
+    };
+
+    if (statUp) statUp.textContent = `Upcoming: ${isLive ? ((summary.upcoming ?? 0) + (summary.in_progress ?? 0)) : 0}`;
+    if (statDone) statDone.textContent = `Completed: ${isLive ? (summary.completed ?? 0) : 0}`;
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    if (!isLive) return;
+
+    if (!items.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No active assessments or interview deadlines yet. Click "+ Add Deadline" to track one.')
+      );
+      return;
+    }
+
+    for (const a of items) {
+      if (!a || typeof a !== 'object') continue;
+      const st = String(a.status || 'upcoming').toLowerCase();
+      const cd = formatRelativeCountdown(a.due_at, st);
+      const cardCls = cd.urgency === 'urgent' ? 'is-urgent' : cd.urgency === 'done' ? 'is-done' : 'is-upcoming';
+      const badgeCls = cd.urgency === 'urgent' ? 'countdown-urgent' : cd.urgency === 'done' ? 'countdown-done' : 'countdown-ok';
+
+      const card = createEl('article', `deadline-card ${cardCls}`);
+      const top = document.createElement('div');
+
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', `${a.company || 'Company'} — ${a.title || ''}`));
+      head.appendChild(createEl('span', `policy-badge ${badgeCls}`, cd.label));
+      top.appendChild(head);
+
+      const meta = createEl('div', 'role-meta');
+      const kindLabel = ASSESSMENT_KIND_LABELS[a.kind] || a.kind || 'Assessment';
+      meta.appendChild(createEl('span', 'chip', kindLabel));
+      if (Number(a.duration_minutes || 0) > 0) {
+        meta.appendChild(createEl('span', 'chip tabular', `${a.duration_minutes}m`));
+      }
+      if (a.due_at) {
+        meta.appendChild(createEl('span', 'chip tabular', String(a.due_at).slice(0, 16).replace('T', ' ')));
+      }
+      const href = safeUrl(a.url);
+      if (href) {
+        const link = createEl('a', 'link-a', 'Open Portal');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        meta.appendChild(link);
+      }
+      top.appendChild(meta);
+
+      if (a.prep_notes && String(a.prep_notes).trim()) {
+        top.appendChild(createEl('div', 'vault-msg', a.prep_notes));
+      }
+      card.appendChild(top);
+
+      const footer = createEl('div', 'resume-card-footer');
+      footer.appendChild(createEl('span', 'card-desc', `Status: ${st.replace('_', ' ')}`));
+      const actions = createEl('div', 'inline-actions');
+      if (st !== 'completed') {
+        const doneBtn = createEl('button', 'btn btn-sm', 'Mark Completed');
+        doneBtn.type = 'button';
+        doneBtn.addEventListener('click', () => markAssessmentCompleted(a.id, doneBtn));
+        actions.appendChild(doneBtn);
+      }
+      const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => deleteAssessment(a.id, delBtn));
+      actions.appendChild(delBtn);
+      footer.appendChild(actions);
+      card.appendChild(footer);
+
+      listEl.appendChild(card);
+    }
+  }
+
+  async function fetchB2bLeads() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/b2b-leads', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.b2bLeads = Array.isArray(body.leads) ? body.leads : [];
+      state.b2bSummary = body.summary || null;
+      renderB2bCrmSection();
+    } catch (_) {}
+  }
+
+  async function createB2bLead() {
+    if (state.mode !== 'local_live') return;
+    const orgEl = $('b2b-new-org');
+    const vertEl = $('b2b-new-vertical');
+    const stageEl = $('b2b-new-stage');
+    const locEl = $('b2b-new-location');
+    const rateEl = $('b2b-new-rate');
+    const contactEl = $('b2b-new-contact');
+    const channelEl = $('b2b-new-channel');
+    const pitchEl = $('b2b-new-pitch');
+    const submitBtn = $('b2b-new-submit');
+
+    const organization = orgEl ? orgEl.value.trim() : '';
+    if (!organization) {
+      showB2bFeedback('Organization name is required.', true);
+      orgEl?.focus();
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+    }
+
+    try {
+      const resp = await fetch('/api/b2b-leads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          organization,
+          vertical: vertEl ? vertEl.value : 'rust_systems',
+          stage: stageEl ? stageEl.value : 'prospect',
+          location: locEl ? locEl.value.trim() : '',
+          rate_or_retainer: rateEl ? rateEl.value.trim() : '',
+          contact_name: contactEl ? contactEl.value.trim() : '',
+          contact_channel: channelEl ? channelEl.value.trim() : '',
+          pitch_angle: pitchEl ? pitchEl.value.trim() : '',
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      $('b2b-create-form')?.reset();
+      state.b2bCreateOpen = false;
+      $('b2b-create-form')?.classList.add('hidden');
+      saveUiState();
+      showB2bFeedback(`Saved B2B lead "${body.lead?.organization || organization}".`, false);
+      await fetchB2bLeads();
+    } catch (err) {
+      showB2bFeedback(`Failed to save B2B lead: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save B2B Lead';
+      }
+    }
+  }
+
+  async function updateB2bLeadStage(id, stage) {
+    if (state.mode !== 'local_live' || !id) return;
+    try {
+      const resp = await fetch(`/api/b2b-leads/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      showB2bFeedback(
+        `Updated "${body.lead?.organization || id}" stage to ${B2B_STAGE_LABELS[stage] || stage}.`,
+        false
+      );
+      await fetchB2bLeads();
+    } catch (err) {
+      showB2bFeedback(`Stage update failed: ${err.message || err}`, true);
+    }
+  }
+
+  async function draftB2bPitch(lead, btn) {
+    if (state.mode !== 'local_live' || !lead || !lead.id) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Drafting…';
+    }
+    try {
+      const resp = await fetch(`/api/b2b-leads/${encodeURIComponent(lead.id)}/draft-pitch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      state.b2bDraftsByLeadId.set(lead.id, {
+        subject: body.subject || '',
+        body: body.body || '',
+        requires_human_send: body.requires_human_send !== false,
+      });
+      showB2bFeedback(
+        `Generated human-gated B2B pitch draft for "${lead.organization}" (review & send manually — never auto-sent).`,
+        false
+      );
+      await fetchB2bLeads();
+    } catch (err) {
+      showB2bFeedback(`Pitch draft failed: ${err.message || err}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Draft B2B Pitch';
+      }
+    }
+  }
+
+  async function copyB2bDraft(subject, bodyText, btn) {
+    const text = subject ? `Subject: ${subject}\n\n${bodyText}` : String(bodyText || '');
+    if (!text.trim()) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (_) {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (copied) {
+      showB2bFeedback('Copied B2B pitch draft to clipboard (human-gated — review before sending).', false);
+      if (btn) {
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => {
+          if (btn) btn.textContent = 'Copy Draft';
+        }, 2000);
+      }
+    } else {
+      showB2bFeedback('Clipboard write was blocked by browser permissions.', true);
+    }
+  }
+
+  async function deleteB2bLead(id, btn) {
+    if (state.mode !== 'local_live' || !id) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+    }
+    try {
+      const resp = await fetch(`/api/b2b-leads/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+      state.b2bDraftsByLeadId.delete(id);
+      showB2bFeedback(`Deleted B2B lead "${id}".`, false);
+      await fetchB2bLeads();
+    } catch (err) {
+      showB2bFeedback(`Delete failed: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Delete';
+      }
+    }
+  }
+
+  function filteredB2bLeads() {
+    const f = state.b2bFilters;
+    const q = String(f.search || '').trim().toLowerCase();
+    return state.b2bLeads.filter((l) => {
+      if (!l || typeof l !== 'object') return false;
+      if (f.vertical && f.vertical !== 'all' && String(l.vertical || '').toLowerCase() !== f.vertical) {
+        return false;
+      }
+      if (f.stage && f.stage !== 'all' && String(l.stage || '').toLowerCase() !== f.stage) {
+        return false;
+      }
+      if (q) {
+        const blob = [l.organization, l.vertical, l.location, l.contact_name, l.contact_channel, l.rate_or_retainer, l.pitch_angle].join(' ').toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderB2bCrmSection() {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('b2b-static-notice');
+    const liveWrap = $('b2b-live-wrap');
+    const statTotal = $('b2b-stat-total');
+    const statPipe = $('b2b-stat-pipeline');
+    const statRet = $('b2b-stat-retainers');
+    const listEl = $('b2b-leads-list');
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+
+    const all = Array.isArray(state.b2bLeads) ? state.b2bLeads : [];
+    const summary = state.b2bSummary || {
+      total: all.length,
+      active_pipeline: all.filter((l) => ['prospect', 'pitched', 'discovery', 'proposal'].includes(String(l?.stage || '').toLowerCase())).length,
+      active_retainer: all.filter((l) => String(l?.stage || '').toLowerCase() === 'active_retainer').length,
+      won: all.filter((l) => String(l?.stage || '').toLowerCase() === 'won').length,
+    };
+
+    if (statTotal) statTotal.textContent = `Total Leads: ${isLive ? (summary.total ?? all.length) : 0}`;
+    if (statPipe) statPipe.textContent = `Active Pipeline: ${isLive ? (summary.active_pipeline ?? 0) : 0}`;
+    if (statRet) statRet.textContent = `Retainers / Won: ${isLive ? ((summary.active_retainer ?? 0) + (summary.won ?? 0)) : 0}`;
+
+    if (!isLive || !listEl) return;
+    listEl.replaceChildren();
+
+    const rows = filteredB2bLeads();
+    if (!rows.length) {
+      listEl.appendChild(
+        createEl('div', 'vault-item', 'No B2B leads match this filter. Click "+ Add B2B Lead" to track a consulting prospect.')
+      );
+      return;
+    }
+
+    for (const lead of rows) {
+      const card = createEl('article', 'answer-card');
+      const top = document.createElement('div');
+
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', lead.organization || lead.id));
+      const badges = createEl('div', 'role-meta');
+      badges.appendChild(
+        createEl('span', 'b2b-vertical-badge', B2B_VERTICAL_LABELS[lead.vertical] || lead.vertical || 'Other')
+      );
+      if (lead.rate_or_retainer) {
+        badges.appendChild(createEl('span', 'b2b-rate-pill', lead.rate_or_retainer));
+      }
+      head.appendChild(badges);
+      top.appendChild(head);
+
+      const meta = createEl('div', 'role-meta');
+      if (lead.location) meta.appendChild(createEl('span', 'chip', lead.location));
+      if (lead.contact_name) meta.appendChild(createEl('span', 'chip', lead.contact_name));
+      if (lead.contact_channel) {
+        const href = safeUrl(lead.contact_channel);
+        if (href) {
+          const link = createEl('a', 'link-a', 'Contact Link');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          meta.appendChild(link);
+        } else {
+          meta.appendChild(createEl('span', 'chip', lead.contact_channel));
+        }
+      }
+      if (meta.childNodes.length) top.appendChild(meta);
+
+      if (lead.pitch_angle && String(lead.pitch_angle).trim()) {
+        top.appendChild(createEl('div', 'vault-msg', `Pitch Angle: ${lead.pitch_angle}`));
+      }
+
+      const cachedDraft = state.b2bDraftsByLeadId.get(lead.id);
+      const draftBody = cachedDraft?.body || lead.last_draft || '';
+      const draftSubject = cachedDraft?.subject || '';
+      if (draftBody && String(draftBody).trim()) {
+        const draftBox = createEl('div', 'b2b-draft-panel');
+        const draftHead = createEl('div', 'vault-item-head');
+        draftHead.appendChild(
+          createEl('span', 'safety-pill-amber', 'Human-Gated — Review & Send Manually (Never Auto-Sent)')
+        );
+        const copyBtn = createEl('button', 'btn btn-sm', 'Copy Draft');
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', () => copyB2bDraft(draftSubject, draftBody, copyBtn));
+        draftHead.appendChild(copyBtn);
+        draftBox.appendChild(draftHead);
+        if (draftSubject) {
+          draftBox.appendChild(createEl('div', 'card-desc', `Subject: ${draftSubject}`));
+        }
+        draftBox.appendChild(createEl('pre', 'prep-markdown', draftBody));
+        top.appendChild(draftBox);
+      }
+
+      card.appendChild(top);
+
+      const footer = createEl('div', 'resume-card-footer');
+      const stageSel = createEl('select', 'b2b-stage-select');
+      stageSel.setAttribute('aria-label', `Stage for ${lead.organization || lead.id}`);
+      for (const [k, label] of Object.entries(B2B_STAGE_LABELS)) {
+        const opt = createEl('option', '', label);
+        opt.value = k;
+        stageSel.appendChild(opt);
+      }
+      stageSel.value = B2B_STAGE_LABELS[lead.stage] ? lead.stage : 'prospect';
+      stageSel.addEventListener('change', () => updateB2bLeadStage(lead.id, stageSel.value));
+      footer.appendChild(stageSel);
+
+      const actions = createEl('div', 'inline-actions');
+      const draftBtn = createEl('button', 'btn btn-primary btn-sm', 'Draft B2B Pitch');
+      draftBtn.type = 'button';
+      draftBtn.addEventListener('click', () => draftB2bPitch(lead, draftBtn));
+      actions.appendChild(draftBtn);
+
+      const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => deleteB2bLead(lead.id, delBtn));
+      actions.appendChild(delBtn);
+
+      footer.appendChild(actions);
+      card.appendChild(footer);
+
+      listEl.appendChild(card);
     }
   }
 
@@ -2416,13 +3188,15 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, practiceRes, swarmRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/resumes', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
@@ -2450,6 +3224,20 @@
     } else {
       state.candidateAnswers = [];
       state.candidateAnswersSummary = null;
+    }
+    if (assessmentsRes.status === 'fulfilled' && assessmentsRes.value && Array.isArray(assessmentsRes.value.assessments)) {
+      state.assessments = assessmentsRes.value.assessments;
+      state.assessmentsSummary = assessmentsRes.value.summary || null;
+    } else {
+      state.assessments = [];
+      state.assessmentsSummary = null;
+    }
+    if (b2bRes.status === 'fulfilled' && b2bRes.value && Array.isArray(b2bRes.value.leads)) {
+      state.b2bLeads = b2bRes.value.leads;
+      state.b2bSummary = b2bRes.value.summary || null;
+    } else {
+      state.b2bLeads = [];
+      state.b2bSummary = null;
     }
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
@@ -2525,9 +3313,11 @@
         'Unable to load ./data/applications.json. Serve this directory over HTTP (e.g., python3 -m http.server -d docs 8080) or run `hunt serve`.';
       banner.classList.remove('hidden');
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
+      renderDeadlinesSection();
       renderDiscoverView();
       renderResumesView();
       renderAnswersView();
+      renderB2bCrmSection();
       renderThreadsView();
       renderPrepView();
       renderPracticeView();
@@ -2740,12 +3530,14 @@
   // --- Rendering -----------------------------------------------------------
   function renderAll() {
     renderHeaderAndKpis();
+    renderDeadlinesSection();
     renderCharts();
     renderLedger();
     renderDiscoverView();
     renderResumesView();
     renderAnswersView();
     renderContracts();
+    renderB2bCrmSection();
     renderThreadsView();
     renderPrepView();
     renderPracticeView();
@@ -4076,6 +4868,11 @@
     $('kpi-submitted').textContent = String(sub);
     $('kpi-submitted-pct').textContent = `${pctPipeline}% of pipeline`;
     $('kpi-submitted-sub').textContent = `${t.uniqueCompaniesSubmitted} unique companies (${t.uniqueCompaniesTotal} total)`;
+    const topbarPill = $('topbar-campaign-pill');
+    if (topbarPill) {
+      topbarPill.textContent = `${sub} submitted`;
+      topbarPill.classList.remove('hidden');
+    }
 
     const interviews = Number(t.interviews || 0);
     const ivPill = $('kpi-interview-pill');
@@ -4680,6 +5477,11 @@
       const panel = $(`panel-${key}`);
       if (panel) panel.classList.toggle('hidden', key !== nextTab);
     }
+    const crumb = $('active-section-breadcrumb');
+    if (crumb) {
+      crumb.textContent = TAB_BREADCRUMBS[nextTab] || nextTab;
+    }
+    closeMobileDrawer();
     if (nextTab === 'browser') {
       loadBrowserScripts();
       scheduleBrowserViewport();
@@ -5062,6 +5864,74 @@
     });
 
     $('answers-copy-swarm').addEventListener('click', copyVerifiedAnswersForSwarm);
+
+    // Responsive Grouped Sidebar Rail & Mobile Drawer controls
+    $('nav-collapse-toggle').addEventListener('click', toggleSidebarCollapse);
+    $('nav-drawer-toggle').addEventListener('click', () => {
+      if (state.mobileDrawerOpen) closeMobileDrawer();
+      else openMobileDrawer();
+    });
+    $('nav-drawer-close').addEventListener('click', closeMobileDrawer);
+    $('nav-drawer-backdrop').addEventListener('click', closeMobileDrawer);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.mobileDrawerOpen) {
+        closeMobileDrawer();
+      }
+    });
+
+    // Active Deadlines & Assessments controls
+    $('assessment-add-toggle').addEventListener('click', () => {
+      state.assessmentCreateOpen = !state.assessmentCreateOpen;
+      $('assessment-create-form')?.classList.toggle('hidden', !state.assessmentCreateOpen);
+      if (state.assessmentCreateOpen) $('assessment-new-company')?.focus();
+    });
+    $('assessment-new-cancel').addEventListener('click', () => {
+      state.assessmentCreateOpen = false;
+      $('assessment-create-form')?.classList.add('hidden');
+    });
+    $('assessment-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      createAssessment();
+    });
+
+    // Interactive Dabney.moe B2B CRM controls
+    $('b2b-search').addEventListener('input', (e) => {
+      state.b2bFilters.search = e.target.value;
+      scheduleSaveUiState();
+      renderB2bCrmSection();
+    });
+    $('b2b-vertical-filter').addEventListener('change', (e) => {
+      state.b2bFilters.vertical = e.target.value || 'all';
+      saveUiState();
+      renderB2bCrmSection();
+    });
+    $('b2b-stage-filter').addEventListener('change', (e) => {
+      state.b2bFilters.stage = e.target.value || 'all';
+      saveUiState();
+      renderB2bCrmSection();
+    });
+    $('b2b-add-toggle').addEventListener('click', () => {
+      state.b2bCreateOpen = !state.b2bCreateOpen;
+      $('b2b-create-form')?.classList.toggle('hidden', !state.b2bCreateOpen);
+      saveUiState();
+      if (state.b2bCreateOpen) $('b2b-new-org')?.focus();
+    });
+    $('b2b-new-cancel').addEventListener('click', () => {
+      state.b2bCreateOpen = false;
+      $('b2b-create-form')?.classList.add('hidden');
+      saveUiState();
+    });
+    for (const b2bFieldId of ['b2b-new-org', 'b2b-new-vertical', 'b2b-new-stage', 'b2b-new-location', 'b2b-new-rate', 'b2b-new-contact', 'b2b-new-channel', 'b2b-new-pitch']) {
+      const el = $(b2bFieldId);
+      if (el) {
+        const evt = el.tagName === 'SELECT' ? 'change' : 'input';
+        el.addEventListener(evt, () => scheduleSaveUiState());
+      }
+    }
+    $('b2b-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      createB2bLead();
+    });
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {

@@ -20,11 +20,13 @@ pub use pii::{
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
 pub use sqlite::{
-    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, BrowserScript, BrowserScriptFilter,
-    BrowserScriptLanguage, CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport,
-    ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
-    PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
-    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
+    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, Assessment, AssessmentKind,
+    AssessmentPatch, AssessmentStatus, AssessmentSummary, B2bLead, B2bLeadPatch, B2bLeadSummary,
+    B2bStage, B2bVertical, BrowserScript, BrowserScriptFilter, BrowserScriptLanguage,
+    CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport, ImprovementTargetArea,
+    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
+    PracticeProblem, PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage,
+    SwarmMessageRole, VaultSnapshotPayload,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
@@ -63,6 +65,14 @@ pub enum StoreError {
     AnswerNotFound(String),
     #[error("invalid candidate answer: {0}")]
     InvalidCandidateAnswer(String),
+    #[error("assessment not found: {0}")]
+    AssessmentNotFound(String),
+    #[error("invalid assessment: {0}")]
+    InvalidAssessment(String),
+    #[error("b2b lead not found: {0}")]
+    B2bLeadNotFound(String),
+    #[error("invalid b2b lead: {0}")]
+    InvalidB2bLead(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -954,5 +964,199 @@ mod tests {
         assert!(!stats.contains(sentinel));
         assert!(!apps.contains("candidate_answers"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assessments_and_b2b_leads_crud_ordering_validation_and_public_export_isolation() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        assert_eq!(store.schema_version().expect("schema version"), 2);
+
+        // 1. Assessments validation: reject unsafe URL and blank required fields
+        let bad_url = Assessment {
+            id: "bad-url".to_owned(),
+            company: "Helios Silicon".to_owned(),
+            title: "Coding OA".to_owned(),
+            kind: AssessmentKind::CodingOa,
+            due_at: "2026-12-16T18:00:00Z".to_owned(),
+            duration_minutes: 90,
+            status: AssessmentStatus::Upcoming,
+            prep_notes: String::new(),
+            url: "javascript:alert(1)".to_owned(),
+            updated_at: String::new(),
+        };
+        assert!(matches!(
+            store.upsert_assessment(&bad_url),
+            Err(StoreError::InvalidAssessment(_))
+        ));
+
+        let assess_sentinel = "PRIVATE_ASSESSMENT_PREP_SENTINEL_7744";
+        let _ = store
+            .upsert_assessment(&Assessment {
+                id: "done-early".to_owned(),
+                company: "Cinder Storage".to_owned(),
+                title: "Initial Screen".to_owned(),
+                kind: AssessmentKind::RecruiterScreen,
+                due_at: "2026-12-14T15:00:00Z".to_owned(),
+                duration_minutes: 30,
+                status: AssessmentStatus::Completed,
+                prep_notes: format!("Completed notes {assess_sentinel}"),
+                url: String::new(),
+                updated_at: "2026-12-14T16:00:00Z".to_owned(),
+            })
+            .expect("insert completed");
+        let _ = store
+            .upsert_assessment(&Assessment {
+                id: "later-active".to_owned(),
+                company: "Veritas Genomics".to_owned(),
+                title: "Technical Loop".to_owned(),
+                kind: AssessmentKind::TechnicalLoop,
+                due_at: "2026-12-18T18:00:00Z".to_owned(),
+                duration_minutes: 120,
+                status: AssessmentStatus::Upcoming,
+                prep_notes: "Review TLA+".to_owned(),
+                url: "https://example.org/veritas".to_owned(),
+                updated_at: "2026-12-15T10:00:00Z".to_owned(),
+            })
+            .expect("insert later");
+        let _ = store
+            .upsert_assessment(&Assessment {
+                id: "soon-active".to_owned(),
+                company: "Helios Silicon".to_owned(),
+                title: "GPU Coding OA".to_owned(),
+                kind: AssessmentKind::CodingOa,
+                due_at: "2026-12-16T18:00:00Z".to_owned(),
+                duration_minutes: 90,
+                status: AssessmentStatus::InProgress,
+                prep_notes: "CUDA kernel drills".to_owned(),
+                url: "https://example.org/helios".to_owned(),
+                updated_at: "2026-12-15T10:00:00Z".to_owned(),
+            })
+            .expect("insert soon");
+
+        // Sorting: active soonest-first, then completed/skipped
+        let (assessments, a_summary) = store.list_assessments().expect("list assessments");
+        let ids: Vec<&str> = assessments.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["soon-active", "later-active", "done-early"]);
+        assert_eq!(a_summary.total, 3);
+        assert_eq!(a_summary.upcoming, 1);
+        assert_eq!(a_summary.in_progress, 1);
+        assert_eq!(a_summary.completed, 1);
+        assert_eq!(a_summary.skipped, 0);
+
+        let patched_a = store
+            .update_assessment(
+                "soon-active",
+                &AssessmentPatch {
+                    status: Some(AssessmentStatus::Completed),
+                    ..AssessmentPatch::default()
+                },
+            )
+            .expect("patch assessment");
+        assert_eq!(patched_a.status, AssessmentStatus::Completed);
+        store.delete_assessment("done-early").expect("delete");
+        assert!(matches!(
+            store.delete_assessment("done-early"),
+            Err(StoreError::AssessmentNotFound(_))
+        ));
+
+        // 2. B2B leads CRUD, filtering, summary, and validation
+        assert!(matches!(
+            store.upsert_b2b_lead(&B2bLead {
+                id: "blank".to_owned(),
+                organization: "   ".to_owned(),
+                vertical: B2bVertical::LegalAi,
+                location: String::new(),
+                contact_name: String::new(),
+                contact_channel: String::new(),
+                rate_or_retainer: String::new(),
+                stage: B2bStage::Prospect,
+                pitch_angle: String::new(),
+                last_draft: String::new(),
+                updated_at: String::new(),
+            }),
+            Err(StoreError::InvalidB2bLead(_))
+        ));
+
+        let b2b_sentinel = "PRIVATE_B2B_CONTACT_SENTINEL_8855";
+        let saved_lead = store
+            .upsert_b2b_lead(&B2bLead {
+                id: "lexforge-ai".to_owned(),
+                organization: "LexForge AI".to_owned(),
+                vertical: B2bVertical::LegalAi,
+                location: "New York, NY".to_owned(),
+                contact_name: format!("Partner {b2b_sentinel}"),
+                contact_channel: "LinkedIn DM".to_owned(),
+                rate_or_retainer: "$18k/mo".to_owned(),
+                stage: B2bStage::Discovery,
+                pitch_angle: "Rust citation verification".to_owned(),
+                last_draft: String::new(),
+                updated_at: "2026-12-15T10:00:00Z".to_owned(),
+            })
+            .expect("insert lead");
+        assert_eq!(saved_lead.id, "lexforge-ai");
+
+        let _ = store
+            .upsert_b2b_lead(&B2bLead {
+                id: "medguard-retainer".to_owned(),
+                organization: "MedGuard Clinical".to_owned(),
+                vertical: B2bVertical::HealthcareCompliance,
+                location: "US Remote".to_owned(),
+                contact_name: "Compliance Lead".to_owned(),
+                contact_channel: "Warm Intro".to_owned(),
+                rate_or_retainer: "$16k/mo".to_owned(),
+                stage: B2bStage::ActiveRetainer,
+                pitch_angle: "Zero-PHI proofs".to_owned(),
+                last_draft: String::new(),
+                updated_at: "2026-12-15T10:00:00Z".to_owned(),
+            })
+            .expect("insert retainer");
+
+        let (legal_leads, b_summary) = store
+            .list_b2b_leads(Some(B2bVertical::LegalAi), Some(B2bStage::Discovery))
+            .expect("filter leads");
+        assert_eq!(legal_leads.len(), 1);
+        assert_eq!(b_summary.total, 2);
+        assert_eq!(b_summary.active_pipeline, 1);
+        assert_eq!(b_summary.discovery, 1);
+        assert_eq!(b_summary.active_retainer, 1);
+
+        let updated_lead = store
+            .update_b2b_lead(
+                "lexforge-ai",
+                &B2bLeadPatch {
+                    stage: Some(B2bStage::Proposal),
+                    last_draft: Some("Draft body".to_owned()),
+                    ..B2bLeadPatch::default()
+                },
+            )
+            .expect("patch lead");
+        assert_eq!(updated_lead.stage, B2bStage::Proposal);
+        assert_eq!(updated_lead.last_draft, "Draft body");
+
+        // 3. Privacy invariant: public export NEVER includes assessments or b2b_leads
+        let dir = std::env::temp_dir().join(format!(
+            "hunt-store-b2b-privacy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        store
+            .export_public_snapshot(&dir, 100, "Campaign", "2026-12-15T00:00:00Z")
+            .expect("public export");
+        let apps = std::fs::read_to_string(dir.join("applications.json")).expect("apps");
+        let stats = std::fs::read_to_string(dir.join("stats.json")).expect("stats");
+        assert!(!apps.contains(assess_sentinel));
+        assert!(!stats.contains(assess_sentinel));
+        assert!(!apps.contains(b2b_sentinel));
+        assert!(!stats.contains(b2b_sentinel));
+        assert!(!apps.contains("LexForge AI"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        store.delete_b2b_lead("lexforge-ai").expect("delete lead");
+        assert!(matches!(
+            store.delete_b2b_lead("lexforge-ai"),
+            Err(StoreError::B2bLeadNotFound(_))
+        ));
     }
 }
