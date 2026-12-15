@@ -11,19 +11,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hunt_ats::{
-    discover_opportunities, AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport,
-    UreqTransport,
+    discover_opportunities, inspect_pdf_file, sha256_file, sha256_hex, verify_one_page_resume,
+    AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeArtifactReport,
+    ResumeGateError, UreqTransport, MIN_RESUME_EXTRACTED_CHARS,
 };
-use hunt_comms::{render_interview_pack_markdown, ReplyDispatcher};
+use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyDispatcher};
 use hunt_domain::{
-    slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel,
+    slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel, FactGraph,
     MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
 use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, TrackerLedgerFile};
 use serde_json::{json, Value};
 
-use crate::demo::demo_discovery_catalog;
+use crate::demo::{demo_discovery_catalog, demo_fact_graph, demo_resume_catalog};
 use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED_AT};
 
 static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -372,6 +373,18 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/opportunities/queue" && req.method == "POST" {
         return api_queue_opportunity(config, &req.body);
+    }
+
+    if raw_path == "/api/resumes" && req.method == "GET" {
+        return api_list_resumes(config);
+    }
+
+    if raw_path == "/api/resumes/verify" && req.method == "POST" {
+        return api_verify_resume(config, &req.body);
+    }
+
+    if raw_path == "/api/prep/generate" && req.method == "POST" {
+        return api_generate_prep_pack(config, &req.body);
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/threads/") {
@@ -1267,6 +1280,437 @@ fn build_opportunity_id(company_slug: &CompanySlug, req_id: &str) -> Result<Oppo
     }
     let candidate = format!("{company_slug}-{clean_suffix}");
     OpportunityId::parse(candidate).map_err(|err| err.to_string())
+}
+
+fn is_safe_resume_filename(filename: &str) -> bool {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+    {
+        return false;
+    }
+    if !trimmed.to_ascii_lowercase().ends_with(".pdf") {
+        return false;
+    }
+    let mut comps = Path::new(trimmed).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn resolve_live_resume_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("HUNT_RESUME_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            if let Ok(canon) = fs::canonicalize(trimmed) {
+                if canon.is_dir() {
+                    return Some(canon);
+                }
+            }
+        }
+    }
+    let sibling = Path::new("../Resume/tailored");
+    if let Ok(canon) = fs::canonicalize(sibling) {
+        if canon.is_dir() {
+            return Some(canon);
+        }
+    }
+    None
+}
+
+fn collect_resume_defects(report: &ResumeArtifactReport) -> Vec<String> {
+    let mut defects = Vec::new();
+    if report.page_count != 1 {
+        defects.push(format!(
+            "{} (exceeds 1-page hard gate)",
+            ResumeGateError::NotSinglePage {
+                found: report.page_count,
+            }
+        ));
+    }
+    if !report.dimensions.is_us_letter() {
+        defects.push(
+            ResumeGateError::NonLetterDimensions {
+                width: report.dimensions.width,
+                height: report.dimensions.height,
+            }
+            .to_string(),
+        );
+    }
+    if report.extracted_chars < MIN_RESUME_EXTRACTED_CHARS {
+        defects.push(
+            ResumeGateError::EmptyTextLayer {
+                extracted_chars: report.extracted_chars,
+            }
+            .to_string(),
+        );
+    }
+    if report.has_replacement_glyphs {
+        defects.push(ResumeGateError::CorruptedGlyphs.to_string());
+    }
+    if report.has_line_end_hyphenation {
+        defects.push(ResumeGateError::LineEndHyphenation.to_string());
+    }
+    defects
+}
+
+fn format_page_size(report: &ResumeArtifactReport) -> String {
+    let label = if report.dimensions.is_us_letter() {
+        "US Letter"
+    } else {
+        "Non-Letter"
+    };
+    format!(
+        "{}x{} pts ({label})",
+        report.dimensions.width, report.dimensions.height
+    )
+}
+
+fn resume_id_from_filename(filename: &str) -> String {
+    let stem = filename
+        .strip_suffix(".pdf")
+        .or_else(|| filename.strip_suffix(".PDF"))
+        .unwrap_or(filename);
+    let mut out = String::with_capacity(stem.len());
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "resume".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn evaluate_live_resume_file(filename: &str, canonical_pdf: &Path) -> Value {
+    match inspect_pdf_file(canonical_pdf) {
+        Ok(inspection) => {
+            let gate_ok = verify_one_page_resume(&inspection.report).is_ok();
+            let defects = collect_resume_defects(&inspection.report);
+            json!({
+                "filename": filename,
+                "page_count": inspection.report.page_count,
+                "page_size": format_page_size(&inspection.report),
+                "sha256": inspection.sha256,
+                "status": if gate_ok { "pass" } else { "fail" },
+                "defects": defects,
+                "grounded_claims_only": true
+            })
+        }
+        Err(_) => {
+            let digest = sha256_file(canonical_pdf).unwrap_or_default();
+            json!({
+                "filename": filename,
+                "page_count": 0,
+                "page_size": "unreadable PDF",
+                "sha256": digest,
+                "status": "fail",
+                "defects": ["failed to inspect PDF structure (invalid PDF or pdfinfo/pdftotext unavailable)"],
+                "grounded_claims_only": true
+            })
+        }
+    }
+}
+
+fn api_list_resumes(config: &LocalServerConfig) -> HttpResponse {
+    if config.demo_info.is_some() {
+        let resumes: Vec<Value> = demo_resume_catalog()
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "filename": r.filename,
+                    "track": r.track,
+                    "page_count": r.page_count,
+                    "page_size": r.page_size,
+                    "sha256": r.sha256,
+                    "status": r.status,
+                    "defects": r.defects,
+                    "grounded_claims_only": true
+                })
+            })
+            .collect();
+        return HttpResponse::json_ok(&json!({
+            "mode": "demo",
+            "resumes": resumes
+        }));
+    }
+
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let opps = match store.list_opportunities() {
+        Ok(o) => o,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let mut tracked_by_file: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for opp in opps {
+        let name = opp.resume.trim();
+        if is_safe_resume_filename(name) {
+            tracked_by_file
+                .entry(name.to_owned())
+                .or_insert_with(|| opp.track.as_str().to_owned());
+        }
+    }
+
+    let resume_dir = resolve_live_resume_dir();
+    if let Some(ref dir) = resume_dir {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_file() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if is_safe_resume_filename(&name) {
+                            tracked_by_file
+                                .entry(name)
+                                .or_insert_with(|| "General".to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut resumes = Vec::with_capacity(tracked_by_file.len());
+    for (filename, track) in tracked_by_file {
+        let id = resume_id_from_filename(&filename);
+        if let Some(ref dir) = resume_dir {
+            let candidate = dir.join(&filename);
+            if let Ok(canonical_file) = fs::canonicalize(&candidate) {
+                if canonical_file.starts_with(dir) && canonical_file.is_file() {
+                    let mut verdict = evaluate_live_resume_file(&filename, &canonical_file);
+                    if let Some(obj) = verdict.as_object_mut() {
+                        obj.insert("id".to_owned(), json!(id));
+                        obj.insert("track".to_owned(), json!(track));
+                    }
+                    resumes.push(verdict);
+                    continue;
+                }
+            }
+        }
+        resumes.push(json!({
+            "id": id,
+            "filename": filename,
+            "track": track,
+            "page_count": 0,
+            "page_size": "unverified (PDF not on disk)",
+            "sha256": "",
+            "status": "fail",
+            "defects": ["PDF file not found in configured resume directory"],
+            "grounded_claims_only": true
+        }));
+    }
+
+    HttpResponse::json_ok(&json!({
+        "mode": "live",
+        "resumes": resumes
+    }))
+}
+
+fn api_verify_resume(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let filename = match required_non_empty_str(&parsed, "filename") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    if !is_safe_resume_filename(filename) {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "invalid resume filename: must be a single-segment .pdf filename without path separators or traversal",
+        );
+    }
+
+    let simulated_pages = parsed
+        .get("simulated_pages")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+
+    if config.demo_info.is_some() {
+        let catalog = demo_resume_catalog();
+        let matched = catalog.into_iter().find(|r| r.filename == filename);
+        if let Some(pages) = simulated_pages {
+            let sha = matched
+                .as_ref()
+                .map(|r| r.sha256.clone())
+                .unwrap_or_else(|| sha256_hex(filename.as_bytes()));
+            let (status, defects) = if pages == 1 {
+                ("pass", Vec::new())
+            } else {
+                (
+                    "fail",
+                    vec![format!(
+                        "resume must be strictly 1 page, found {pages} (exceeds 1-page hard gate)"
+                    )],
+                )
+            };
+            return HttpResponse::json_ok(&json!({
+                "filename": filename,
+                "page_count": pages,
+                "page_size": "612x792 pts (US Letter)",
+                "sha256": sha,
+                "status": status,
+                "defects": defects,
+                "grounded_claims_only": true
+            }));
+        }
+
+        let Some(entry) = matched else {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("demo resume '{filename}' not found"),
+            );
+        };
+        return HttpResponse::json_ok(&json!({
+            "filename": entry.filename,
+            "page_count": entry.page_count,
+            "page_size": entry.page_size,
+            "sha256": entry.sha256,
+            "status": entry.status,
+            "defects": entry.defects,
+            "grounded_claims_only": true
+        }));
+    }
+
+    let Some(resume_dir) = resolve_live_resume_dir() else {
+        return HttpResponse::json_error(
+            404,
+            "Not Found",
+            "no resume directory available (set HUNT_RESUME_DIR)",
+        );
+    };
+
+    let candidate = resume_dir.join(filename);
+    let Ok(canonical_file) = fs::canonicalize(&candidate) else {
+        return HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("resume '{filename}' not found"),
+        );
+    };
+    if !canonical_file.starts_with(&resume_dir) || !canonical_file.is_file() {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "resume path escapes allowed resume directory",
+        );
+    }
+
+    let verdict = evaluate_live_resume_file(filename, &canonical_file);
+    HttpResponse::json_ok(&verdict)
+}
+
+fn api_generate_prep_pack(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let opp_raw = match required_non_empty_str(&parsed, "opportunity_id") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let opp_id = match OpportunityId::parse(opp_raw) {
+        Ok(id) => id,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let opp = match store.get_opportunity(&opp_id) {
+        Ok(o) => o,
+        Err(StoreError::NotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("opportunity '{opp_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let (fact_graph, resume_sha256) = if config.demo_info.is_some() {
+        let demo_sha = demo_resume_catalog()
+            .into_iter()
+            .find(|r| r.filename == opp.resume.trim())
+            .map(|r| r.sha256)
+            .or_else(|| {
+                let r = opp.resume.trim();
+                (!r.is_empty()).then(|| sha256_hex(r.as_bytes()))
+            });
+        (demo_fact_graph(), demo_sha)
+    } else {
+        let live_sha = if is_safe_resume_filename(opp.resume.trim()) {
+            resolve_live_resume_dir().and_then(|dir| {
+                let candidate = dir.join(opp.resume.trim());
+                let canon = fs::canonicalize(&candidate).ok()?;
+                if canon.starts_with(&dir) && canon.is_file() {
+                    sha256_file(&canon).ok()
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        (FactGraph::default(), live_sha)
+    };
+
+    let jd_summary = if opp.notes.trim().is_empty() {
+        format!("{} ({}) — {}", opp.role, opp.track.as_str(), opp.location)
+    } else {
+        format!(
+            "{} ({}) — {}. Notes: {}",
+            opp.role,
+            opp.track.as_str(),
+            opp.location,
+            opp.notes.trim()
+        )
+    };
+
+    let pack = generate_interview_pack(&opp, resume_sha256.as_deref(), &jd_summary, &fact_graph);
+    if let Err(err) = store.upsert_interview_pack(&pack) {
+        return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+    }
+    let markdown = render_interview_pack_markdown(&pack, Some(&opp));
+
+    HttpResponse::json_ok(&json!({
+        "opportunity_id": opp.id,
+        "company": opp.company_name,
+        "role": opp.role,
+        "resume": opp.resume,
+        "track": opp.track.as_str(),
+        "generated_at": config.updated_at,
+        "pack": pack,
+        "markdown": markdown
+    }))
 }
 
 fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpResponse {

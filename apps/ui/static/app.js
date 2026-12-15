@@ -46,10 +46,13 @@
     liveContracts: null,
     liveThreads: [],
     livePrepPacks: [],
+    liveResumes: [],
+    liveResumesMode: '',
     discoverResults: [],
     discoverMode: '',
     discoverQueuedKeys: new Set(),
     selectedThreadId: '',
+    selectedPrepOpportunityId: '',
     stats: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
@@ -109,6 +112,22 @@
 
   function showThreadsFeedback(message, isError) {
     const feedback = $('threads-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  function showResumesFeedback(message, isError) {
+    const feedback = $('resumes-feedback');
+    if (!feedback) return;
+    feedback.textContent = String(message || '');
+    feedback.classList.toggle('is-error', Boolean(isError));
+    feedback.classList.remove('hidden');
+  }
+
+  function showPrepFeedback(message, isError) {
+    const feedback = $('prep-feedback');
     if (!feedback) return;
     feedback.textContent = String(message || '');
     feedback.classList.toggle('is-error', Boolean(isError));
@@ -288,12 +307,222 @@
         const resp = await fetch(`/api/prep/${encodeURIComponent(opp.id)}`, { cache: 'no-cache' });
         if (!resp.ok) return null;
         const data = await resp.json();
-        return { opportunity: opp, pack: data.pack || data, markdown: data.markdown || '' };
+        return {
+          opportunity_id: opp.id,
+          opportunity: opp,
+          pack: data.pack || data,
+          markdown: data.markdown || '',
+          generated_at: data.generated_at || '',
+        };
       })
     );
     return results
       .filter((r) => r.status === 'fulfilled' && r.value)
       .map((r) => r.value);
+  }
+
+  async function fetchLiveResumes() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/resumes', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.liveResumes = Array.isArray(body.resumes) ? body.resumes : [];
+      state.liveResumesMode = body.mode || (state.demoInfo?.demo ? 'demo' : 'live');
+      renderResumesView();
+    } catch (_) {}
+  }
+
+  async function verifyResumeGate(resume, btn) {
+    if (state.mode !== 'local_live' || !resume || !resume.filename) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Verifying…';
+    }
+
+    try {
+      const resp = await fetch('/api/resumes/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: resume.filename }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      const idx = state.liveResumes.findIndex((r) => r && r.filename === resume.filename);
+      const updated = {
+        ...resume,
+        filename: body.filename || resume.filename,
+        page_count: body.page_count ?? resume.page_count,
+        page_size: body.page_size || resume.page_size || '',
+        sha256: body.sha256 || resume.sha256 || '',
+        status: body.status || resume.status || 'fail',
+        defects: Array.isArray(body.defects) ? body.defects : [],
+      };
+      if (idx >= 0) {
+        state.liveResumes[idx] = updated;
+      } else {
+        state.liveResumes.push(updated);
+      }
+
+      const isPass = String(updated.status).toLowerCase() === 'pass';
+      const shortSha = updated.sha256 ? String(updated.sha256).slice(0, 12) : 'n/a';
+      if (isPass) {
+        showResumesFeedback(
+          `PASS: ${updated.filename} (${updated.page_count ?? 1} / 1 page, sha256 ${shortSha}) cleared the 1-page hard gate.`,
+          false
+        );
+      } else {
+        const defectText = updated.defects.length ? updated.defects.join('; ') : 'exceeds 1-page hard gate';
+        showResumesFeedback(
+          `BLOCKED: ${updated.filename} (${updated.page_count ?? '?'} pages) — ${defectText}.`,
+          true
+        );
+      }
+      renderResumesView();
+    } catch (err) {
+      showResumesFeedback(`Resume verification failed: ${err.message || err}`, true);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Re-Verify Gate';
+      }
+    }
+  }
+
+  async function generatePrepPack() {
+    if (state.mode !== 'local_live') {
+      showPrepFeedback('Live prep pack generation requires `hunt serve` or `hunt demo` locally.', true);
+      return;
+    }
+    const select = $('prep-opportunity-select');
+    const btn = $('prep-generate-btn');
+    const oppId = select ? select.value.trim() : '';
+    if (!oppId) {
+      showPrepFeedback('Select an opportunity before generating a prep pack.', true);
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Generating…';
+    }
+
+    try {
+      const resp = await fetch('/api/prep/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunity_id: oppId }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      }
+
+      const resolvedId = body.opportunity_id || oppId;
+      const existingOpp = state.applications.find((a) => a && a.id === resolvedId) || {};
+      const entry = {
+        opportunity_id: resolvedId,
+        opportunity: {
+          ...existingOpp,
+          id: resolvedId,
+          company: body.company || existingOpp.company || '',
+          role: body.role || existingOpp.role || '',
+          resume: body.resume || existingOpp.resume || '',
+          track: body.track || existingOpp.track || '',
+        },
+        pack: body.pack || {},
+        markdown: body.markdown || '',
+        generated_at: body.generated_at || '',
+      };
+
+      state.livePrepPacks = [
+        entry,
+        ...state.livePrepPacks.filter((p) => {
+          const pid = p?.opportunity_id || p?.opportunity?.id || p?.pack?.opportunity_id || p?.pack?.opportunityId || '';
+          return pid !== resolvedId;
+        }),
+      ];
+      state.selectedPrepOpportunityId = resolvedId;
+
+      const labelCompany = entry.opportunity.company || resolvedId;
+      const labelRole = entry.opportunity.role || '';
+      const labelResume = entry.opportunity.resume || entry.pack?.resume_artifact || entry.pack?.resumeArtifact || '';
+      showPrepFeedback(
+        `Generated fact-checked prep pack for ${labelCompany}${labelRole ? ` — ${labelRole}` : ''}${labelResume ? ` (bound to ${labelResume})` : ''}.`,
+        false
+      );
+      renderPrepView();
+    } catch (err) {
+      showPrepFeedback(`Prep pack generation failed: ${err.message || err}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Generate Fact-Checked Prep Pack';
+      }
+    }
+  }
+
+  function buildFallbackPrepMarkdown(entry) {
+    if (entry && typeof entry.markdown === 'string' && entry.markdown.trim()) {
+      return entry.markdown;
+    }
+    const pk = entry?.pack || entry || {};
+    const opp = entry?.opportunity || {};
+    const company = opp.company || pk.company_slug || pk.companySlug || 'Opportunity';
+    const role = opp.role || pk.opportunity_id || pk.opportunityId || '';
+    const resume = opp.resume || pk.resume_artifact || pk.resumeArtifact || 'Unassigned';
+    const jd = pk.jd_summary || pk.jdSummary || '';
+    const brief = pk.company_brief || pk.companyBrief || '';
+    const topics = Array.isArray(pk.prep_topics || pk.prepTopics) ? pk.prep_topics || pk.prepTopics : [];
+
+    const lines = [
+      `# Interview Prep Pack — ${company}${role ? ` (${role})` : ''}`,
+      '',
+      `- **Resume Artifact:** \`${resume}\``,
+    ];
+    if (opp.track) lines.push(`- **Track:** ${opp.track}`);
+    if (entry?.generated_at) lines.push(`- **Generated At:** ${entry.generated_at}`);
+    if (jd) {
+      lines.push('', '## Role Summary', '', jd);
+    }
+    if (brief) {
+      lines.push('', '## Company Brief', '', brief);
+    }
+    if (topics.length) {
+      lines.push('', '## Technical Prep Topics', '');
+      for (const topic of topics) {
+        lines.push(`- ${topic}`);
+      }
+    }
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  function downloadPrepMarkdown(entry) {
+    if (!entry) {
+      showPrepFeedback('No prep pack available to export yet. Generate a prep pack first.', true);
+      return;
+    }
+    const md = buildFallbackPrepMarkdown(entry);
+    const pk = entry.pack || {};
+    const opp = entry.opportunity || {};
+    const rawSlug = opp.id || entry.opportunity_id || pk.opportunity_id || pk.opportunityId || opp.company || 'prep-pack';
+    const safeSlug = String(rawSlug).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'prep-pack';
+    const filename = `huntos-prep-${safeSlug}.md`;
+
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    showPrepFeedback(`Downloaded ${filename} (${md.length} bytes).`, false);
   }
 
   async function refreshLiveThreads() {
@@ -411,6 +640,7 @@
     }
 
     populateDropdowns();
+    populatePrepOpportunitySelect();
     renderHeaderAndKpis();
     renderCharts();
     renderLedger();
@@ -659,11 +889,12 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, demoRes, vaultRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, demoRes, vaultRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/threads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/resumes', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
       fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
     ]);
@@ -676,6 +907,13 @@
     state.liveThreads = threadsRes.status === 'fulfilled' && Array.isArray(threadsRes.value)
       ? threadsRes.value
       : [];
+    if (resumesRes.status === 'fulfilled' && resumesRes.value) {
+      state.liveResumes = Array.isArray(resumesRes.value.resumes) ? resumesRes.value.resumes : [];
+      state.liveResumesMode = resumesRes.value.mode || '';
+    } else {
+      state.liveResumes = [];
+      state.liveResumesMode = '';
+    }
     state.demoInfo = demoRes.status === 'fulfilled' ? demoRes.value : null;
     if (vaultRes.status === 'fulfilled' && vaultRes.value) {
       state.vaultEnvelope = vaultRes.value;
@@ -736,7 +974,9 @@
       banner.classList.remove('hidden');
       $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
       renderDiscoverView();
+      renderResumesView();
       renderThreadsView();
+      renderPrepView();
       return;
     }
 
@@ -945,9 +1185,175 @@
     renderCharts();
     renderLedger();
     renderDiscoverView();
+    renderResumesView();
     renderContracts();
     renderThreadsView();
     renderPrepView();
+  }
+
+  function renderResumesView() {
+    const isLive = state.mode === 'local_live';
+    const isDemo = Boolean(state.demoInfo && state.demoInfo.demo);
+    const modePill = $('resumes-mode-pill');
+    const refreshBtn = $('resumes-refresh-btn');
+    const staticNote = $('resumes-static-note');
+    const summaryEl = $('resumes-summary');
+    const listEl = $('resumes-list');
+    const countPill = $('resumes-count-pill');
+
+    if (modePill) {
+      if (isLive) {
+        modePill.textContent = isDemo || state.liveResumesMode === 'demo' ? 'Demo 1-Page Gate' : 'Live PDF Gate';
+        modePill.className = 'pill pill-vault-unlocked tabular';
+      } else {
+        modePill.textContent = 'Static Mode';
+        modePill.className = 'pill tabular';
+      }
+    }
+    if (refreshBtn) refreshBtn.classList.toggle('hidden', !isLive);
+    if (staticNote) staticNote.classList.toggle('hidden', isLive);
+    if (!summaryEl || !listEl) return;
+
+    summaryEl.replaceChildren();
+    listEl.replaceChildren();
+
+    if (isLive) {
+      const resumes = Array.isArray(state.liveResumes) ? state.liveResumes : [];
+      const passCount = resumes.filter((r) => String(r?.status || '').toLowerCase() === 'pass').length;
+      const failCount = resumes.length - passCount;
+
+      if (countPill) {
+        countPill.textContent = String(resumes.length);
+        countPill.classList.toggle('hidden', resumes.length === 0);
+      }
+
+      summaryEl.appendChild(createEl('span', 'pill tabular', `Total Resumes: ${resumes.length}`));
+      summaryEl.appendChild(createEl('span', 'pill pill-vault-unlocked tabular', `Passed 1-Page Gate: ${passCount}`));
+      if (failCount > 0) {
+        summaryEl.appendChild(createEl('span', 'gate-badge gate-fail', `Blocked / Defects: ${failCount}`));
+      }
+
+      if (!resumes.length) {
+        const empty = createEl('div', 'vault-item', 'No tailored PDF resumes discovered yet. Click Refresh Gate after configuring resumes.');
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const r of resumes) {
+        if (!r || typeof r !== 'object') continue;
+        const isPass = String(r.status || '').toLowerCase() === 'pass';
+        const pages = Number(r.page_count ?? 0);
+        const defects = Array.isArray(r.defects) ? r.defects : [];
+
+        const card = createEl('article', `resume-card ${isPass ? 'is-pass' : 'is-fail'}`);
+        const top = document.createElement('div');
+
+        const head = createEl('div', 'resume-card-head');
+        head.appendChild(createEl('span', 'resume-filename', r.filename || r.id || 'resume.pdf'));
+        const badgeLabel = isPass
+          ? `${pages > 0 ? pages : 1} / 1 page · PASS`
+          : `${pages > 0 ? `${pages} pages — ` : ''}BLOCKED`;
+        head.appendChild(createEl('span', `gate-badge ${isPass ? 'gate-pass' : 'gate-fail'}`, badgeLabel));
+        top.appendChild(head);
+
+        const metaRow = createEl('div', 'resume-meta-row');
+        if (r.track) metaRow.appendChild(createEl('span', 'chip', r.track));
+        if (r.page_size) metaRow.appendChild(createEl('span', 'chip', r.page_size));
+        if (r.sha256) {
+          const shaChip = createEl('span', 'chip', `sha256:${String(r.sha256).slice(0, 12)}`);
+          shaChip.title = String(r.sha256);
+          metaRow.appendChild(shaChip);
+        }
+        if (r.grounded_claims_only === true) {
+          metaRow.appendChild(createEl('span', 'chip', 'Grounded Claims Only'));
+        }
+        top.appendChild(metaRow);
+
+        if (defects.length > 0) {
+          const ul = createEl('ul', 'resume-defects');
+          for (const d of defects) {
+            ul.appendChild(createEl('li', '', d));
+          }
+          top.appendChild(ul);
+        }
+
+        card.appendChild(top);
+
+        const footer = createEl('div', 'resume-card-footer');
+        footer.appendChild(
+          createEl(
+            'span',
+            'card-desc',
+            isPass ? '1-page Letter invariant verified' : 'Blocked by 1-page / provenance hard gate'
+          )
+        );
+        const verifyBtn = createEl('button', 'btn btn-sm', 'Re-Verify Gate');
+        verifyBtn.type = 'button';
+        verifyBtn.addEventListener('click', () => verifyResumeGate(r, verifyBtn));
+        footer.appendChild(verifyBtn);
+        card.appendChild(footer);
+
+        listEl.appendChild(card);
+      }
+      return;
+    }
+
+    // Static read-only mode: aggregate unique resume variants from applications.json
+    const map = new Map();
+    let appsWithResume = 0;
+    for (const app of state.applications) {
+      const name = String(app?.resume || '').trim();
+      if (!name) continue;
+      appsWithResume += 1;
+      if (!map.has(name)) {
+        map.set(name, { filename: name, count: 0, submitted: 0, tracks: new Set() });
+      }
+      const rec = map.get(name);
+      rec.count += 1;
+      if (app.status === 'submitted' || app.status === 'interview') rec.submitted += 1;
+      if (app.track) rec.tracks.add(app.track);
+    }
+
+    const variants = Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.filename.localeCompare(b.filename)
+    );
+
+    if (countPill) {
+      countPill.textContent = String(variants.length);
+      countPill.classList.toggle('hidden', variants.length === 0);
+    }
+
+    summaryEl.appendChild(createEl('span', 'pill tabular', `Unique Resume Variants: ${variants.length}`));
+    summaryEl.appendChild(createEl('span', 'pill tabular', `Tracked Applications With Resume: ${appsWithResume}`));
+
+    if (!variants.length) {
+      listEl.appendChild(createEl('div', 'vault-item', 'No tailored resume variants recorded in this static snapshot yet.'));
+      return;
+    }
+
+    for (const v of variants) {
+      const card = createEl('article', 'resume-card');
+      const head = createEl('div', 'resume-card-head');
+      head.appendChild(createEl('span', 'resume-filename', v.filename));
+      head.appendChild(
+        createEl('span', 'gate-badge gate-static', `${v.count} ${v.count === 1 ? 'application' : 'applications'}`)
+      );
+      card.appendChild(head);
+
+      const metaRow = createEl('div', 'resume-meta-row');
+      for (const t of Array.from(v.tracks).sort()) {
+        metaRow.appendChild(createEl('span', 'chip', t));
+      }
+      if (!v.tracks.size) metaRow.appendChild(createEl('span', 'chip', 'General Track'));
+      card.appendChild(metaRow);
+
+      const footer = createEl('div', 'resume-card-footer');
+      footer.appendChild(createEl('span', 'card-desc tabular', `${v.submitted} submitted / interviewing`));
+      footer.appendChild(createEl('span', 'chip', 'Static Snapshot'));
+      card.appendChild(footer);
+
+      listEl.appendChild(card);
+    }
   }
 
   function renderDiscoverView() {
@@ -1250,44 +1656,189 @@
     renderThreadComposer(threads);
   }
 
+  function getPrepPacksList() {
+    const isLive = state.mode === 'local_live';
+    const vaultData = state.vaultUnlockedData || {};
+    return isLive
+      ? state.livePrepPacks
+      : (vaultData.interview_packs || vaultData.interviewPacks || []).map((p) => ({
+          opportunity_id: p.opportunity_id || p.opportunityId || '',
+          pack: p,
+          markdown: p.markdown || '',
+          generated_at: p.generated_at || '',
+        }));
+  }
+
+  function findActivePrepEntry(packs) {
+    if (!Array.isArray(packs) || !packs.length) return null;
+    const selId = state.selectedPrepOpportunityId;
+    if (selId) {
+      const match = packs.find((entry) => {
+        const eid = entry?.opportunity_id || entry?.opportunity?.id || entry?.pack?.opportunity_id || entry?.pack?.opportunityId || '';
+        return eid === selId;
+      });
+      if (match) return match;
+    }
+    return packs[0];
+  }
+
+  function populatePrepOpportunitySelect() {
+    const select = $('prep-opportunity-select');
+    if (!select) return;
+
+    const priority = {
+      interview: 0,
+      submitted: 1,
+      ready_to_submit: 2,
+      action_needed: 3,
+      queued: 4,
+      already_applied_prior: 5,
+      declined: 6,
+    };
+
+    const candidates = state.applications
+      .filter((a) => a && a.id)
+      .slice()
+      .sort((a, b) => {
+        const pa = priority[a.status] ?? 99;
+        const pb = priority[b.status] ?? 99;
+        if (pa !== pb) return pa - pb;
+        return String(a.company || '').localeCompare(String(b.company || '')) || String(a.role || '').localeCompare(String(b.role || ''));
+      });
+
+    const seen = new Set(candidates.map((c) => c.id));
+    for (const entry of state.livePrepPacks) {
+      const eid = entry?.opportunity_id || entry?.opportunity?.id || '';
+      if (eid && !seen.has(eid)) {
+        seen.add(eid);
+        candidates.unshift({
+          id: eid,
+          company: entry.opportunity?.company || entry.pack?.company_slug || eid,
+          role: entry.opportunity?.role || '',
+          status: 'interview',
+          resume: entry.opportunity?.resume || entry.pack?.resume_artifact || '',
+        });
+      }
+    }
+
+    select.replaceChildren();
+    if (!candidates.length) {
+      const opt = createEl('option', '', 'No opportunities loaded yet');
+      opt.value = '';
+      select.appendChild(opt);
+      state.selectedPrepOpportunityId = '';
+      return;
+    }
+
+    for (const opp of candidates) {
+      const stLabel = (STATUS_META[opp.status]?.label || opp.status || 'Queued').toUpperCase();
+      const labelParts = [`[${stLabel}]`, opp.company || opp.id];
+      if (opp.role) labelParts.push(`— ${opp.role}`);
+      if (opp.resume) labelParts.push(`(${opp.resume})`);
+      const opt = createEl('option', '', labelParts.join(' '));
+      opt.value = opp.id;
+      select.appendChild(opt);
+    }
+
+    if (!state.selectedPrepOpportunityId || !seen.has(state.selectedPrepOpportunityId)) {
+      state.selectedPrepOpportunityId = candidates[0].id;
+    }
+    select.value = state.selectedPrepOpportunityId;
+  }
+
   function renderPrepView() {
     const listEl = $('live-prep-list');
     const countPill = $('prep-count-pill');
+    const genBtn = $('prep-generate-btn');
+    const exportBtn = $('prep-export-md-btn');
+    const staticNote = $('prep-static-note');
     const isLive = state.mode === 'local_live';
-    const vaultData = state.vaultUnlockedData || {};
-    const packs = isLive
-      ? state.livePrepPacks
-      : (vaultData.interview_packs || vaultData.interviewPacks || []).map((p) => ({ pack: p, markdown: '' }));
+    const packs = getPrepPacksList();
+
+    populatePrepOpportunitySelect();
+
+    if (staticNote) staticNote.classList.toggle('hidden', isLive);
+    if (genBtn) {
+      const hasOpp = Boolean($('prep-opportunity-select')?.value);
+      genBtn.disabled = !isLive || !hasOpp;
+      genBtn.title = isLive
+        ? 'Generate a fact-checked interview prep pack bound to this opportunity'
+        : 'Live prep pack generation requires hunt serve or hunt demo locally';
+    }
+
+    const activePack = findActivePrepEntry(packs);
+    if (exportBtn) {
+      exportBtn.disabled = !activePack;
+    }
 
     countPill.textContent = String(packs.length);
     countPill.classList.toggle('hidden', packs.length === 0);
 
+    listEl.replaceChildren();
+
     if (!packs.length) {
-      listEl.innerHTML = isLive
-        ? '<div class="vault-item">No interview prep packs stored for interviewing opportunities yet.</div>'
-        : '<div class="vault-item">Interview prep packs are available in local live mode (<code>hunt serve</code>) or after unlocking your Encrypted Vault.</div>';
+      const empty = createEl('div', 'vault-item');
+      if (isLive) {
+        empty.textContent = 'No interview prep packs generated yet. Select an opportunity above and click Generate Fact-Checked Prep Pack.';
+      } else {
+        empty.appendChild(document.createTextNode('Interview prep packs are available in local live mode ('));
+        empty.appendChild(createEl('code', '', 'hunt serve'));
+        empty.appendChild(document.createTextNode(') or after unlocking your Encrypted Vault.'));
+      }
+      listEl.appendChild(empty);
       return;
     }
 
-    listEl.innerHTML = packs
-      .map((entry) => {
-        const pk = entry.pack || entry;
-        const opp = entry.opportunity || {};
-        const topics = Array.isArray(pk.prep_topics || pk.prepTopics) ? pk.prep_topics || pk.prepTopics : [];
-        const md = entry.markdown || '';
-        return `
-          <article class="vault-item">
-            <div class="vault-item-head">
-              <span>${esc(opp.company || pk.company_slug || pk.companySlug || '')} — ${esc(opp.role || pk.opportunity_id || pk.opportunityId || '')}</span>
-              <span class="chip">${esc(pk.resume_artifact || pk.resumeArtifact || '')}</span>
-            </div>
-            <div>${esc(pk.jd_summary || pk.jdSummary || '')}</div>
-            ${pk.company_brief || pk.companyBrief ? `<div class="vault-msg">${esc(pk.company_brief || pk.companyBrief)}</div>` : ''}
-            <div class="vault-msg">${topics.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')}</div>
-            ${md ? `<pre class="prep-markdown">${esc(md)}</pre>` : ''}
-          </article>`;
-      })
-      .join('');
+    for (const entry of packs) {
+      const pk = entry.pack || entry || {};
+      const opp = entry.opportunity || {};
+      const topics = Array.isArray(pk.prep_topics || pk.prepTopics) ? pk.prep_topics || pk.prepTopics : [];
+      const md = entry.markdown || '';
+      const titleCompany = opp.company || pk.company_slug || pk.companySlug || 'Opportunity';
+      const titleRole = opp.role || pk.opportunity_id || pk.opportunityId || entry.opportunity_id || '';
+      const resumeArt = opp.resume || pk.resume_artifact || pk.resumeArtifact || '';
+
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', `${titleCompany}${titleRole ? ` — ${titleRole}` : ''}`));
+
+      const actions = createEl('div', 'prep-card-actions');
+      if (resumeArt) actions.appendChild(createEl('span', 'chip', resumeArt));
+      if (opp.track) actions.appendChild(createEl('span', 'chip', opp.track));
+      if (entry.generated_at) actions.appendChild(createEl('span', 'chip', String(entry.generated_at).slice(0, 16).replace('T', ' ')));
+
+      const dlBtn = createEl('button', 'btn btn-sm', 'Download .md');
+      dlBtn.type = 'button';
+      dlBtn.addEventListener('click', () => downloadPrepMarkdown(entry));
+      actions.appendChild(dlBtn);
+
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      const jdSummary = pk.jd_summary || pk.jdSummary || '';
+      if (jdSummary) {
+        card.appendChild(createEl('div', '', jdSummary));
+      }
+
+      const brief = pk.company_brief || pk.companyBrief || '';
+      if (brief) {
+        card.appendChild(createEl('div', 'vault-msg', brief));
+      }
+
+      if (topics.length) {
+        const topicsWrap = createEl('div', 'vault-msg role-meta');
+        for (const topic of topics) {
+          topicsWrap.appendChild(createEl('span', 'chip', topic));
+        }
+        card.appendChild(topicsWrap);
+      }
+
+      if (md) {
+        card.appendChild(createEl('pre', 'prep-markdown', md));
+      }
+
+      listEl.appendChild(card);
+    }
   }
 
   function renderHeaderAndKpis() {
@@ -1783,7 +2334,7 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    for (const key of ['overview', 'ledger', 'discover', 'contracts', 'threads', 'prep', 'vault']) {
+    for (const key of ['overview', 'ledger', 'discover', 'resumes', 'contracts', 'threads', 'prep', 'vault']) {
       $(`panel-${key}`).classList.toggle('hidden', key !== tab);
     }
   }
@@ -1907,6 +2458,23 @@
     $('thread-draft-form').addEventListener('submit', (e) => {
       e.preventDefault();
       submitDraftReply();
+    });
+
+    $('resumes-refresh-btn').addEventListener('click', fetchLiveResumes);
+
+    $('prep-opportunity-select').addEventListener('change', (e) => {
+      state.selectedPrepOpportunityId = e.target.value || '';
+      const exportBtn = $('prep-export-md-btn');
+      if (exportBtn) {
+        exportBtn.disabled = !findActivePrepEntry(getPrepPacksList());
+      }
+    });
+
+    $('prep-generate-btn').addEventListener('click', generatePrepPack);
+
+    $('prep-export-md-btn').addEventListener('click', () => {
+      const entry = findActivePrepEntry(getPrepPacksList());
+      downloadPrepMarkdown(entry);
     });
 
     // Interactive Demo Tour Bar controls

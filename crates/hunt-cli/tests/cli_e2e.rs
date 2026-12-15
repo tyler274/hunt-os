@@ -2110,3 +2110,240 @@ fn hunt_demo_discover_queue_and_draft_reply_apis_enforce_policy_and_human_approv
 
     handle.shutdown();
 }
+
+#[test]
+fn hunt_resumes_gate_and_prep_generate_apis_enforce_one_page_and_traversal_safety() {
+    let tmp = TempDirGuard::new("hunt-cli-resumes-prep-api");
+    let ui_dir = tmp.path.join("ui");
+    let demo_db = tmp.path.join("demo.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir.clone()),
+        db_path: Some(demo_db.clone()),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = handle.addr();
+
+    // 1. GET /api/resumes in demo mode -> 4 deterministic zero-PII resumes (3 pass + 1 2-page fail)
+    let (s_list, b_list) =
+        tcp_http_request(addr, "GET /api/resumes HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_list, 200);
+    let list_json: serde_json::Value = serde_json::from_str(&b_list).expect("resumes json");
+    assert_eq!(list_json["mode"], serde_json::json!("demo"));
+    let resumes = list_json["resumes"].as_array().expect("resumes array");
+    assert_eq!(resumes.len(), 4);
+    let pass_count = resumes
+        .iter()
+        .filter(|r| r["status"] == serde_json::json!("pass"))
+        .count();
+    let fail_count = resumes
+        .iter()
+        .filter(|r| r["status"] == serde_json::json!("fail"))
+        .count();
+    assert_eq!(pass_count, 3);
+    assert_eq!(fail_count, 1);
+    let overflow = resumes
+        .iter()
+        .find(|r| r["filename"] == serde_json::json!("resume-demo-overflow-2page.pdf"))
+        .expect("overflow fixture");
+    assert_eq!(overflow["page_count"], serde_json::json!(2));
+    assert_eq!(overflow["grounded_claims_only"], serde_json::json!(true));
+    assert!(overflow["defects"][0]
+        .as_str()
+        .expect("defect")
+        .contains("exceeds 1-page hard gate"));
+
+    // 2a. POST /api/resumes/verify -> PASS for clean 1-page demo resume
+    let (s_v_pass, v_pass) = post_json_http(
+        addr,
+        "/api/resumes/verify",
+        &serde_json::json!({ "filename": "resume-demo-gpu-silicon.pdf" }),
+    );
+    assert_eq!(s_v_pass, 200);
+    assert_eq!(v_pass["status"], serde_json::json!("pass"));
+    assert_eq!(v_pass["page_count"], serde_json::json!(1));
+    assert!(v_pass["defects"].as_array().expect("arr").is_empty());
+    assert!(!v_pass["sha256"].as_str().expect("sha").is_empty());
+
+    // 2b. POST /api/resumes/verify -> FAIL for 2-page overflow sample AND simulated_pages > 1
+    let (s_v_fail, v_fail) = post_json_http(
+        addr,
+        "/api/resumes/verify",
+        &serde_json::json!({ "filename": "resume-demo-overflow-2page.pdf" }),
+    );
+    assert_eq!(s_v_fail, 200);
+    assert_eq!(v_fail["status"], serde_json::json!("fail"));
+    assert_eq!(v_fail["page_count"], serde_json::json!(2));
+    assert!(v_fail["defects"][0]
+        .as_str()
+        .expect("defect")
+        .contains("exceeds 1-page hard gate"));
+
+    let (s_v_sim, v_sim) = post_json_http(
+        addr,
+        "/api/resumes/verify",
+        &serde_json::json!({
+            "filename": "resume-demo-gpu-silicon.pdf",
+            "simulated_pages": 3
+        }),
+    );
+    assert_eq!(s_v_sim, 200);
+    assert_eq!(v_sim["status"], serde_json::json!("fail"));
+    assert_eq!(v_sim["page_count"], serde_json::json!(3));
+    assert!(v_sim["defects"][0]
+        .as_str()
+        .expect("defect")
+        .contains("exceeds 1-page hard gate"));
+
+    // 2c. POST /api/resumes/verify rejects path traversal & non-PDF filenames with 400
+    for bad_name in [
+        "../Cargo.toml",
+        "../../etc/passwd.pdf",
+        "subdir/resume.pdf",
+        "subdir\\resume.pdf",
+        "resume.txt",
+        ".hidden.pdf",
+        "   ",
+    ] {
+        let (s_bad, _) = post_json_http(
+            addr,
+            "/api/resumes/verify",
+            &serde_json::json!({ "filename": bad_name }),
+        );
+        assert_eq!(
+            s_bad, 400,
+            "filename {bad_name:?} must fail closed with 400"
+        );
+    }
+
+    let (s_v_404, _) = post_json_http(
+        addr,
+        "/api/resumes/verify",
+        &serde_json::json!({ "filename": "nonexistent-demo.pdf" }),
+    );
+    assert_eq!(s_v_404, 404);
+
+    // 3a. POST /api/prep/generate -> 400 on blank id, 404 on unknown opportunity
+    let (s_p_400, _) = post_json_http(
+        addr,
+        "/api/prep/generate",
+        &serde_json::json!({ "opportunity_id": "  " }),
+    );
+    assert_eq!(s_p_400, 400);
+
+    let (s_p_404, _) = post_json_http(
+        addr,
+        "/api/prep/generate",
+        &serde_json::json!({ "opportunity_id": "unknown-company-role-404" }),
+    );
+    assert_eq!(s_p_404, 404);
+
+    // 3b. POST /api/prep/generate builds & persists a fresh fact-grounded InterviewPack + Markdown
+    let (s_p_ok, p_ok) = post_json_http(
+        addr,
+        "/api/prep/generate",
+        &serde_json::json!({ "opportunity_id": "solstice-ml-agents-01" }),
+    );
+    assert_eq!(s_p_ok, 200);
+    assert_eq!(
+        p_ok["opportunity_id"],
+        serde_json::json!("solstice-ml-agents-01")
+    );
+    assert_eq!(p_ok["company"], serde_json::json!("Solstice ML"));
+    assert_eq!(
+        p_ok["role"],
+        serde_json::json!("Senior AI Agent Infrastructure Engineer")
+    );
+    assert_eq!(
+        p_ok["resume"],
+        serde_json::json!("resume-demo-ai-agents.pdf")
+    );
+    assert_eq!(p_ok["track"], serde_json::json!("AI Agents & ML"));
+    assert!(!p_ok["generated_at"].as_str().expect("ts").is_empty());
+    let md = p_ok["markdown"].as_str().expect("markdown");
+    assert!(md.starts_with("# Interview Prep Pack: Solstice ML"));
+    assert!(md.contains("resume-demo-ai-agents.pdf"));
+    assert!(md.contains("Coda Clinical Systems"));
+
+    // Confirm generated pack was persisted and is now served by GET /api/prep/<id>
+    let (s_get_prep, b_get_prep) = tcp_http_request(
+        addr,
+        "GET /api/prep/solstice-ml-agents-01 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_get_prep, 200);
+    assert!(b_get_prep.contains("Solstice ML"));
+
+    handle.shutdown();
+
+    // 4. Live mode (demo_info: None) scans unique tracked resumes & generates grounded packs
+    let live_db = tmp.path.join("live.db");
+    {
+        let mut store = SqliteStore::open(&live_db).expect("open live db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("acme-live-rust-01").expect("id"),
+            company_slug: CompanySlug::parse("acme-live").expect("slug"),
+            company_name: "Acme Live".to_owned(),
+            role: "Staff Rust Compiler Engineer".to_owned(),
+            req_id: "AC-101".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Staff".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-live-rust-systems.pdf".to_owned(),
+            url: "https://example.org/jobs/ac-101".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some("2026-12-14".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "LLVM lowering focus".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed live opp");
+    }
+
+    let live_handle = start_local_server(LocalServerConfig::new(live_db, Some(ui_dir), 0))
+        .expect("start live server");
+    let live_addr = live_handle.addr();
+
+    let (s_live_res, b_live_res) = tcp_http_request(
+        live_addr,
+        "GET /api/resumes HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_live_res, 200);
+    let live_res_json: serde_json::Value =
+        serde_json::from_str(&b_live_res).expect("live resumes json");
+    assert_eq!(live_res_json["mode"], serde_json::json!("live"));
+    assert!(live_res_json["resumes"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .any(|r| r["filename"] == serde_json::json!("resume-live-rust-systems.pdf")));
+
+    let (s_live_trav, _) = post_json_http(
+        live_addr,
+        "/api/resumes/verify",
+        &serde_json::json!({ "filename": "../Cargo.toml" }),
+    );
+    assert_eq!(s_live_trav, 400);
+
+    let (s_live_prep, live_prep) = post_json_http(
+        live_addr,
+        "/api/prep/generate",
+        &serde_json::json!({ "opportunity_id": "acme-live-rust-01" }),
+    );
+    assert_eq!(s_live_prep, 200);
+    assert_eq!(live_prep["company"], serde_json::json!("Acme Live"));
+    assert!(live_prep["markdown"]
+        .as_str()
+        .expect("md")
+        .contains("LLVM lowering focus"));
+
+    live_handle.shutdown();
+}

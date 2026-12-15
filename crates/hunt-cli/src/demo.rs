@@ -256,7 +256,7 @@ fn prepare_live_demo_config(opts: &DemoOptions) -> Result<LocalServerConfig, Cli
     Ok(config)
 }
 
-fn demo_fact_graph() -> FactGraph {
+pub(crate) fn demo_fact_graph() -> FactGraph {
     FactGraph {
         skills: vec![
             "Rust".to_owned(),
@@ -965,4 +965,67 @@ pub(crate) fn demo_discovery_catalog(
 
     catalog.truncate(limit);
     Ok(catalog)
+}
+
+/// Zero-PII resume artifact entry used by `GET /api/resumes` and `POST /api/resumes/verify`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DemoResumeGateEntry {
+    pub id: &'static str,
+    pub filename: &'static str,
+    pub track: &'static str,
+    pub page_count: u32,
+    pub page_size: &'static str,
+    pub sha256: String,
+    pub status: &'static str,
+    pub defects: Vec<String>,
+}
+
+/// Deterministic 4-resume zero-PII catalog for `--demo` mode:
+/// - 3 clean 1-page `PASS` resumes (GPU/Silicon, Rust/Systems, Healthcare/Genomics)
+/// - 1 synthetic 2-page overflow `FAIL` sample demonstrating the 1-page hard gate catching defects
+pub(crate) fn demo_resume_catalog() -> Vec<DemoResumeGateEntry> {
+    vec![
+        DemoResumeGateEntry {
+            id: "resume-demo-gpu-silicon",
+            filename: "resume-demo-gpu-silicon.pdf",
+            track: "GPU & Silicon",
+            page_count: 1,
+            page_size: "612x792 pts (US Letter)",
+            sha256: sha256_hex(b"demo-resume-gpu-silicon-v1"),
+            status: "pass",
+            defects: Vec::new(),
+        },
+        DemoResumeGateEntry {
+            id: "resume-demo-rust-systems",
+            filename: "resume-demo-rust-systems.pdf",
+            track: "Rust & Systems",
+            page_count: 1,
+            page_size: "612x792 pts (US Letter)",
+            sha256: sha256_hex(b"demo-resume-rust-systems-v1"),
+            status: "pass",
+            defects: Vec::new(),
+        },
+        DemoResumeGateEntry {
+            id: "resume-demo-health-ai",
+            filename: "resume-demo-health-ai.pdf",
+            track: "Healthcare & Genomics",
+            page_count: 1,
+            page_size: "612x792 pts (US Letter)",
+            sha256: sha256_hex(b"demo-resume-health-ai-v1"),
+            status: "pass",
+            defects: Vec::new(),
+        },
+        DemoResumeGateEntry {
+            id: "resume-demo-overflow-2page",
+            filename: "resume-demo-overflow-2page.pdf",
+            track: "AI Agents & ML",
+            page_count: 2,
+            page_size: "612x792 pts (US Letter)",
+            sha256: sha256_hex(b"demo-resume-overflow-2page-v1"),
+            status: "fail",
+            defects: vec![
+                "resume must be strictly 1 page, found 2 (exceeds 1-page hard gate)".to_owned(),
+            ],
+        },
+    ]
 }
