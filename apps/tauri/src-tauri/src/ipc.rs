@@ -3,14 +3,23 @@
 use std::env;
 use std::fs;
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use hunt_comms::{render_interview_pack_markdown, CommsError, ReplyDispatcher};
-use hunt_domain::{
-    ApplicationStatus, CompanySlug, DomainError, InterviewPack, Opportunity, OpportunityId,
-    PolicyViolation, RecruiterMessage, RecruiterThread, ReplyApprovalState, RoleTrack,
+use hunt_ats::{
+    inspect_pdf_file, verify_one_page_resume, ResumeArtifactReport, ResumeGateError,
+    ResumeVerificationError, MIN_RESUME_EXTRACTED_CHARS,
 };
-use hunt_store::{PipelineStats, SqliteStore, StoreError};
+use hunt_comms::{
+    generate_interview_pack, render_interview_pack_markdown, CommsError, ReplyDispatcher,
+};
+use hunt_domain::{
+    ApplicationStatus, CompanySlug, DomainError, FactGraph, InterviewPack, MessageDirection,
+    Opportunity, OpportunityId, PolicyViolation, RecruiterMessage, RecruiterThread,
+    ReplyApprovalState, RoleTrack,
+};
+use hunt_store::{today_iso_utc, PipelineStats, SqliteStore, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -19,6 +28,8 @@ use crate::sidecar::{
     SidecarError, SidecarLaunchSpec, SidecarStatusSnapshot, SidecarSupervisor,
     DEFAULT_TELEMETRY_CAPACITY,
 };
+
+static DESKTOP_DRAFT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const DEFAULT_DAILY_GOAL: u16 = 100;
 pub const DEFAULT_CAMPAIGN_NAME: &str = "Systems, GPU, AI Infra & Health-AI Job Search";
@@ -35,6 +46,8 @@ pub enum IpcError {
     Store(#[from] StoreError),
     #[error("communications error: {0}")]
     Comms(#[from] CommsError),
+    #[error("resume verification error: {0}")]
+    Resume(#[from] ResumeVerificationError),
     #[error("sidecar supervision error: {0}")]
     Sidecar(#[from] SidecarError),
     #[error("filesystem error for {path}: {source}")]
@@ -57,6 +70,7 @@ impl IpcError {
             Self::Store(StoreError::Policy(_)) => "POLICY_BLOCKED",
             Self::Store(_) => "STORE_ERROR",
             Self::Comms(_) => "COMMS_ERROR",
+            Self::Resume(_) => "RESUME_VERIFICATION_ERROR",
             Self::Sidecar(_) => "SIDECAR_ERROR",
             Self::Io { .. } => "IO_ERROR",
             Self::Json(_) => "JSON_ERROR",
@@ -155,6 +169,36 @@ pub struct PublishPagesParams {
     pub updated_at: Option<String>,
 }
 
+/// Result returned by `update_application_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateApplicationStatusPayload {
+    pub updated: bool,
+    pub application: Opportunity,
+}
+
+/// Result returned by `verify_resume_gate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeGatePayload {
+    pub filename: String,
+    pub page_count: u16,
+    pub page_size: String,
+    pub sha256: String,
+    pub status: String,
+    pub defects: Vec<String>,
+    pub grounded_claims_only: bool,
+}
+
+/// Result returned by `draft_thread_reply` (strictly locked to `ReplyApprovalState::Draft`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftReplyPayload {
+    pub thread_id: String,
+    pub message_id: String,
+    pub approval_state: String,
+    pub requires_explicit_human_approval: bool,
+    pub auto_send_blocked: bool,
+    pub message: RecruiterMessage,
+}
+
 /// Tagged IPC request enum matching Tauri v2 `invoke(command, payload)` semantics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", content = "payload", rename_all = "snake_case")]
@@ -173,9 +217,35 @@ pub enum IpcRequest {
     GetInterviewPack {
         opportunity_id: String,
     },
+    GenerateInterviewPack {
+        opportunity_id: String,
+        #[serde(default)]
+        resume_sha256: Option<String>,
+        #[serde(default)]
+        jd_summary: Option<String>,
+    },
+    UpdateApplicationStatus {
+        opportunity_id: String,
+        status: String,
+        #[serde(default)]
+        notes: Option<String>,
+        #[serde(default)]
+        applied_date: Option<String>,
+    },
+    VerifyResumeGate {
+        pdf_path: PathBuf,
+    },
     CheckPolicy {
         company_slug: String,
         opportunity_id: String,
+    },
+    DraftThreadReply {
+        thread_id: String,
+        body: String,
+        #[serde(default)]
+        subject: Option<String>,
+        #[serde(default)]
+        created_at: Option<String>,
     },
     ApproveReply {
         thread_id: String,
@@ -309,6 +379,177 @@ impl HuntDesktopHost {
         let opp = self.store.get_opportunity(&opp_id).ok();
         let markdown = render_interview_pack_markdown(&pack, opp.as_ref());
         Ok(InterviewPackPayload { pack, markdown })
+    }
+
+    /// Generates and persists a fresh fact-grounded `InterviewPack` bound strictly to the
+    /// opportunity's stored resume, company, role, track, and notes (zero fabricated metrics).
+    pub fn generate_interview_pack(
+        &mut self,
+        opportunity_id: &str,
+        resume_sha256: Option<&str>,
+        jd_summary: Option<&str>,
+    ) -> Result<InterviewPackPayload, IpcError> {
+        let opp_id = OpportunityId::parse(opportunity_id)?;
+        let opp = self.store.get_opportunity(&opp_id)?;
+        let summary = match jd_summary.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => explicit.to_owned(),
+            None if !opp.notes.trim().is_empty() => format!(
+                "{} ({}) — {}. Notes: {}",
+                opp.role,
+                opp.track.as_str(),
+                opp.location,
+                opp.notes.trim()
+            ),
+            None => format!("{} ({}) — {}", opp.role, opp.track.as_str(), opp.location),
+        };
+        let pack = generate_interview_pack(&opp, resume_sha256, &summary, &FactGraph::default());
+        self.store.upsert_interview_pack(&pack)?;
+        let markdown = render_interview_pack_markdown(&pack, Some(&opp));
+        Ok(InterviewPackPayload { pack, markdown })
+    }
+
+    /// Updates an opportunity's status & optional notes while enforcing the zero-PII guard and
+    /// preserving any already-set `applied_date`.
+    pub fn update_application_status(
+        &mut self,
+        opportunity_id: &str,
+        status_raw: &str,
+        notes: Option<&str>,
+        applied_date: Option<&str>,
+    ) -> Result<UpdateApplicationStatusPayload, IpcError> {
+        let opp_id = OpportunityId::parse(opportunity_id)?;
+        let next_status = parse_ipc_editable_status(status_raw)?;
+        let today = today_iso_utc();
+        let updated = self.store.update_application_status_and_notes(
+            &opp_id,
+            next_status,
+            notes,
+            applied_date,
+            &today,
+        )?;
+        Ok(UpdateApplicationStatusPayload {
+            updated: true,
+            application: updated,
+        })
+    }
+
+    /// Verifies a local `.pdf` resume artifact through the single-page US Letter ATS-clean gate.
+    pub fn verify_resume_gate(&self, pdf_path: &Path) -> Result<ResumeGatePayload, IpcError> {
+        if pdf_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(IpcError::InvalidArgument(
+                "pdf_path must not contain parent-directory traversal ('..')".to_owned(),
+            ));
+        }
+        let Some(filename) = pdf_path.file_name().and_then(|n| n.to_str()) else {
+            return Err(IpcError::InvalidArgument(
+                "pdf_path must name a .pdf file".to_owned(),
+            ));
+        };
+        if !filename.to_ascii_lowercase().ends_with(".pdf") {
+            return Err(IpcError::InvalidArgument(
+                "pdf_path must have a .pdf extension".to_owned(),
+            ));
+        }
+
+        let inspection = inspect_pdf_file(pdf_path)?;
+        let gate_ok = verify_one_page_resume(&inspection.report).is_ok();
+        let defects = collect_ipc_resume_defects(&inspection.report);
+        let page_size = format!(
+            "{}x{} pts ({})",
+            inspection.report.dimensions.width,
+            inspection.report.dimensions.height,
+            if inspection.report.dimensions.is_us_letter() {
+                "US Letter"
+            } else {
+                "Non-Letter"
+            }
+        );
+
+        Ok(ResumeGatePayload {
+            filename: filename.to_owned(),
+            page_count: inspection.report.page_count,
+            page_size,
+            sha256: inspection.sha256,
+            status: if gate_ok { "pass" } else { "fail" }.to_owned(),
+            defects,
+            grounded_claims_only: true,
+        })
+    }
+
+    /// Appends an outbound candidate draft strictly in `ReplyApprovalState::Draft`.
+    /// Never approves and never auto-sends outbound messages.
+    pub fn draft_thread_reply(
+        &mut self,
+        thread_id: &str,
+        body: &str,
+        subject: Option<&str>,
+        created_at: Option<&str>,
+    ) -> Result<DraftReplyPayload, IpcError> {
+        let trimmed_body = body.trim();
+        if trimmed_body.is_empty() {
+            return Err(IpcError::InvalidArgument(
+                "draft reply body must be non-empty".to_owned(),
+            ));
+        }
+
+        let thread = self.store.get_recruiter_thread(thread_id)?;
+        let resolved_subject = subject
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                thread
+                    .messages
+                    .iter()
+                    .rev()
+                    .find_map(|m| m.subject.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        if s.to_ascii_lowercase().starts_with("re:") {
+                            s.to_owned()
+                        } else {
+                            format!("Re: {s}")
+                        }
+                    })
+            });
+
+        let seq = DESKTOP_DRAFT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let message_id = format!("desktop-draft-{}-{seq}-{nanos}", thread.messages.len() + 1);
+        let timestamp = created_at
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_UPDATED_AT)
+            .to_owned();
+
+        let msg = RecruiterMessage {
+            id: message_id.clone(),
+            company_slug: thread.company_slug,
+            opportunity_id: thread.opportunity_id,
+            sender_label: "Candidate".to_owned(),
+            channel: thread.channel,
+            direction: MessageDirection::Outbound,
+            subject: resolved_subject,
+            body: trimmed_body.to_owned(),
+            timestamp,
+            approval_state: ReplyApprovalState::Draft,
+        };
+        self.store.append_recruiter_message(thread_id, &msg)?;
+
+        Ok(DraftReplyPayload {
+            thread_id: thread_id.to_owned(),
+            message_id,
+            approval_state: "draft".to_owned(),
+            requires_explicit_human_approval: true,
+            auto_send_blocked: true,
+            message: msg,
+        })
     }
 
     pub fn check_policy(
@@ -496,11 +737,46 @@ impl HuntDesktopHost {
             IpcRequest::GetInterviewPack { opportunity_id } => self
                 .get_interview_pack(&opportunity_id)
                 .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::GenerateInterviewPack {
+                opportunity_id,
+                resume_sha256,
+                jd_summary,
+            } => self
+                .generate_interview_pack(
+                    &opportunity_id,
+                    resume_sha256.as_deref(),
+                    jd_summary.as_deref(),
+                )
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::UpdateApplicationStatus {
+                opportunity_id,
+                status,
+                notes,
+                applied_date,
+            } => self
+                .update_application_status(
+                    &opportunity_id,
+                    &status,
+                    notes.as_deref(),
+                    applied_date.as_deref(),
+                )
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::VerifyResumeGate { pdf_path } => self
+                .verify_resume_gate(&pdf_path)
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
             IpcRequest::CheckPolicy {
                 company_slug,
                 opportunity_id,
             } => self
                 .check_policy(&company_slug, &opportunity_id)
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
+            IpcRequest::DraftThreadReply {
+                thread_id,
+                body,
+                subject,
+                created_at,
+            } => self
+                .draft_thread_reply(&thread_id, &body, subject.as_deref(), created_at.as_deref())
                 .and_then(|v| Ok(serde_json::to_value(v)?)),
             IpcRequest::ApproveReply {
                 thread_id,
@@ -567,4 +843,54 @@ impl HuntDesktopHost {
         }
         Ok(())
     }
+}
+
+fn parse_ipc_editable_status(raw: &str) -> Result<ApplicationStatus, IpcError> {
+    let trimmed = raw.trim();
+    if let Ok(status) = ApplicationStatus::parse_tracker_str(trimmed) {
+        return Ok(status);
+    }
+    match trimmed {
+        "offer" => Ok(ApplicationStatus::Interview),
+        "withdrawn" => Ok(ApplicationStatus::Declined),
+        other => Err(IpcError::InvalidArgument(format!(
+            "invalid status '{other}'; expected one of queued, ready_to_submit, action_needed, submitted, interview, already_applied_prior, offer, declined, withdrawn"
+        ))),
+    }
+}
+
+fn collect_ipc_resume_defects(report: &ResumeArtifactReport) -> Vec<String> {
+    let mut defects = Vec::new();
+    if report.page_count != 1 {
+        defects.push(format!(
+            "{} (exceeds 1-page hard gate)",
+            ResumeGateError::NotSinglePage {
+                found: report.page_count,
+            }
+        ));
+    }
+    if !report.dimensions.is_us_letter() {
+        defects.push(
+            ResumeGateError::NonLetterDimensions {
+                width: report.dimensions.width,
+                height: report.dimensions.height,
+            }
+            .to_string(),
+        );
+    }
+    if report.extracted_chars < MIN_RESUME_EXTRACTED_CHARS {
+        defects.push(
+            ResumeGateError::EmptyTextLayer {
+                extracted_chars: report.extracted_chars,
+            }
+            .to_string(),
+        );
+    }
+    if report.has_replacement_glyphs {
+        defects.push(ResumeGateError::CorruptedGlyphs.to_string());
+    }
+    if report.has_line_end_hyphenation {
+        defects.push(ResumeGateError::LineEndHyphenation.to_string());
+    }
+    defects
 }

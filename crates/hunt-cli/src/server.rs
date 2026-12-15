@@ -21,7 +21,10 @@ use hunt_domain::{
     MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
-use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, TrackerLedgerFile};
+use hunt_store::{
+    today_iso_utc, validate_no_pii, SqliteStore, StoreError, TrackerApplicationRow,
+    TrackerLedgerFile,
+};
 use serde_json::{json, Value};
 
 use crate::demo::{demo_discovery_catalog, demo_fact_graph, demo_resume_catalog};
@@ -346,6 +349,19 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/applications" && req.method == "GET" {
         return api_applications(config);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/applications/") {
+        if req.method == "PATCH" && !rest.is_empty() && !rest.contains('/') {
+            let id_raw = percent_decode(rest);
+            return api_update_application_status(config, &id_raw, &req.body);
+        }
+        if let Some(id_segment) = rest.strip_suffix("/status") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let id_raw = percent_decode(id_segment);
+                return api_update_application_status(config, &id_raw, &req.body);
+            }
+        }
     }
 
     if raw_path == "/api/contracts" && req.method == "GET" {
@@ -1711,6 +1727,107 @@ fn api_generate_prep_pack(config: &LocalServerConfig, body: &[u8]) -> HttpRespon
         "pack": pack,
         "markdown": markdown
     }))
+}
+
+fn parse_editable_status(raw: &str) -> Result<ApplicationStatus, String> {
+    let trimmed = raw.trim();
+    if let Ok(status) = ApplicationStatus::parse_tracker_str(trimmed) {
+        return Ok(status);
+    }
+    match trimmed {
+        "offer" => Ok(ApplicationStatus::Interview),
+        "withdrawn" => Ok(ApplicationStatus::Declined),
+        other => Err(format!(
+            "invalid status '{other}'; expected one of queued, ready_to_submit, action_needed, submitted, interview, already_applied_prior, offer, declined, withdrawn"
+        )),
+    }
+}
+
+fn api_update_application_status(
+    config: &LocalServerConfig,
+    id_raw: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let opp_id = match OpportunityId::parse(id_raw) {
+        Ok(id) => id,
+        Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+    };
+
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let status_raw = match required_non_empty_str(&parsed, "status") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let next_status = match parse_editable_status(status_raw) {
+        Ok(st) => st,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let notes = match parsed.get("notes") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if let Err(violation) = validate_no_pii("notes", s) {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    format!("notes rejected by zero-PII guard: {violation}"),
+                );
+            }
+            Some(s.as_str())
+        }
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'notes' must be a string");
+        }
+    };
+
+    let applied_date = match parsed.get("applied_date") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'applied_date' must be a YYYY-MM-DD string",
+            );
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let default_today = today_iso_utc();
+    match store.update_application_status_and_notes(
+        &opp_id,
+        next_status,
+        notes,
+        applied_date,
+        &default_today,
+    ) {
+        Ok(updated_opp) => HttpResponse::json_ok(&json!({
+            "updated": true,
+            "application": TrackerApplicationRow::from_opportunity(&updated_opp)
+        })),
+        Err(StoreError::NotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("application '{opp_id}' not found"),
+        ),
+        Err(StoreError::PiiDetected(violation)) => HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!("notes rejected by zero-PII guard: {violation}"),
+        ),
+        Err(StoreError::Backend(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
 }
 
 fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpResponse {

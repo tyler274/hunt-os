@@ -22,6 +22,36 @@ const AUTOMATED_BULK_LOCALS: &[&str] = &[
     "newsletter",
     "marketing",
 ];
+const CONSUMER_NOISE_LOCALS: &[&str] = &[
+    "order-update",
+    "ship-confirm",
+    "shipment-tracking",
+    "delivery",
+    "billing",
+    "receipts",
+    "statements",
+    "store-news",
+];
+const CONSUMER_NOISE_SUBJECT_PHRASES: &[&str] = &[
+    "whole foods",
+    "out for delivery",
+    "has shipped",
+    "package delivered",
+    "order confirmation",
+    "your order",
+    "tracking number",
+    "statement is now available",
+    "receipt for your purchase",
+];
+const CONSUMER_NOISE_BODY_PHRASES: &[&str] = &[
+    "out for delivery",
+    "has shipped",
+    "package delivered",
+    "order confirmation",
+    "tracking number",
+    "statement is now available",
+    "receipt for your purchase",
+];
 const GENERIC_ATS_RELAY_DOMAINS: &[&str] = &[
     "greenhouse.io",
     "greenhouse-mail.io",
@@ -226,8 +256,36 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             || from_local == LINKEDIN_INMAIL_LOCAL
             || reply_local == LINKEDIN_INMAIL_LOCAL);
 
+    let is_consumer_noise = !is_direct_linkedin_reply
+        && is_consumer_order_or_shipping_noise(
+            &from_local,
+            &from_domain,
+            &subject_lower,
+            &combined_lower,
+        );
+
     let is_digest_or_marketing = !is_direct_linkedin_reply
         && is_marketing_or_automated_digest(raw, &from_local, &subject_lower, &combined_lower);
+
+    // 0. Consumer e-commerce, shipping, billing, and order notifications MUST NEVER reconcile
+    //    against job applications (even from employers like amazon.com, apple.com, google.com),
+    //    never extract order/delivery numbers as ATS verification codes, and never spawn threads.
+    if is_consumer_noise {
+        return ClassifiedMessage {
+            event: EmailEvent::RecruiterOutreach {
+                channel: RecruiterChannel::InternalRecruiter,
+                summary: summary_text(raw),
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            linkedin_thread_url,
+            counterpart_label,
+            is_recruiter_thread: false,
+            is_automated_bulk: true,
+        };
+    }
 
     // 1. Greenhouse / ATS 8-character alphanumeric verification code
     if let Some(code) = extract_verification_code(&combined, &combined_lower) {
@@ -557,6 +615,58 @@ fn is_generic_ats_relay_domain(domain: &str) -> bool {
 fn is_unreplyable_ats_relay(from_domain: &str, reply_local: &str) -> bool {
     is_generic_ats_relay_domain(from_domain)
         && (reply_local.is_empty() || is_noreply_local(reply_local))
+}
+
+fn is_consumer_noise_local(from_local: &str) -> bool {
+    let base_local = from_local.split('+').next().unwrap_or(from_local).trim();
+    !base_local.is_empty() && CONSUMER_NOISE_LOCALS.contains(&base_local)
+}
+
+fn is_recruiting_domain(from_domain: &str) -> bool {
+    is_generic_ats_relay_domain(from_domain)
+        || from_domain.ends_with(".jobs")
+        || from_domain.starts_with("jobs.")
+        || from_domain.starts_with("careers.")
+        || from_domain.starts_with("recruiting.")
+        || from_domain.starts_with("talent.")
+}
+
+fn is_recruiting_subject(subject_lower: &str) -> bool {
+    subject_lower.contains("application")
+        || subject_lower.contains("applying")
+        || subject_lower.contains("interview")
+        || subject_lower.contains("opportunity")
+        || subject_lower.contains("recruiter")
+        || subject_lower.contains("recruiting")
+        || subject_lower.contains("candidate")
+        || subject_lower.contains("job offer")
+        || subject_lower.contains("assessment")
+}
+
+fn is_consumer_order_or_shipping_noise(
+    from_local: &str,
+    from_domain: &str,
+    subject_lower: &str,
+    combined_lower: &str,
+) -> bool {
+    if is_consumer_noise_local(from_local) {
+        return true;
+    }
+
+    if is_recruiting_domain(from_domain) || is_recruiting_subject(subject_lower) {
+        return false;
+    }
+
+    if CONSUMER_NOISE_SUBJECT_PHRASES
+        .iter()
+        .any(|phrase| subject_lower.contains(phrase))
+    {
+        return true;
+    }
+
+    CONSUMER_NOISE_BODY_PHRASES
+        .iter()
+        .any(|phrase| combined_lower.contains(phrase))
 }
 
 fn is_marketing_or_automated_digest(

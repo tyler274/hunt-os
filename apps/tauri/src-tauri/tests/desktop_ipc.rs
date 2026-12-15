@@ -470,6 +470,8 @@ fn desktop_binary_healthcheck_and_stdio_ipc_roundtrip() {
     for req in [
         json!({"command": "get_stats", "payload": {}}),
         json!({"command": "list_contracts"}),
+        json!({"command": "generate_interview_pack", "payload": {"opportunity_id": "nextdata-b2b-1"}}),
+        json!({"command": "draft_thread_reply", "payload": {"thread_id": "thread-acme-inmail", "body": "Checking in on scheduling options."}}),
         json!({"command": "sidecar_status"}),
     ] {
         writeln!(stdin, "{}", serde_json::to_string(&req).expect("json")).expect("write");
@@ -484,4 +486,205 @@ fn desktop_binary_healthcheck_and_stdio_ipc_roundtrip() {
     drop(stdin);
     let status = child.wait().expect("wait exit");
     assert!(status.success());
+}
+
+fn write_minimal_pdf(path: &PathBuf, page_count: usize, text_line: &str) {
+    let mut objects: Vec<String> = Vec::new();
+    let kids: Vec<String> = (0..page_count)
+        .map(|i| format!("{} 0 R", 4 + i * 2))
+        .collect();
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_owned());
+    objects.push(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        page_count
+    ));
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned());
+
+    for i in 0..page_count {
+        let content_obj_num = 5 + i * 2;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj_num} 0 R >>"
+        ));
+        let mut stream = String::from("BT /F1 10 Tf 36 740 Td ");
+        for (line_idx, chunk) in text_line.split('|').enumerate() {
+            if line_idx > 0 {
+                stream.push_str("0 -14 Td ");
+            }
+            stream.push_str(&format!("({chunk}) Tj "));
+        }
+        stream.push_str("ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (idx, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", idx + 1));
+    }
+    let xref_start = pdf.len();
+    pdf.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+    pdf.push_str("0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    fs::write(path, pdf.as_bytes()).expect("write minimal pdf");
+}
+
+#[test]
+fn desktop_ipc_parity_covers_status_editor_resume_gate_prep_generate_and_draft_reply() {
+    let tmp = TempDirGuard::new("hunt-desktop-ipc-parity");
+    let db_path = tmp.path.join("hunt.db");
+    seed_desktop_db(&db_path);
+
+    let mut host = HuntDesktopHost::open(Some(&db_path)).expect("open host");
+
+    // 1. update_application_status: queued -> submitted sets applied_date, submitted -> declined preserves it, PII blocked!
+    let pii_resp = host.handle_request(IpcRequest::UpdateApplicationStatus {
+        opportunity_id: "nextdata-b2b-1".to_owned(),
+        status: "submitted".to_owned(),
+        notes: Some(format!("Email {}@example.test", "candidate")),
+        applied_date: None,
+    });
+    assert!(!pii_resp.ok);
+    assert_eq!(pii_resp.error.expect("err").code, "PII_DETECTED");
+
+    let bad_status = host.handle_request(IpcRequest::UpdateApplicationStatus {
+        opportunity_id: "nextdata-b2b-1".to_owned(),
+        status: "bogus_state".to_owned(),
+        notes: None,
+        applied_date: None,
+    });
+    assert!(!bad_status.ok);
+    assert_eq!(bad_status.error.expect("err").code, "INVALID_ARGUMENT");
+
+    let sub_resp = host.handle_request(IpcRequest::UpdateApplicationStatus {
+        opportunity_id: "nextdata-b2b-1".to_owned(),
+        status: "submitted".to_owned(),
+        notes: Some("Submitted SOW proposal".to_owned()),
+        applied_date: Some("2026-12-15".to_owned()),
+    });
+    assert!(sub_resp.ok, "sub_resp: {sub_resp:?}");
+    let sub_data = sub_resp.data.expect("sub data");
+    assert_eq!(sub_data["updated"], json!(true));
+    assert_eq!(sub_data["application"]["status"], json!("submitted"));
+    assert_eq!(sub_data["application"]["applied_date"], json!("2026-12-15"));
+
+    let dec_resp = host.handle_request(IpcRequest::UpdateApplicationStatus {
+        opportunity_id: "nextdata-b2b-1".to_owned(),
+        status: "declined".to_owned(),
+        notes: Some("Scope paused for Q1".to_owned()),
+        applied_date: None,
+    });
+    assert!(dec_resp.ok);
+    let dec_data = dec_resp.data.expect("dec data");
+    assert_eq!(dec_data["application"]["status"], json!("declined"));
+    assert_eq!(
+        dec_data["application"]["applied_date"],
+        json!("2026-12-15"),
+        "applied_date must be preserved"
+    );
+
+    // 2. verify_resume_gate: PASS 1-page Letter PDF, FAIL 2-page overflow PDF, INVALID_ARGUMENT traversal
+    let clean_text = "Senior Rust Systems and GPU Compiler Engineer experienced in CUDA LLVM and Kani formal verification|\
+Built deterministic distributed storage engines Kubernetes schedulers and OpenTelemetry tracing pipelines|\
+Architected zero PHI clinical retrieval workflows TLA plus verified state machines and sandboxed CI runners|\
+Shipped low latency C++ and Rust kernel runtimes with reproducible Nix builds and strict zero warning gates|\
+Verified one page US Letter layout cleanly extracted by poppler pdftotext with zero broken hyphenation";
+    let pass_pdf = tmp.path.join("resume-clean-1page.pdf");
+    write_minimal_pdf(&pass_pdf, 1, clean_text);
+
+    let pass_resp = host.handle_request(IpcRequest::VerifyResumeGate { pdf_path: pass_pdf });
+    assert!(pass_resp.ok, "pass_resp: {pass_resp:?}");
+    let pass_data = pass_resp.data.expect("pass data");
+    assert_eq!(pass_data["status"], json!("pass"), "pass_data: {pass_data}");
+    assert_eq!(pass_data["page_count"], json!(1));
+    assert!(pass_data["defects"].as_array().expect("arr").is_empty());
+    assert!(!pass_data["sha256"].as_str().expect("sha").is_empty());
+
+    let fail_pdf = tmp.path.join("resume-overflow-2page.pdf");
+    write_minimal_pdf(&fail_pdf, 2, clean_text);
+    let fail_resp = host.handle_request(IpcRequest::VerifyResumeGate { pdf_path: fail_pdf });
+    assert!(fail_resp.ok, "fail_resp: {fail_resp:?}");
+    let fail_data = fail_resp.data.expect("fail data");
+    assert_eq!(fail_data["status"], json!("fail"));
+    assert_eq!(fail_data["page_count"], json!(2));
+    assert!(fail_data["defects"][0]
+        .as_str()
+        .expect("defect")
+        .contains("exceeds 1-page hard gate"));
+
+    let trav_resp = host.handle_request(IpcRequest::VerifyResumeGate {
+        pdf_path: PathBuf::from("../outside.pdf"),
+    });
+    assert!(!trav_resp.ok);
+    assert_eq!(trav_resp.error.expect("err").code, "INVALID_ARGUMENT");
+
+    // 3. generate_interview_pack: generates & persists grounded pack + Markdown; 404 on unknown
+    let gen_resp = host.handle_request(IpcRequest::GenerateInterviewPack {
+        opportunity_id: "nextdata-b2b-1".to_owned(),
+        resume_sha256: Some("deadbeef1234".to_owned()),
+        jd_summary: None,
+    });
+    assert!(gen_resp.ok, "gen_resp: {gen_resp:?}");
+    let gen_data = gen_resp.data.expect("gen data");
+    assert!(gen_data["markdown"]
+        .as_str()
+        .expect("md")
+        .contains("Nextdata"));
+    assert!(gen_data["markdown"]
+        .as_str()
+        .expect("md")
+        .contains("deadbeef1234"));
+
+    let gen_404 = host.handle_request(IpcRequest::GenerateInterviewPack {
+        opportunity_id: "missing-opp-999".to_owned(),
+        resume_sha256: None,
+        jd_summary: None,
+    });
+    assert!(!gen_404.ok);
+    assert_eq!(gen_404.error.expect("err").code, "NOT_FOUND");
+
+    // 4. draft_thread_reply: strictly locked to ReplyApprovalState::Draft, rejects blank & unknown
+    let blank_draft = host.handle_request(IpcRequest::DraftThreadReply {
+        thread_id: "thread-acme-inmail".to_owned(),
+        body: "   ".to_owned(),
+        subject: None,
+        created_at: None,
+    });
+    assert!(!blank_draft.ok);
+    assert_eq!(blank_draft.error.expect("err").code, "INVALID_ARGUMENT");
+
+    let missing_thread = host.handle_request(IpcRequest::DraftThreadReply {
+        thread_id: "thread-missing-404".to_owned(),
+        body: "Hello".to_owned(),
+        subject: None,
+        created_at: None,
+    });
+    assert!(!missing_thread.ok);
+    assert_eq!(missing_thread.error.expect("err").code, "NOT_FOUND");
+
+    let draft_resp = host.handle_request(IpcRequest::DraftThreadReply {
+        thread_id: "thread-acme-inmail".to_owned(),
+        body: "Happy to walk through Rust runtime and formal proofs on Thursday.".to_owned(),
+        subject: None,
+        created_at: Some("2026-12-15T12:00:00Z".to_owned()),
+    });
+    assert!(draft_resp.ok, "draft_resp: {draft_resp:?}");
+    let draft_data = draft_resp.data.expect("draft data");
+    assert_eq!(draft_data["approval_state"], json!("draft"));
+    assert_eq!(draft_data["requires_explicit_human_approval"], json!(true));
+    assert_eq!(draft_data["auto_send_blocked"], json!(true));
+    assert_eq!(
+        draft_data["message"]["approval_state"]["state"],
+        json!("draft")
+    );
 }

@@ -218,7 +218,9 @@
           </div>
           <div class="inline-actions">
             <button id="clear-filters-btn" class="btn btn-ghost hidden" type="button">Reset Filters</button>
-            <button id="export-csv-ledger" class="btn" type="button">Export Filtered CSV</button>
+            <button id="export-csv-ledger" class="btn hidden" type="button" aria-hidden="true">Export Filtered CSV</button>
+            <button id="ledger-export-csv-btn" class="btn btn-sm" type="button">Export Filtered CSV</button>
+            <button id="ledger-export-json-btn" class="btn btn-sm" type="button">Export Filtered JSON</button>
           </div>
         </div>
 
@@ -233,6 +235,48 @@
 
         <div id="status-pills" class="status-pills" role="tablist" aria-label="Filter by status"></div>
 
+        <div id="app-edit-feedback" class="vault-feedback hidden" role="status"></div>
+
+        <section id="app-editor-panel" class="app-editor-panel hidden" aria-label="Edit application status and notes">
+          <div class="app-editor-head">
+            <div class="app-editor-title">
+              <h3>Edit Application</h3>
+              <span id="app-edit-company" class="chip"></span>
+              <span id="app-edit-role" class="app-edit-role"></span>
+              <span id="app-edit-reqid" class="chip hidden"></span>
+            </div>
+            <span class="safety-pill-amber">Zero-PII Enforced</span>
+          </div>
+          <form id="app-edit-form" class="app-edit-form" novalidate>
+            <div class="app-edit-grid">
+              <div class="discover-field">
+                <label class="field-label" for="app-edit-status">Status</label>
+                <select id="app-edit-status" class="discover-select" aria-label="Application status">
+                  <option value="queued">Queued</option>
+                  <option value="ready_to_submit">Ready to Submit</option>
+                  <option value="action_needed">Action Needed</option>
+                  <option value="submitted">Submitted</option>
+                  <option value="interview">Interview</option>
+                  <option value="offer">Offer</option>
+                  <option value="declined">Declined</option>
+                  <option value="withdrawn">Withdrawn</option>
+                </select>
+              </div>
+              <div class="discover-field">
+                <label class="field-label" for="app-edit-notes">Notes</label>
+                <textarea id="app-edit-notes" class="draft-textarea app-edit-textarea" rows="3" placeholder="Track interview stage, recruiter handoff, or next action…"></textarea>
+              </div>
+            </div>
+            <div class="draft-actions">
+              <span class="card-desc">Zero-PII enforced — no personal emails/phones. Stored applied dates are preserved on status transitions.</span>
+              <div class="inline-actions">
+                <button id="app-edit-cancel-btn" class="btn" type="button">Cancel</button>
+                <button id="app-edit-save-btn" class="btn btn-primary" type="submit">Save Changes</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
         <div class="table-wrap">
           <table id="ledger-table">
             <thead>
@@ -246,6 +290,7 @@
                 <th data-sort="resume"><button type="button" class="th-btn">Resume <span class="sort-ind"></span></button></th>
                 <th data-sort="status"><button type="button" class="th-btn">Status <span class="sort-ind"></span></button></th>
                 <th class="col-link">Link</th>
+                <th id="ledger-col-edit" class="col-plain col-action hidden">Edit</th>
               </tr>
             </thead>
             <tbody id="ledger-tbody">

@@ -2347,3 +2347,183 @@ fn hunt_resumes_gate_and_prep_generate_apis_enforce_one_page_and_traversal_safet
 
     live_handle.shutdown();
 }
+
+fn http_json_with_method(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    payload: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::to_string(payload).expect("serialize request json");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let (status, resp_body) = tcp_http_request(addr, &req);
+    let parsed: serde_json::Value = serde_json::from_str(&resp_body).expect("valid JSON response");
+    (status, parsed)
+}
+
+#[test]
+fn hunt_patch_application_status_enforces_zero_pii_and_preserves_applied_date() {
+    let tmp = TempDirGuard::new("hunt-cli-patch-app");
+    let ui_dir = tmp.path.join("ui");
+    let db_path = tmp.path.join("hunt.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let queued = Opportunity {
+            id: OpportunityId::parse("anduril-queued-1").expect("id"),
+            company_slug: CompanySlug::parse("anduril").expect("slug"),
+            company_name: "Anduril".to_owned(),
+            role: "Senior Rust Systems Engineer".to_owned(),
+            req_id: "GH-5001".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/jobs/5001".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "Initial queue".to_owned(),
+        };
+        store.upsert_opportunity(&queued).expect("seed queued");
+    }
+
+    let handle = start_local_server(LocalServerConfig::new(db_path.clone(), Some(ui_dir), 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    // 1. 404 on unknown ID
+    let (s_404, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/does-not-exist-404",
+        &serde_json::json!({ "status": "submitted" }),
+    );
+    assert_eq!(s_404, 404);
+
+    // 2. 400 on invalid status
+    let (s_bad_status, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/anduril-queued-1",
+        &serde_json::json!({ "status": "not_a_real_status" }),
+    );
+    assert_eq!(s_bad_status, 400);
+
+    // 3. 400 on PII in notes (email and phone rejected before DB mutation!)
+    let pii_email_note = format!("Reach out to {}@example.test", "candidate");
+    let (s_pii_email, pii_email_body) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/anduril-queued-1",
+        &serde_json::json!({ "status": "submitted", "notes": pii_email_note }),
+    );
+    assert_eq!(s_pii_email, 400);
+    assert!(pii_email_body["error"]
+        .as_str()
+        .expect("err")
+        .contains("zero-PII"));
+
+    let (s_pii_phone, _) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/anduril-queued-1",
+        &serde_json::json!({ "status": "submitted", "notes": "Call 555-234-5678 asap" }),
+    );
+    assert_eq!(s_pii_phone, 400);
+
+    // Confirm status was NOT mutated when PII rejected
+    {
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let opp = store
+            .get_opportunity(&OpportunityId::parse("anduril-queued-1").expect("id"))
+            .expect("opp");
+        assert_eq!(opp.status, ApplicationStatus::Queued);
+        assert_eq!(opp.applied_date, None);
+    }
+
+    // 4. PATCH queued -> submitted auto-populates applied_date when blank
+    let (s_sub, sub_body) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/anduril-queued-1",
+        &serde_json::json!({
+            "status": "submitted",
+            "notes": "Submitted cleanly on Greenhouse"
+        }),
+    );
+    assert_eq!(s_sub, 200);
+    assert_eq!(sub_body["updated"], serde_json::json!(true));
+    assert_eq!(
+        sub_body["application"]["status"],
+        serde_json::json!("submitted")
+    );
+    assert_eq!(
+        sub_body["application"]["notes"],
+        serde_json::json!("Submitted cleanly on Greenhouse")
+    );
+    let populated_date = sub_body["application"]["appliedDate"]
+        .as_str()
+        .expect("appliedDate auto-populated")
+        .to_owned();
+    assert_eq!(populated_date.len(), 10);
+
+    // 5. PATCH submitted -> declined preserves existing applied_date and updates notes
+    let (s_dec, dec_body) = http_json_with_method(
+        addr,
+        "PATCH",
+        "/api/applications/anduril-queued-1",
+        &serde_json::json!({
+            "status": "declined",
+            "notes": "Position filled internally"
+        }),
+    );
+    assert_eq!(s_dec, 200);
+    assert_eq!(dec_body["updated"], serde_json::json!(true));
+    assert_eq!(
+        dec_body["application"]["status"],
+        serde_json::json!("declined")
+    );
+    assert_eq!(
+        dec_body["application"]["appliedDate"],
+        serde_json::json!(populated_date)
+    );
+    assert_eq!(
+        dec_body["application"]["notes"],
+        serde_json::json!("Position filled internally")
+    );
+
+    // 6. POST /api/applications/<id>/status alias works identically & preserves applied_date
+    let (s_alias, alias_body) = http_json_with_method(
+        addr,
+        "POST",
+        "/api/applications/anduril-queued-1/status",
+        &serde_json::json!({
+            "status": "interview",
+            "notes": "Recruiter reopened for adjacent systems team"
+        }),
+    );
+    assert_eq!(s_alias, 200);
+    assert_eq!(
+        alias_body["application"]["status"],
+        serde_json::json!("interview")
+    );
+    assert_eq!(
+        alias_body["application"]["appliedDate"],
+        serde_json::json!(populated_date)
+    );
+
+    handle.shutdown();
+}

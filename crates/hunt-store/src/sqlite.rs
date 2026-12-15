@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
@@ -14,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::encrypt_vault_json;
-use crate::pii::validate_public_opportunity;
+use crate::pii::{validate_public_opportunity, validate_public_text};
 use crate::tracker_io::{
     compute_pipeline_stats, ExportReport, ImportReport, PipelineStats, TrackerApplicationRow,
     TrackerLedgerFile, UpsertOutcome,
@@ -624,6 +625,71 @@ impl SqliteStore {
             }
         }
         opp.applied_date = original_applied_date;
+        self.upsert_opportunity(&opp)?;
+        Ok(opp)
+    }
+
+    /// Updates an opportunity's lifecycle `status`, optional `notes`, and optional `applied_date`
+    /// while strictly enforcing:
+    /// 1. Zero-PII invariant on `notes` (fails closed with `StoreError::PiiDetected` before write).
+    /// 2. `applied_date` preservation: an already-set `applied_date` is never wiped when
+    ///    transitioning to `interview`, `declined`, `submitted`, etc.
+    /// 3. When transitioning to `submitted` and `applied_date` is blank, populates the provided
+    ///    `applied_date` or `default_today_iso` (`YYYY-MM-DD`).
+    pub fn update_application_status_and_notes(
+        &mut self,
+        opp_id: &OpportunityId,
+        next_status: ApplicationStatus,
+        notes: Option<&str>,
+        applied_date: Option<&str>,
+        default_today_iso: &str,
+    ) -> Result<Opportunity, StoreError> {
+        if let Some(new_notes) = notes {
+            validate_public_text("notes", new_notes)?;
+        }
+
+        let mut opp = self.get_opportunity(opp_id)?;
+        let existing_date = opp
+            .applied_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let requested_date = applied_date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        if let Some(ref date_str) = requested_date {
+            if !is_valid_iso_date(date_str) {
+                return Err(StoreError::Backend(format!(
+                    "invalid applied_date '{date_str}': expected YYYY-MM-DD"
+                )));
+            }
+        }
+
+        opp.status = next_status;
+        if let Some(new_notes) = notes {
+            opp.notes = new_notes.trim().to_owned();
+        }
+
+        opp.applied_date = match existing_date {
+            Some(preserved) => Some(preserved),
+            None => match requested_date {
+                Some(explicit) => Some(explicit),
+                None if next_status == ApplicationStatus::Submitted => {
+                    let fallback = default_today_iso.trim();
+                    if is_valid_iso_date(fallback) {
+                        Some(fallback.to_owned())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            },
+        };
+
         self.upsert_opportunity(&opp)?;
         Ok(opp)
     }
@@ -1317,4 +1383,41 @@ fn sort_opportunities(apps: &mut [Opportunity]) {
             })
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+/// Returns today's UTC calendar date formatted as `YYYY-MM-DD` using stdlib only.
+pub fn today_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn is_valid_iso_date(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let digits_ok = b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit);
+    if !digits_ok {
+        return false;
+    }
+    let month = raw[5..7].parse::<u8>().unwrap_or(0);
+    let day = raw[8..10].parse::<u8>().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
