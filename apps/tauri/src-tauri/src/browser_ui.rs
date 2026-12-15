@@ -1,10 +1,8 @@
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use tauri::webview::WebviewBuilder;
-use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder,
-};
+use tauri::webview::{Color, WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl};
 use url::Url;
 
 use hunt_store::{BrowserScriptFilter, NewBrowserScript};
@@ -61,14 +59,6 @@ pub fn run_desktop_shell(db_path: Option<std::path::PathBuf>) -> Result<(), Stri
             browser_navigate,
             browser_set_viewport,
         ])
-        .setup(|app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("HuntOS — Reignbow Arbiter")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(360.0, 600.0)
-                .build()?;
-            Ok(())
-        })
         .run(tauri::generate_context!("../tauri.conf.json"))
         .map_err(|err| err.to_string())
 }
@@ -125,8 +115,8 @@ async fn browser_navigate(
         return Err("browser navigation accepts only http and https URLs".to_owned());
     }
     *session.url.lock().map_err(|err| err.to_string())? = Some(parsed.to_string());
-    reload_embedded_page(&app)?;
-    Ok(json!({ "url": parsed.to_string(), "injected": true }))
+    let shown = reload_embedded_page(&app)?;
+    Ok(json!({ "url": parsed.to_string(), "injected": shown }))
 }
 
 #[tauri::command]
@@ -146,11 +136,14 @@ async fn browser_set_viewport(
         width,
         height,
     };
-    reload_embedded_page(&app)?;
-    Ok(json!({ "visible": visible }))
+    let shown = reload_embedded_page(&app)?;
+    Ok(json!({ "visible": visible, "shown": shown }))
 }
 
-fn reload_embedded_page(app: &AppHandle) -> Result<(), String> {
+/// Returns whether a child webview is on screen. A stored URL with a hidden
+/// or zero-size viewport does not count: the shell placeholder is still what
+/// the person sees.
+fn reload_embedded_page(app: &AppHandle) -> Result<bool, String> {
     let session = app.state::<BrowserSession>();
     let url = session.url.lock().map_err(|err| err.to_string())?.clone();
     let viewport = session
@@ -162,13 +155,13 @@ fn reload_embedded_page(app: &AppHandle) -> Result<(), String> {
     let Some(url) = url else {
         close_browser(app)?;
         *session.loaded.lock().map_err(|err| err.to_string())? = None;
-        return Ok(());
+        return Ok(false);
     };
     if !show {
         if let Some(existing) = app.get_webview(BROWSER_LABEL) {
             existing.hide().map_err(|err| err.to_string())?;
         }
-        return Ok(());
+        return Ok(false);
     }
 
     let host = app.state::<Mutex<HuntDesktopHost>>();
@@ -196,7 +189,7 @@ fn reload_embedded_page(app: &AppHandle) -> Result<(), String> {
                 .set_size(LogicalSize::new(viewport.width, viewport.height))
                 .map_err(|err| err.to_string())?;
             existing.show().map_err(|err| err.to_string())?;
-            return Ok(());
+            return Ok(true);
         }
     }
 
@@ -207,6 +200,7 @@ fn reload_embedded_page(app: &AppHandle) -> Result<(), String> {
         .ok_or_else(|| "main window is not open".to_owned())?;
     let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed))
         .initialization_script(init)
+        .background_color(Color(255, 255, 255, 255))
         .on_navigation(|next| next.scheme() == "http" || next.scheme() == "https");
     window
         .add_child(
@@ -216,7 +210,7 @@ fn reload_embedded_page(app: &AppHandle) -> Result<(), String> {
         )
         .map_err(|err| err.to_string())?;
     *session.loaded.lock().map_err(|err| err.to_string())? = Some(signature);
-    Ok(())
+    Ok(true)
 }
 
 fn close_browser(app: &AppHandle) -> Result<(), String> {
