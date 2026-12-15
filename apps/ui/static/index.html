@@ -53,6 +53,10 @@
         <span>Resumes &amp; Gate</span>
         <span id="resumes-count-pill" class="tab-count tabular hidden">0</span>
       </button>
+      <button id="tab-answers" type="button" role="tab" class="nav-tab" data-tab="answers" aria-selected="false">
+        <span>Answer Vault</span>
+        <span id="answers-count-pill" class="tab-count tabular hidden">0</span>
+      </button>
       <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">B2B Contracts</button>
       <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
         <span>Recruiter Threads</span>
@@ -413,6 +417,111 @@
         </div>
 
         <div id="resumes-list" class="resumes-grid"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2d: Reusable Candidate Answer Vault -->
+    <section id="panel-answers" class="tab-panel hidden">
+      <div class="card answers-card">
+        <div class="card-head">
+          <div>
+            <h2>Reusable Candidate Answer Vault</h2>
+            <p id="answers-subtitle" class="card-desc">Maintain verified answers to recurring ATS questions once — agents reuse Verified entries and pause on Needs Input</p>
+          </div>
+          <span class="safety-pill-amber">Local SQLite only &mdash; never published to public GitHub Pages</span>
+        </div>
+
+        <div class="answers-stats-strip" aria-label="Answer vault summary">
+          <span id="answers-stat-verified" class="pill pill-vault-unlocked tabular">Verified: 0</span>
+          <span id="answers-stat-needs-input" class="pill swarm-pill-warn tabular">Needs Input: 0</span>
+          <span id="answers-stat-total" class="pill tabular">Total: 0</span>
+        </div>
+
+        <div id="answers-static-notice" class="info-callout" role="note">
+          <div class="info-callout-title">Candidate Answer Vault Is Strictly Local-Only</div>
+          <p class="card-desc">
+            Personal candidate answers are stored only in your local SQLite database and encrypted sync vault — they are never exported to public GitHub Pages. Launch <code>hunt serve</code> or <code>hunt demo</code> (<code>./scripts/run-demo.sh</code>) locally to view, verify, and manage reusable answers.
+          </p>
+        </div>
+
+        <div id="answers-live-wrap" class="answers-live-wrap hidden">
+          <div class="answers-toolbar">
+            <input id="answers-search" class="search-input" type="search" placeholder="Filter by question pattern, answer text, or notes…" autocomplete="off" spellcheck="false">
+            <div class="select-row">
+              <select id="answers-category-filter" aria-label="Filter answers by category">
+                <option value="all">All Categories</option>
+                <option value="engineering">Engineering</option>
+                <option value="compliance">Compliance</option>
+                <option value="compensation">Compensation</option>
+                <option value="relocation">Relocation</option>
+                <option value="accreditation">Accreditation</option>
+                <option value="motivation">Motivation</option>
+                <option value="custom">Custom</option>
+              </select>
+              <select id="answers-status-filter" aria-label="Filter answers by status">
+                <option value="all">All Statuses</option>
+                <option value="verified">Verified</option>
+                <option value="needs_input">Needs Input</option>
+                <option value="skip_always">Skip Always</option>
+              </select>
+            </div>
+            <div class="inline-actions">
+              <button id="answers-add-toggle" class="btn btn-primary btn-sm" type="button">+ Add Question</button>
+              <button id="answers-copy-swarm" class="btn btn-sm" type="button">Copy Verified Answers for Swarm</button>
+            </div>
+          </div>
+
+          <div id="answers-feedback" class="vault-feedback hidden" role="status"></div>
+
+          <form id="answers-create-form" class="answers-create-form hidden" novalidate>
+            <div class="app-editor-head">
+              <h3>Add Reusable Question &amp; Answer</h3>
+              <span class="chip">Stored in local SQLite only</span>
+            </div>
+            <div class="answers-form-grid">
+              <div class="discover-field">
+                <label class="field-label" for="answers-new-pattern">Question Pattern</label>
+                <input id="answers-new-pattern" class="search-input discover-input" type="text" placeholder="e.g., Are you legally authorized to work in the United States?" autocomplete="off">
+              </div>
+              <div class="discover-field">
+                <label class="field-label" for="answers-new-category">Category</label>
+                <select id="answers-new-category" class="discover-select" aria-label="New answer category">
+                  <option value="engineering">Engineering</option>
+                  <option value="compliance">Compliance</option>
+                  <option value="compensation">Compensation</option>
+                  <option value="relocation">Relocation</option>
+                  <option value="accreditation">Accreditation</option>
+                  <option value="motivation">Motivation</option>
+                  <option value="custom" selected>Custom</option>
+                </select>
+              </div>
+              <div class="discover-field">
+                <label class="field-label" for="answers-new-status">Status</label>
+                <select id="answers-new-status" class="discover-select" aria-label="New answer status">
+                  <option value="needs_input" selected>Needs Input</option>
+                  <option value="verified">Verified</option>
+                  <option value="skip_always">Skip Always</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="field-label" for="answers-new-text">Verified Answer Text (required when status is Verified)</label>
+            <textarea id="answers-new-text" class="draft-textarea app-edit-textarea" rows="3" placeholder="Enter your canonical verified answer…"></textarea>
+
+            <label class="field-label" for="answers-new-notes">Notes (Optional)</label>
+            <input id="answers-new-notes" class="search-input" type="text" placeholder="Guidance for when to tailor or pause…" autocomplete="off">
+
+            <div class="draft-actions">
+              <span class="card-desc">Status <code>verified</code> requires non-empty answer text. Agents pause rather than guess on <code>needs_input</code>.</span>
+              <div class="inline-actions">
+                <button id="answers-new-cancel" class="btn btn-sm" type="button">Cancel</button>
+                <button id="answers-new-submit" class="btn btn-primary btn-sm" type="submit">Save Question</button>
+              </div>
+            </div>
+          </form>
+
+          <div id="answers-list" class="answers-grid"></div>
+        </div>
       </div>
     </section>
 

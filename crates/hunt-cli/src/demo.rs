@@ -12,8 +12,9 @@ use hunt_domain::{
     ReplyApprovalState, RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty, PracticeTestCase,
-    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
+    AnswerCategory, AnswerStatus, CandidateAnswer, ImprovementTargetArea, NewPracticeProblem,
+    PracticeDifficulty, PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage,
+    SwarmMessageRole,
 };
 
 use crate::server::{
@@ -137,6 +138,7 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
 
     let _ = seed_default_practice_problems_if_empty(store)?;
     seed_demo_swarm_hub_if_empty(store)?;
+    seed_demo_candidate_answers_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1366,6 +1368,81 @@ fn seed_demo_swarm_hub_if_empty(store: &mut SqliteStore) -> Result<(), CliError>
             conversation_id: Some("conv-demo-huntos-scout".to_owned()),
             created_at: DEMO_UPDATED_AT.to_owned(),
         })?;
+    }
+    Ok(())
+}
+
+/// Seeds 6 clearly synthetic zero-PII demo answers (4 `verified` + 2 `needs_input`) so `--demo`
+/// mode showcases both verified reusable answers and human-required pauses.
+fn seed_demo_candidate_answers_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    let (existing, _) = store.list_candidate_answers(None, None)?;
+    if !existing.is_empty() {
+        return Ok(());
+    }
+    let demo_rows = [
+        CandidateAnswer {
+            id: "preferred_programming_language".to_owned(),
+            category: AnswerCategory::Engineering,
+            question_pattern: "What is your primary/preferred programming language for technical interviews and production systems?".to_owned(),
+            answer_text: "Rust and C++20 for systems/GPU workloads; Python for ML tooling, data pipelines, and rapid verification scripts.".to_owned(),
+            status: AnswerStatus::Verified,
+            notes: "Synthetic demo answer — verified for swarm auto-fill".to_owned(),
+            hit_count: 16,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        CandidateAnswer {
+            id: "kubernetes_iac_cloud_years".to_owned(),
+            category: AnswerCategory::Engineering,
+            question_pattern: "How many years of production experience do you have with Kubernetes, Terraform/OpenTofu, and cloud infrastructure?".to_owned(),
+            answer_text: "5+ years building production Kubernetes clusters, OpenTofu/Terraform IaC modules, Firecracker sandboxes, and OpenTelemetry pipelines.".to_owned(),
+            status: AnswerStatus::Verified,
+            notes: "Synthetic demo answer — matches Cloud & Observability track".to_owned(),
+            hit_count: 13,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        CandidateAnswer {
+            id: "hipaa_healthcare_regulated_systems".to_owned(),
+            category: AnswerCategory::Compliance,
+            question_pattern: "Describe your experience building HIPAA / zero-PHI or otherwise regulated clinical/data systems.".to_owned(),
+            answer_text: "Architected multi-tenant zero-PHI clinical workflows with formal TLA+ state-machine verification and fail-closed export gates.".to_owned(),
+            status: AnswerStatus::Verified,
+            notes: "Synthetic demo answer — Healthcare & Genomics track".to_owned(),
+            hit_count: 10,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        CandidateAnswer {
+            id: "notice_period_and_earliest_start".to_owned(),
+            category: AnswerCategory::Relocation,
+            question_pattern: "What is your notice period and earliest available start date?".to_owned(),
+            answer_text: "Available to start within 2 weeks of signed offer (or immediate start for fractional B2B consulting engagements).".to_owned(),
+            status: AnswerStatus::Verified,
+            notes: "Synthetic demo answer — standard start window".to_owned(),
+            hit_count: 14,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        CandidateAnswer {
+            id: "compensation_strategy".to_owned(),
+            category: AnswerCategory::Compensation,
+            question_pattern: "What are your base salary / total compensation expectations or B2B hourly consulting rate range?".to_owned(),
+            answer_text: String::new(),
+            status: AnswerStatus::NeedsInput,
+            notes: "Swarm pauses instead of guessing compensation fields until verified".to_owned(),
+            hit_count: 15,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+        CandidateAnswer {
+            id: "relocation_target_cities".to_owned(),
+            category: AnswerCategory::Relocation,
+            question_pattern: "Which cities/regions are you open to relocating or commuting to, and do you require relocation assistance?".to_owned(),
+            answer_text: String::new(),
+            status: AnswerStatus::NeedsInput,
+            notes: "Add your preferred hubs & remote/hybrid constraints before enabling autofill".to_owned(),
+            hit_count: 12,
+            updated_at: DEMO_UPDATED_AT.to_owned(),
+        },
+    ];
+    for row in &demo_rows {
+        let _ = store.upsert_candidate_answer(row)?;
     }
     Ok(())
 }

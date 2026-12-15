@@ -20,7 +20,8 @@ pub use pii::{
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
 pub use sqlite::{
-    today_iso_utc, BrowserScript, BrowserScriptFilter, BrowserScriptLanguage, EncryptedVaultReport,
+    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, BrowserScript, BrowserScriptFilter,
+    BrowserScriptLanguage, CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport,
     ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
     PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
     SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
@@ -58,6 +59,10 @@ pub enum StoreError {
     PracticeProblemNotFound(String),
     #[error("browser script not found: {0}")]
     BrowserScriptNotFound(String),
+    #[error("candidate answer not found: {0}")]
+    AnswerNotFound(String),
+    #[error("invalid candidate answer: {0}")]
+    InvalidCandidateAnswer(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -863,6 +868,91 @@ mod tests {
         assert!(!plaintext.contains("browser_scripts"));
         let payload: VaultSnapshotPayload = serde_json::from_str(&plaintext).expect("payload");
         assert!(payload.opportunities.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candidate_answers_seed_crud_invariant_and_never_export_publicly() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+
+        // 1. Seed all 15 default zero-PII ATS question templates idempotently
+        let seeded = store
+            .seed_default_candidate_answers_if_empty()
+            .expect("seed default answers");
+        assert_eq!(seeded, 15);
+        assert_eq!(
+            store
+                .seed_default_candidate_answers_if_empty()
+                .expect("idempotent re-seed"),
+            0
+        );
+
+        let (all, summary) = store.list_candidate_answers(None, None).expect("list");
+        assert_eq!(all.len(), 15);
+        assert_eq!(summary.total, 15);
+        assert_eq!(summary.needs_input, 15);
+        assert_eq!(summary.verified, 0);
+
+        // 2. Domain invariant: reject Verified with empty answer_text
+        let bad_patch = CandidateAnswerPatch {
+            status: Some(AnswerStatus::Verified),
+            answer_text: Some("   ".to_owned()),
+            ..CandidateAnswerPatch::default()
+        };
+        assert!(matches!(
+            store.update_candidate_answer("preferred_programming_language", &bad_patch),
+            Err(StoreError::InvalidCandidateAnswer(_))
+        ));
+
+        // 3. Valid update transitions NeedsInput -> Verified
+        let sentinel = "PRIVATE_CANDIDATE_ANSWER_SENTINEL_XYZ987";
+        let updated = store
+            .update_candidate_answer(
+                "preferred_programming_language",
+                &CandidateAnswerPatch {
+                    answer_text: Some(format!("Rust and C++ ({sentinel})")),
+                    status: Some(AnswerStatus::Verified),
+                    ..CandidateAnswerPatch::default()
+                },
+            )
+            .expect("verify answer");
+        assert_eq!(updated.status, AnswerStatus::Verified);
+
+        let (verified_only, updated_summary) = store
+            .list_candidate_answers(
+                Some(AnswerCategory::Engineering),
+                Some(AnswerStatus::Verified),
+            )
+            .expect("filtered list");
+        assert_eq!(verified_only.len(), 1);
+        assert_eq!(updated_summary.verified, 1);
+        assert_eq!(updated_summary.needs_input, 14);
+
+        // 4. Delete works & returns AnswerNotFound on second delete
+        store
+            .delete_candidate_answer("why_this_company_framework")
+            .expect("delete");
+        assert!(matches!(
+            store.delete_candidate_answer("why_this_company_framework"),
+            Err(StoreError::AnswerNotFound(_))
+        ));
+
+        // 5. Privacy invariant: public export NEVER includes candidate_answers
+        let dir = std::env::temp_dir().join(format!(
+            "hunt-store-answers-privacy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        store
+            .export_public_snapshot(&dir, 100, "Campaign", "2026-12-15T00:00:00Z")
+            .expect("public export");
+        let apps = std::fs::read_to_string(dir.join("applications.json")).expect("apps");
+        let stats = std::fs::read_to_string(dir.join("stats.json")).expect("stats");
+        assert!(!apps.contains(sentinel));
+        assert!(!stats.contains(sentinel));
+        assert!(!apps.contains("candidate_answers"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
