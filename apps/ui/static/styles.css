@@ -2567,6 +2567,74 @@ td.col-action { text-align: right; white-space: nowrap; }
   font-size: 12px;
 }
 
+.apply-vault-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.apply-vault-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.apply-vault-cmd {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 3px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--c-cyan);
+  user-select: all;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.apply-vault-pill-unlocked {
+  background: linear-gradient(135deg, var(--c-submitted-soft), var(--c-cyan-soft));
+  color: var(--c-submitted);
+  border: 1px solid rgba(16, 185, 129, 0.48);
+}
+
+.apply-vault-pill-locked {
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+  border: 1px solid rgba(245, 196, 81, 0.52);
+}
+
+.apply-vault-pill-unavailable {
+  background: var(--c-queued-soft);
+  color: var(--muted);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+}
+
+.apply-ats-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.apply-ats-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 232, 255, 0.34);
+  background: rgba(56, 232, 255, 0.08);
+  color: var(--text);
+}
+
 /* Global Hybrid Full-Text + Vector Search Palette (Cmd/Ctrl+K) */
 .global-search-trigger {
   display: inline-flex;

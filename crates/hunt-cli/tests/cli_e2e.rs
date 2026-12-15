@@ -4058,6 +4058,44 @@ fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_priva
             "Local-only SQLite + ~/.hunt-os/profile.local.json — never exported to public GitHub Pages"
         )
     );
+    assert_eq!(
+        list_json["capabilities"]["supported_ats"],
+        serde_json::json!(["greenhouse", "ashby", "lever", "workday", "icims"])
+    );
+
+    // 6b. GET /api/apply/vault-status returns strictly non-secret Bitwarden CLI status
+    let (s_vs, b_vs) = tcp_http_request(
+        addr,
+        "GET /api/apply/vault-status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_vs, 200, "vault-status body: {b_vs}");
+    let vs_json: serde_json::Value = serde_json::from_str(&b_vs).expect("vault status json");
+    assert!(vs_json["installed"].is_boolean());
+    let vs_status = vs_json["status"].as_str().expect("status string");
+    assert!(
+        matches!(
+            vs_status,
+            "unlocked" | "locked" | "unauthenticated" | "unavailable"
+        ),
+        "unexpected vault status: {vs_status}"
+    );
+    assert!(vs_json["hint"].as_str().is_some_and(|h| !h.is_empty()));
+    assert_eq!(
+        vs_json["supported_ats"],
+        serde_json::json!(["greenhouse", "ashby", "lever", "workday", "icims"])
+    );
+    for forbidden_key in [
+        "password",
+        "userEmail",
+        "userId",
+        "bw_session",
+        "BW_SESSION",
+    ] {
+        assert!(
+            vs_json.get(forbidden_key).is_none(),
+            "vault-status must never expose '{forbidden_key}'"
+        );
+    }
 
     // 7. CRITICAL PRIVACY INVARIANT: `hunt publish-pages` exports ZERO text from apply_runs,
     //    apply_run_items, provided_code, or profile.local.json!
@@ -4153,6 +4191,24 @@ fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_priva
         .find(|i| i["id"] == serde_json::json!("demo-apply-item-3"))
         .expect("item 3");
     assert_eq!(resumed_item["status"], serde_json::json!("confirmed"));
+
+    let (s_demo_vs, b_demo_vs) = tcp_http_request(
+        demo_addr,
+        "GET /api/apply/vault-status HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_demo_vs, 200);
+    let demo_vs_json: serde_json::Value =
+        serde_json::from_str(&b_demo_vs).expect("demo vault status json");
+    assert_eq!(demo_vs_json["installed"], serde_json::json!(true));
+    assert_eq!(demo_vs_json["status"], serde_json::json!("locked"));
+    assert_eq!(
+        demo_vs_json["server_url"],
+        serde_json::json!("https://vault.bitwarden.com")
+    );
+    assert_eq!(
+        demo_vs_json["supported_ats"],
+        serde_json::json!(["greenhouse", "ashby", "lever", "workday", "icims"])
+    );
     demo_handle.shutdown();
 }
 

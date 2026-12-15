@@ -105,6 +105,7 @@
     b2bDraftDirtyIds: new Set(),
     applyRuns: [],
     applyCapabilities: null,
+    applyVaultStatus: null,
     applyFilters: { ats: 'all', search: '' },
     applyMode: 'dry_run',
     applySelectedIds: new Set(),
@@ -680,8 +681,11 @@
         state.activeTab === 'apply'
           ? fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
           : Promise.resolve(null),
+        state.activeTab === 'apply'
+          ? fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
       ];
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes, applyRes] = await Promise.allSettled(polls);
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes, applyRes, vaultStatusRes] = await Promise.allSettled(polls);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
         const ledger = appsRes.value;
@@ -718,6 +722,9 @@
       if (applyRes && applyRes.status === 'fulfilled' && applyRes.value) {
         state.applyRuns = Array.isArray(applyRes.value.runs) ? applyRes.value.runs : [];
         state.applyCapabilities = applyRes.value.capabilities || null;
+      }
+      if (vaultStatusRes && vaultStatusRes.status === 'fulfilled' && vaultStatusRes.value) {
+        state.applyVaultStatus = vaultStatusRes.value;
       }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
@@ -1171,14 +1178,31 @@
     };
   }
 
+  async function fetchApplyVaultStatus() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/apply/vault-status', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      state.applyVaultStatus = await resp.json();
+      renderApplyVaultBar();
+    } catch (_) {}
+  }
+
   async function fetchApplyRuns() {
     if (state.mode !== 'local_live') return;
     try {
-      const resp = await fetch('/api/apply/runs', { cache: 'no-cache' });
-      if (!resp.ok) return;
-      const body = await resp.json();
-      state.applyRuns = Array.isArray(body.runs) ? body.runs : [];
-      state.applyCapabilities = body.capabilities || null;
+      const [runsResp, vaultResp] = await Promise.allSettled([
+        fetch('/api/apply/runs', { cache: 'no-cache' }),
+        fetch('/api/apply/vault-status', { cache: 'no-cache' }),
+      ]);
+      if (runsResp.status === 'fulfilled' && runsResp.value.ok) {
+        const body = await runsResp.value.json();
+        state.applyRuns = Array.isArray(body.runs) ? body.runs : [];
+        state.applyCapabilities = body.capabilities || null;
+      }
+      if (vaultResp.status === 'fulfilled' && vaultResp.value.ok) {
+        state.applyVaultStatus = await vaultResp.value.json();
+      }
       renderApplyView();
     } catch (_) {}
   }
@@ -1489,6 +1513,91 @@
     );
   }
 
+  const APPLY_SUPPORTED_ATS_LABELS = [
+    { key: 'greenhouse', label: 'Greenhouse' },
+    { key: 'ashby', label: 'Ashby' },
+    { key: 'lever', label: 'Lever' },
+    { key: 'workday', label: 'Workday' },
+    { key: 'icims', label: 'iCIMS' },
+  ];
+
+  const BW_UNLOCK_CMD = 'bw login && export BW_SESSION="$(bw unlock --raw)"';
+
+  function renderApplyVaultBar() {
+    const bar = $('apply-vault-bar');
+    if (!bar) return;
+    bar.replaceChildren();
+
+    const vs = state.applyVaultStatus && typeof state.applyVaultStatus === 'object' ? state.applyVaultStatus : null;
+    const rawStatus = String(vs?.status || 'unavailable').toLowerCase();
+    const installed = Boolean(vs?.installed);
+    const unlockCmd = String(vs?.unlock_command || BW_UNLOCK_CMD);
+
+    const left = createEl('div', 'apply-vault-left');
+
+    let pillText = 'Bitwarden: Checking…';
+    let pillCls = 'pill apply-vault-pill-unavailable';
+    if (vs) {
+      if (rawStatus === 'unlocked') {
+        pillText = 'Bitwarden Vault: Unlocked';
+        pillCls = 'pill apply-vault-pill-unlocked';
+      } else if (rawStatus === 'locked') {
+        pillText = 'Bitwarden Vault: Locked';
+        pillCls = 'pill apply-vault-pill-locked';
+      } else if (rawStatus === 'unauthenticated') {
+        pillText = 'Bitwarden Vault: Unauthenticated';
+        pillCls = 'pill apply-vault-pill-locked';
+      } else {
+        pillText = installed ? 'Bitwarden Vault: Unavailable' : 'Bitwarden CLI: Not Installed';
+        pillCls = 'pill apply-vault-pill-unavailable';
+      }
+    }
+    const statusPill = createEl('span', pillCls, pillText);
+    if (vs?.hint) statusPill.title = String(vs.hint);
+    left.appendChild(statusPill);
+
+    if (rawStatus !== 'unlocked') {
+      const cmdEl = createEl('code', 'apply-vault-cmd', unlockCmd);
+      left.appendChild(cmdEl);
+
+      const copyBtn = createEl('button', 'btn btn-sm btn-ghost', 'Copy Unlock Cmd');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyPlainText(unlockCmd);
+        if (ok) {
+          copyBtn.textContent = 'Copied!';
+          showApplyFeedback('Copied Bitwarden CLI unlock command — run it in your local shell (secrets never leave Bitwarden).', false);
+          setTimeout(() => {
+            copyBtn.textContent = 'Copy Unlock Cmd';
+          }, 1600);
+        } else {
+          showApplyFeedback('Clipboard unavailable — select and copy the unlock command manually.', true);
+        }
+      });
+      left.appendChild(copyBtn);
+    }
+
+    const recheckBtn = createEl('button', 'btn btn-sm btn-ghost', 'Check Vault');
+    recheckBtn.type = 'button';
+    recheckBtn.addEventListener('click', () => fetchApplyVaultStatus());
+    left.appendChild(recheckBtn);
+
+    bar.appendChild(left);
+
+    const atsWrap = createEl('div', 'apply-ats-badges');
+    atsWrap.appendChild(createEl('span', 'card-desc', 'Supported ATS:'));
+    const supportedSet = new Set(
+      Array.isArray(vs?.supported_ats)
+        ? vs.supported_ats.map((x) => String(x || '').toLowerCase())
+        : APPLY_SUPPORTED_ATS_LABELS.map((x) => x.key)
+    );
+    for (const item of APPLY_SUPPORTED_ATS_LABELS) {
+      if (supportedSet.size && !supportedSet.has(item.key)) continue;
+      atsWrap.appendChild(createEl('span', 'apply-ats-badge', item.label));
+    }
+    bar.appendChild(atsWrap);
+  }
+
   function renderApplyCandidates() {
     const listEl = $('apply-queue-candidates');
     const countEl = $('apply-selected-count');
@@ -1731,6 +1840,7 @@
     if (!isLive) return;
 
     renderApplyCapabilitiesStrip();
+    renderApplyVaultBar();
     renderApplyCandidates();
     renderApplyRunsList(opts);
   }
@@ -4812,7 +4922,7 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, applyRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, applyRes, vaultStatusRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -4822,6 +4932,7 @@
       fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
@@ -4870,6 +4981,9 @@
       state.applyRuns = [];
       state.applyCapabilities = null;
     }
+    state.applyVaultStatus = vaultStatusRes.status === 'fulfilled' && vaultStatusRes.value
+      ? vaultStatusRes.value
+      : null;
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
       if (!state.selectedPracticeId || !state.practiceProblems.some((p) => p && p.id === state.selectedPracticeId)) {

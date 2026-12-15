@@ -668,7 +668,7 @@
           <div class="card-head">
             <div>
               <h2>Native Browser Apply Queue</h2>
-              <p id="apply-subtitle" class="card-desc">Preflight-gated local Playwright batch runner with strict pause-on-unknown and zero CAPTCHA bypass</p>
+              <p id="apply-subtitle" class="card-desc">Preflight-gated local Playwright batch runner with Bitwarden CLI vault auth, strict pause-on-unknown, and zero CAPTCHA bypass</p>
             </div>
             <div class="inline-actions">
               <button id="apply-profile-toggle" class="btn btn-sm hidden" type="button" aria-expanded="false" aria-controls="apply-profile-panel">Candidate Profile</button>
@@ -685,6 +685,7 @@
 
           <div id="apply-live-wrap" class="answers-live-wrap hidden">
             <div id="apply-capabilities-strip" class="swarm-status-strip" aria-label="Apply runner capabilities"></div>
+            <div id="apply-vault-bar" class="apply-vault-bar" aria-label="Bitwarden vault status and supported ATS"></div>
             <div id="apply-feedback" class="vault-feedback hidden" role="status"></div>
 
             <!-- Collapsible Local-Only Candidate Profile Drawer -->
@@ -767,6 +768,8 @@
                     <option value="greenhouse">Greenhouse</option>
                     <option value="ashby">Ashby</option>
                     <option value="lever">Lever</option>
+                    <option value="workday">Workday</option>
+                    <option value="icims">iCIMS</option>
                   </select>
                 </div>
                 <div class="inline-actions">

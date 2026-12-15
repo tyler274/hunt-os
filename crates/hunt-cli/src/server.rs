@@ -48,6 +48,9 @@ static SWARM_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static APPLY_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static APPLY_CAPABILITIES_CACHE: OnceLock<(bool, bool)> = OnceLock::new();
 const APPLY_DRY_RUN_TIMEOUT: Duration = Duration::from_secs(30);
+const BW_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+const BW_UNLOCK_COMMAND_HINT: &str = "bw login && export BW_SESSION=\"$(bw unlock --raw)\"";
+const SUPPORTED_APPLY_ATS: [&str; 5] = ["greenhouse", "ashby", "lever", "workday", "icims"];
 const APPLY_STORAGE_NOTICE: &str =
     "Local-only SQLite + ~/.hunt-os/profile.local.json — never exported to public GitHub Pages";
 const PRACTICE_CASE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -574,6 +577,10 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/apply/profile" && req.method == "PUT" {
         return api_put_apply_profile(config, &req.body);
+    }
+
+    if raw_path == "/api/apply/vault-status" && req.method == "GET" {
+        return api_get_apply_vault_status(config);
     }
 
     if raw_path == "/api/search" && req.method == "GET" {
@@ -5147,7 +5154,8 @@ fn api_list_apply_runs(config: &LocalServerConfig) -> HttpResponse {
             "python_available": python_available,
             "profile_configured": profile_configured,
             "verified_answers_count": verified_answers_count,
-            "resume_dir": resume_dir
+            "resume_dir": resume_dir,
+            "supported_ats": SUPPORTED_APPLY_ATS
         },
         "storage_notice": APPLY_STORAGE_NOTICE
     }))
@@ -5668,6 +5676,178 @@ fn api_put_apply_profile(config: &LocalServerConfig, body: &[u8]) -> HttpRespons
     }))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BitwardenVaultStatus {
+    installed: bool,
+    status: &'static str,
+    server_url: Option<String>,
+    hint: String,
+}
+
+impl BitwardenVaultStatus {
+    fn to_json(&self) -> Value {
+        json!({
+            "installed": self.installed,
+            "status": self.status,
+            "server_url": self.server_url,
+            "hint": self.hint,
+            "unlock_command": BW_UNLOCK_COMMAND_HINT,
+            "supported_ats": SUPPORTED_APPLY_ATS
+        })
+    }
+}
+
+fn bitwarden_status_hint(status: &str, installed: bool) -> String {
+    if !installed || status == "unavailable" {
+        return "Install Bitwarden CLI (`bw`) to enable Workday credential autofill.".to_owned();
+    }
+    match status {
+        "unlocked" => {
+            "Bitwarden vault unlocked — ready for Workday credential lookup and creation."
+                .to_owned()
+        }
+        "locked" => {
+            format!("Bitwarden vault is locked — run `{BW_UNLOCK_COMMAND_HINT}` in your shell.")
+        }
+        "unauthenticated" => format!(
+            "Bitwarden CLI is not logged in — run `{BW_UNLOCK_COMMAND_HINT}` in your shell."
+        ),
+        _ => "Bitwarden CLI status unavailable.".to_owned(),
+    }
+}
+
+fn parse_bitwarden_status_json(stdout: &str) -> BitwardenVaultStatus {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return BitwardenVaultStatus {
+            installed: true,
+            status: "unavailable",
+            server_url: None,
+            hint: bitwarden_status_hint("unavailable", true),
+        };
+    };
+
+    let status = match map
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("unlocked") => "unlocked",
+        Some("locked") => "locked",
+        Some("unauthenticated") => "unauthenticated",
+        _ => "unavailable",
+    };
+
+    // Strictly extract only non-secret serverUrl; NEVER forward userEmail, userId, or tokens.
+    let server_url = map
+        .get("serverUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            if status == "unavailable" {
+                None
+            } else {
+                Some("https://vault.bitwarden.com".to_owned())
+            }
+        });
+
+    BitwardenVaultStatus {
+        installed: true,
+        status,
+        server_url,
+        hint: bitwarden_status_hint(status, true),
+    }
+}
+
+fn probe_bitwarden_vault_status(bw_bin: &str) -> BitwardenVaultStatus {
+    let mut child = match ProcessCommand::new(bw_bin)
+        .arg("status")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return BitwardenVaultStatus {
+                installed: false,
+                status: "unavailable",
+                server_url: None,
+                hint: bitwarden_status_hint("unavailable", false),
+            };
+        }
+        Err(_) => {
+            return BitwardenVaultStatus {
+                installed: true,
+                status: "unavailable",
+                server_url: None,
+                hint: bitwarden_status_hint("unavailable", true),
+            };
+        }
+    };
+
+    let deadline = Instant::now() + BW_STATUS_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_exit_status)) => {
+                let mut buf = String::new();
+                if let Some(stdout_pipe) = child.stdout.take() {
+                    let _ = stdout_pipe.take(8192).read_to_string(&mut buf);
+                }
+                return parse_bitwarden_status_json(&buf);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return BitwardenVaultStatus {
+                        installed: true,
+                        status: "unavailable",
+                        server_url: None,
+                        hint: "Bitwarden CLI (`bw status`) timed out after 3s.".to_owned(),
+                    };
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return BitwardenVaultStatus {
+                    installed: true,
+                    status: "unavailable",
+                    server_url: None,
+                    hint: bitwarden_status_hint("unavailable", true),
+                };
+            }
+        }
+    }
+}
+
+fn api_get_apply_vault_status(config: &LocalServerConfig) -> HttpResponse {
+    if config.demo_info.is_some() {
+        let demo_status = BitwardenVaultStatus {
+            installed: true,
+            status: "locked",
+            server_url: Some("https://vault.bitwarden.com".to_owned()),
+            hint: format!(
+                "Demo mode — unlock Bitwarden locally with `{BW_UNLOCK_COMMAND_HINT}` for Workday autofill."
+            ),
+        };
+        return HttpResponse::json_ok(&demo_status.to_json());
+    }
+
+    let bw_bin = std::env::var("HUNT_BW_BIN")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "bw".to_owned());
+    let status = probe_bitwarden_vault_status(&bw_bin);
+    HttpResponse::json_ok(&status.to_json())
+}
+
 const HYBRID_SEARCH_ENGINE_LABEL: &str = "hunt-search (BM25 + 256d HashedNgram Vector + RRF-60)";
 
 fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpResponse {
@@ -6170,5 +6350,38 @@ mod tests {
         let (_subject, body) = build_b2b_pitch_draft(&lead, None);
         assert!(!body.contains(".."), "body must never contain '..': {body}");
         assert!(body.contains("over legal corpuses."));
+    }
+
+    #[test]
+    fn parse_bitwarden_status_strips_pii_and_handles_missing_binary() {
+        let unlocked = parse_bitwarden_status_json(
+            r#"{"serverUrl":"https://vault.example.test","status":"unlocked","userEmail":"candidate@example.test","userId":"uid-123"}"#,
+        );
+        assert!(unlocked.installed);
+        assert_eq!(unlocked.status, "unlocked");
+        assert_eq!(
+            unlocked.server_url.as_deref(),
+            Some("https://vault.example.test")
+        );
+        let serialized = unlocked.to_json().to_string();
+        assert!(!serialized.contains("candidate@example.test"));
+        assert!(!serialized.contains("uid-123"));
+
+        let locked = parse_bitwarden_status_json(r#"{"serverUrl":null,"status":"locked"}"#);
+        assert_eq!(locked.status, "locked");
+        assert_eq!(
+            locked.server_url.as_deref(),
+            Some("https://vault.bitwarden.com")
+        );
+
+        let unauth = parse_bitwarden_status_json(r#"{"status":"unauthenticated"}"#);
+        assert_eq!(unauth.status, "unauthenticated");
+
+        let malformed = parse_bitwarden_status_json("not json");
+        assert_eq!(malformed.status, "unavailable");
+
+        let missing = probe_bitwarden_vault_status("hunt-nonexistent-bw-binary-xyz");
+        assert!(!missing.installed);
+        assert_eq!(missing.status, "unavailable");
     }
 }
