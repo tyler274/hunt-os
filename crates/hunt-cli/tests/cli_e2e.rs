@@ -1,0 +1,294 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use hunt_domain::{
+    ApplicationStatus, AtsPlatform, CompanyPolicy, CompanySlug, EngagementModel, Opportunity,
+    OpportunityId, OpportunityKind, RecruiterChannel, RecruiterLock, RoleTrack, RollingCap,
+    SowStage, SubmittedVia,
+};
+use hunt_store::SqliteStore;
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn hunt_bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_hunt"))
+}
+
+#[test]
+fn hunt_cli_import_stats_contracts_policy_and_publish_end_to_end() {
+    let tmp = TempDirGuard::new("hunt-cli-e2e");
+    let db_path = tmp.path.join("hunt.db");
+    let input_json = tmp.path.join("applications.json");
+    let out_dir = tmp.path.join("pages-data");
+
+    let fixture = r#"{
+      "schemaVersion": 1,
+      "updatedAt": "2026-12-14T23:59:00Z",
+      "dailyGoal": 100,
+      "campaignName": "CLI E2E Campaign",
+      "applications": [
+        {
+          "id": "nvidia-jr2029015",
+          "company": "NVIDIA",
+          "role": "Senior Compiler Engineer",
+          "reqId": "JR2029015",
+          "ats": "Workday",
+          "track": "GPU & Silicon",
+          "location": "Santa Clara, CA",
+          "remoteEligible": true,
+          "compensation": "$157.5k-$299k",
+          "resume": "resume-nvidia-gpu-cuda.pdf",
+          "url": "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite",
+          "wave": "NVIDIA Wave 1",
+          "status": "submitted",
+          "appliedDate": "2026-12-14",
+          "submittedVia": "agent_auto",
+          "notes": "Verified Application Received"
+        },
+        {
+          "id": "google-81025931946140358",
+          "company": "Google",
+          "role": "SWE III, Infrastructure",
+          "reqId": "81025931946140358",
+          "ats": "Google",
+          "track": "Rust & Systems",
+          "location": "Seattle, WA",
+          "remoteEligible": false,
+          "compensation": "$147k-$210k",
+          "resume": "resume-google-rust-systems.pdf",
+          "url": "https://www.google.com/about/careers/applications/jobs/results/81025931946140358",
+          "wave": "Google Top 3",
+          "status": "submitted",
+          "appliedDate": "2026-12-14",
+          "submittedVia": "user_submitted",
+          "notes": "Submitted via Google Careers"
+        }
+      ]
+    }"#;
+    fs::write(&input_json, fixture).expect("write fixture json");
+
+    // 1. hunt import
+    let import_out = hunt_bin()
+        .arg("import")
+        .arg(&input_json)
+        .arg("--db")
+        .arg(&db_path)
+        .output()
+        .expect("run hunt import");
+    assert!(
+        import_out.status.success(),
+        "import failed: {}",
+        String::from_utf8_lossy(&import_out.stderr)
+    );
+    let import_stdout = String::from_utf8_lossy(&import_out.stdout);
+    assert!(
+        import_stdout.contains("inserted=2"),
+        "stdout: {import_stdout}"
+    );
+    assert!(import_stdout.contains("total=2"), "stdout: {import_stdout}");
+
+    // Seed a Dabney.moe ContractB2B opportunity and policies directly via SqliteStore.
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let b2b = Opportunity {
+            id: OpportunityId::parse("nextdata-b2b-01").expect("valid id"),
+            company_slug: CompanySlug::parse("nextdata").expect("valid slug"),
+            company_name: "Nextdata".to_owned(),
+            role: "Senior AI Platform Engineer Contract".to_owned(),
+            req_id: "5ffeb13d".to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::B2bConsulting,
+            kind: OpportunityKind::ContractB2B {
+                billing_entity: "Dabney.moe".to_owned(),
+                rate_range: Some("$200-$250/hr".to_owned()),
+                engagement_model: EngagementModel::Retainer,
+                sow_stage: SowStage::ProposalSent,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://jobs.ashbyhq.com/nextdata/5ffeb13d".to_owned(),
+            wave: "Dabney.moe B2B".to_owned(),
+            status: ApplicationStatus::Queued,
+            applied_date: None,
+            submitted_via: SubmittedVia::Pending,
+            notes: "Fixed-scope retainer proposal".to_owned(),
+        };
+        store.upsert_opportunity(&b2b).expect("insert b2b");
+
+        let tower_slug = CompanySlug::parse("tower-research-capital").expect("valid slug");
+        let tower_policy = CompanyPolicy::new(
+            tower_slug,
+            None,
+            RecruiterLock::Locked {
+                channel: RecruiterChannel::AgencyOutreach,
+                reason: "Active recruiter coordination".to_owned(),
+            },
+        );
+        store
+            .upsert_company_policy(&tower_policy)
+            .expect("upsert tower lock");
+
+        let google_slug = CompanySlug::parse("google").expect("valid slug");
+        let google_policy = CompanyPolicy::new(
+            google_slug,
+            Some(RollingCap::new(1, 30).expect("cap")),
+            RecruiterLock::Unlocked,
+        );
+        store
+            .upsert_company_policy(&google_policy)
+            .expect("upsert google cap");
+    }
+
+    // 2. hunt stats
+    let stats_out = hunt_bin()
+        .arg("stats")
+        .arg("--db")
+        .arg(&db_path)
+        .output()
+        .expect("run hunt stats");
+    assert!(stats_out.status.success());
+    let stats_stdout = String::from_utf8_lossy(&stats_out.stdout);
+    assert!(
+        stats_stdout.contains("Total: 3 opportunities"),
+        "stdout: {stats_stdout}"
+    );
+    assert!(
+        stats_stdout.contains("W-2 Full-Time=2 (submitted=2) | B2B Contract=1 (submitted=0)"),
+        "stdout: {stats_stdout}"
+    );
+    assert!(
+        stats_stdout.contains("GPU & Silicon"),
+        "stdout: {stats_stdout}"
+    );
+
+    // 3. hunt contracts
+    let contracts_out = hunt_bin()
+        .arg("contracts")
+        .arg("--db")
+        .arg(&db_path)
+        .output()
+        .expect("run hunt contracts");
+    assert!(contracts_out.status.success());
+    let contracts_stdout = String::from_utf8_lossy(&contracts_out.stdout);
+    assert!(
+        contracts_stdout.contains("CONTRACTS (1):"),
+        "stdout: {contracts_stdout}"
+    );
+    assert!(
+        contracts_stdout.contains("entity=Dabney.moe"),
+        "stdout: {contracts_stdout}"
+    );
+    assert!(
+        contracts_stdout.contains("rate=$200-$250/hr"),
+        "stdout: {contracts_stdout}"
+    );
+    assert!(
+        contracts_stdout.contains("model=Retainer"),
+        "stdout: {contracts_stdout}"
+    );
+    assert!(
+        contracts_stdout.contains("sow=ProposalSent"),
+        "stdout: {contracts_stdout}"
+    );
+
+    // 4a. hunt check-policy -> ALLOW (exit 0)
+    let allow_out = hunt_bin()
+        .args([
+            "check-policy",
+            "--db",
+            db_path.to_str().expect("utf8 db path"),
+            "--company",
+            "nvidia",
+            "--opportunity",
+            "nvidia-jr9999999",
+        ])
+        .output()
+        .expect("run hunt check-policy allow");
+    assert_eq!(allow_out.status.code(), Some(0));
+    let allow_stdout = String::from_utf8_lossy(&allow_out.stdout);
+    assert!(allow_stdout.starts_with("ALLOW:"), "stdout: {allow_stdout}");
+
+    // 4b. hunt check-policy -> BLOCK on RecruiterLock (exit 2)
+    let lock_out = hunt_bin()
+        .args([
+            "check-policy",
+            "--db",
+            db_path.to_str().expect("utf8 db path"),
+            "--company",
+            "tower-research-capital",
+            "--opportunity",
+            "tower-8099780",
+        ])
+        .output()
+        .expect("run hunt check-policy lock");
+    assert_eq!(lock_out.status.code(), Some(2));
+    let lock_stdout = String::from_utf8_lossy(&lock_out.stdout);
+    assert!(lock_stdout.starts_with("BLOCK:"), "stdout: {lock_stdout}");
+    assert!(
+        lock_stdout.contains("recruiter lock"),
+        "stdout: {lock_stdout}"
+    );
+
+    // 4c. hunt check-policy -> BLOCK on rolling cap (exit 2)
+    let cap_out = hunt_bin()
+        .args([
+            "check-policy",
+            "--db",
+            db_path.to_str().expect("utf8 db path"),
+            "--company",
+            "google",
+            "--opportunity",
+            "google-123875894824444614",
+        ])
+        .output()
+        .expect("run hunt check-policy cap");
+    assert_eq!(cap_out.status.code(), Some(2));
+    let cap_stdout = String::from_utf8_lossy(&cap_out.stdout);
+    assert!(cap_stdout.starts_with("BLOCK:"), "stdout: {cap_stdout}");
+    assert!(cap_stdout.contains("rolling cap"), "stdout: {cap_stdout}");
+
+    // 5. hunt publish-pages
+    let publish_out = hunt_bin()
+        .arg("publish-pages")
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--out")
+        .arg(&out_dir)
+        .output()
+        .expect("run hunt publish-pages");
+    assert!(
+        publish_out.status.success(),
+        "publish failed: {}",
+        String::from_utf8_lossy(&publish_out.stderr)
+    );
+    let publish_stdout = String::from_utf8_lossy(&publish_out.stdout);
+    assert!(
+        publish_stdout.contains("validated_zero_pii_records=3"),
+        "stdout: {publish_stdout}"
+    );
+    assert!(out_dir.join("applications.json").is_file());
+    assert!(out_dir.join("stats.json").is_file());
+}

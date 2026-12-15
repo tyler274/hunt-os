@@ -1,295 +1,22 @@
 #![forbid(unsafe_code)]
 
-use std::fmt;
+pub mod events;
+pub mod facts;
+pub mod ids;
+pub mod opportunity;
+pub mod policy;
 
-/// Typed validation error raised when parsing domain identifiers or policies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DomainError {
-    EmptyIdentifier {
-        kind: &'static str,
-    },
-    InvalidIdentifierCharacter {
-        kind: &'static str,
-        value: String,
-    },
-    InvalidRollingCap {
-        max_applications: u16,
-        window_days: u16,
-    },
-}
-
-impl fmt::Display for DomainError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyIdentifier { kind } => write!(f, "{kind} must not be empty"),
-            Self::InvalidIdentifierCharacter { kind, value } => {
-                write!(f, "{kind} contains invalid characters: {value:?}")
-            }
-            Self::InvalidRollingCap {
-                max_applications,
-                window_days,
-            } => write!(
-                f,
-                "rolling cap requires positive max_applications ({max_applications}) and window_days ({window_days})"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DomainError {}
-
-fn is_valid_slug_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')
-}
-
-/// Validated canonical opportunity identifier (e.g. `nvidia-jr2029015`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OpportunityId(String);
-
-impl OpportunityId {
-    pub fn parse(raw: impl AsRef<str>) -> Result<Self, DomainError> {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() {
-            return Err(DomainError::EmptyIdentifier {
-                kind: "OpportunityId",
-            });
-        }
-        if !trimmed.chars().all(is_valid_slug_char) {
-            return Err(DomainError::InvalidIdentifierCharacter {
-                kind: "OpportunityId",
-                value: trimmed.to_owned(),
-            });
-        }
-        Ok(Self(trimmed.to_ascii_lowercase()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for OpportunityId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Validated company slug identifier (e.g. `google`, `tower-research-capital`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CompanySlug(String);
-
-impl CompanySlug {
-    pub fn parse(raw: impl AsRef<str>) -> Result<Self, DomainError> {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() {
-            return Err(DomainError::EmptyIdentifier {
-                kind: "CompanySlug",
-            });
-        }
-        if !trimmed.chars().all(is_valid_slug_char) {
-            return Err(DomainError::InvalidIdentifierCharacter {
-                kind: "CompanySlug",
-                value: trimmed.to_owned(),
-            });
-        }
-        Ok(Self(trimmed.to_ascii_lowercase()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for CompanySlug {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Lifecycle state of a tracked job opportunity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ApplicationStatus {
-    Queued,
-    ReadyToSubmit,
-    ActionNeeded,
-    Submitted,
-    Interview,
-    PriorActive,
-    Declined,
-}
-
-impl ApplicationStatus {
-    /// Returns `true` when this status counts against an employer's rolling application cap.
-    pub fn counts_toward_rolling_cap(self) -> bool {
-        matches!(self, Self::Submitted | Self::Interview | Self::PriorActive)
-    }
-}
-
-/// Employer-enforced rolling application limit (for example, 3 applications per 30 days).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RollingCap {
-    max_applications: u16,
-    window_days: u16,
-}
-
-impl RollingCap {
-    pub fn new(max_applications: u16, window_days: u16) -> Result<Self, DomainError> {
-        if max_applications == 0 || window_days == 0 {
-            return Err(DomainError::InvalidRollingCap {
-                max_applications,
-                window_days,
-            });
-        }
-        Ok(Self {
-            max_applications,
-            window_days,
-        })
-    }
-
-    pub fn max_applications(self) -> u16 {
-        self.max_applications
-    }
-
-    pub fn window_days(self) -> u16 {
-        self.window_days
-    }
-}
-
-/// Channel through which a recruiter lock was established.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecruiterChannel {
-    InternalRecruiter,
-    AgencyOutreach,
-    EmployeeReferral,
-}
-
-/// Represents whether direct ATS submission is locked pending recruiter coordination.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecruiterLock {
-    Unlocked,
-    Locked {
-        channel: RecruiterChannel,
-        reason: String,
-    },
-}
-
-/// Company-level submission guardrails evaluated before drafting or submitting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompanyPolicy {
-    company: CompanySlug,
-    rolling_cap: Option<RollingCap>,
-    recruiter_lock: RecruiterLock,
-}
-
-impl CompanyPolicy {
-    pub fn new(
-        company: CompanySlug,
-        rolling_cap: Option<RollingCap>,
-        recruiter_lock: RecruiterLock,
-    ) -> Self {
-        Self {
-            company,
-            rolling_cap,
-            recruiter_lock,
-        }
-    }
-
-    pub fn company(&self) -> &CompanySlug {
-        &self.company
-    }
-
-    pub fn rolling_cap(&self) -> Option<RollingCap> {
-        self.rolling_cap
-    }
-
-    pub fn recruiter_lock(&self) -> &RecruiterLock {
-        &self.recruiter_lock
-    }
-
-    /// Single owning policy gate: validates that submitting `opportunity` violates no lock,
-    /// duplicate constraint, or rolling application cap.
-    pub fn evaluate_submission(
-        &self,
-        opportunity: &OpportunityId,
-        recent_submissions: u16,
-        existing_ids: &[OpportunityId],
-    ) -> Result<(), PolicyViolation> {
-        if let RecruiterLock::Locked { channel, reason } = &self.recruiter_lock {
-            return Err(PolicyViolation::RecruiterLockActive {
-                company: self.company.clone(),
-                channel: *channel,
-                reason: reason.clone(),
-            });
-        }
-
-        if existing_ids.iter().any(|id| id == opportunity) {
-            return Err(PolicyViolation::DuplicateOpportunity {
-                id: opportunity.clone(),
-            });
-        }
-
-        if let Some(cap) = self.rolling_cap {
-            if recent_submissions >= cap.max_applications() {
-                return Err(PolicyViolation::RollingCapReached {
-                    company: self.company.clone(),
-                    used: recent_submissions,
-                    max: cap.max_applications(),
-                    window_days: cap.window_days(),
-                });
-            }
-        }
-
-        Ok(())
-    }
-}
-
-/// Structured policy error explaining why a direct submission is blocked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PolicyViolation {
-    RecruiterLockActive {
-        company: CompanySlug,
-        channel: RecruiterChannel,
-        reason: String,
-    },
-    DuplicateOpportunity {
-        id: OpportunityId,
-    },
-    RollingCapReached {
-        company: CompanySlug,
-        used: u16,
-        max: u16,
-        window_days: u16,
-    },
-}
-
-impl fmt::Display for PolicyViolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RecruiterLockActive {
-                company,
-                channel,
-                reason,
-            } => write!(
-                f,
-                "direct submission blocked for {company} due to active {channel:?} recruiter lock: {reason}"
-            ),
-            Self::DuplicateOpportunity { id } => {
-                write!(f, "opportunity {id} has already been applied to or tracked")
-            }
-            Self::RollingCapReached {
-                company,
-                used,
-                max,
-                window_days,
-            } => write!(
-                f,
-                "rolling cap reached for {company}: {used}/{max} applications within {window_days} days"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PolicyViolation {}
+pub use events::{
+    CommunicationChannel, EmailEvent, EmailEventRecord, InterviewPack, MessageDirection,
+    RecruiterMessage, RecruiterThread, ReplyApprovalState,
+};
+pub use facts::{EmployerFact, FactGraph, ProjectFact};
+pub use ids::{slugify_company, validate_iso_date, CompanySlug, DomainError, OpportunityId};
+pub use opportunity::{
+    ApplicationAttempt, ApplicationStatus, AtsPlatform, AttemptOutcome, EngagementModel,
+    Opportunity, OpportunityKind, RoleTrack, SowStage, SubmittedVia,
+};
+pub use policy::{CompanyPolicy, PolicyViolation, RecruiterChannel, RecruiterLock, RollingCap};
 
 #[cfg(test)]
 mod tests {
@@ -311,7 +38,7 @@ mod tests {
     }
 
     #[test]
-    fn company_policy_blocks_rolling_cap_and_recruiter_lock() {
+    fn company_policy_blocks_rolling_cap_recruiter_lock_and_duplicates() {
         let google = CompanySlug::parse("google").expect("valid company");
         let cap = RollingCap::new(3, 30).expect("valid cap");
         let google_policy = CompanyPolicy::new(google.clone(), Some(cap), RecruiterLock::Unlocked);
@@ -344,6 +71,23 @@ mod tests {
             PolicyViolation::DuplicateOpportunity { id: opp_existing }
         );
 
+        // Squarepoint 1 active role cap
+        let squarepoint = CompanySlug::parse("squarepoint").expect("valid company");
+        let sp_cap = RollingCap::new(1, 90).expect("valid cap");
+        let sp_policy =
+            CompanyPolicy::new(squarepoint.clone(), Some(sp_cap), RecruiterLock::Unlocked);
+        let sp_opp = OpportunityId::parse("squarepoint-2").expect("valid opp");
+        assert!(matches!(
+            sp_policy.evaluate_submission(&sp_opp, 1, &[]),
+            Err(PolicyViolation::RollingCapReached {
+                company,
+                used: 1,
+                max: 1,
+                window_days: 90,
+            }) if company == squarepoint
+        ));
+
+        // Tower Research warm agency recruiter lock
         let tower = CompanySlug::parse("tower-research-capital").expect("valid company");
         let locked_policy = CompanyPolicy::new(
             tower.clone(),
@@ -368,6 +112,106 @@ mod tests {
     }
 
     #[test]
+    fn rolling_window_epoch_accounting_is_exact() {
+        let now = 1_800_000_000u64;
+        let day = 86_400u64;
+        let timestamps = [
+            now - 31 * day, // outside 30-day window
+            now - 30 * day, // exact boundary inside
+            now - 5 * day,  // inside
+            now,            // inside
+            now + 10,       // future ignored
+        ];
+        assert_eq!(
+            CompanyPolicy::count_recent_in_window(&timestamps, now, 30),
+            3
+        );
+    }
+
+    #[test]
+    fn b2b_contracting_opportunity_roundtrips_json_cleanly() {
+        let kind = OpportunityKind::ContractB2B {
+            billing_entity: "Dabney.moe".to_owned(),
+            rate_range: Some("$200-$275/hr".to_owned()),
+            engagement_model: EngagementModel::Retainer,
+            sow_stage: SowStage::ProposalSent,
+        };
+        assert!(kind.is_contract_b2b());
+        assert_eq!(kind.compensation_display(), "$200-$275/hr");
+
+        let json = serde_json::to_string(&kind).expect("serialize");
+        let decoded: OpportunityKind = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, kind);
+    }
+
+    #[test]
+    fn fact_graph_rejects_ungrounded_claims_and_accepts_verified_subset() {
+        let graph = FactGraph {
+            skills: vec!["Rust".to_owned(), "CUDA C++".to_owned(), "TLA+".to_owned()],
+            employers: vec![EmployerFact {
+                organization: "Coda Health".to_owned(),
+                title: "Founding Senior Software Engineer".to_owned(),
+                date_range: "Oct 2026 - Nov 2026".to_owned(),
+                verified_claims: vec!["Firecracker-sandboxed CI".to_owned()],
+            }],
+            projects: vec![ProjectFact {
+                name: "ElyMalloc".to_owned(),
+                repo_url: Some("https://github.com/tyler274/ElyMalloc".to_owned()),
+                verified_claims: vec!["Kani formal proofs".to_owned()],
+            }],
+            verified_claims: vec!["Caltech B.S. Computer Science".to_owned()],
+        };
+
+        assert!(graph
+            .verify_claims_subset(&[
+                "  rust ".to_owned(),
+                "Firecracker-sandboxed CI".to_owned(),
+                "kani formal proofs".to_owned(),
+            ])
+            .is_ok());
+
+        let missing = graph
+            .verify_claims_subset(&[
+                "Rust".to_owned(),
+                "10 years COBOL".to_owned(),
+                "PhD in Physics".to_owned(),
+            ])
+            .expect_err("fabricated claims must fail");
+        assert_eq!(
+            missing,
+            vec!["10 years COBOL".to_owned(), "PhD in Physics".to_owned()]
+        );
+    }
+
+    #[test]
+    fn email_events_map_deterministically_to_status_transitions() {
+        assert_eq!(
+            EmailEvent::InterviewInvite {
+                stage: "Recruiter Screen".to_owned(),
+                scheduled_at: None,
+            }
+            .suggested_status(),
+            Some(ApplicationStatus::Interview)
+        );
+        assert_eq!(
+            EmailEvent::Rejection { reason: None }.suggested_status(),
+            Some(ApplicationStatus::Declined)
+        );
+        assert_eq!(
+            EmailEvent::ReqClosed.suggested_status(),
+            Some(ApplicationStatus::Declined)
+        );
+        assert_eq!(
+            EmailEvent::VerificationCode {
+                code: "ABCD1234".to_owned(),
+                received_at_epoch: 1_797_300_000,
+            }
+            .suggested_status(),
+            None
+        );
+    }
+
+    #[test]
     fn rolling_cap_status_accounting_matches_domain_rules() {
         assert!(ApplicationStatus::Submitted.counts_toward_rolling_cap());
         assert!(ApplicationStatus::Interview.counts_toward_rolling_cap());
@@ -376,5 +220,85 @@ mod tests {
         assert!(!ApplicationStatus::ReadyToSubmit.counts_toward_rolling_cap());
         assert!(!ApplicationStatus::ActionNeeded.counts_toward_rolling_cap());
         assert!(!ApplicationStatus::Declined.counts_toward_rolling_cap());
+    }
+
+    #[test]
+    fn recruiter_message_enforces_explicit_approval_before_send() {
+        let mut msg = RecruiterMessage {
+            id: "msg-001".to_owned(),
+            company_slug: CompanySlug::parse("tower-research-capital").expect("valid company"),
+            opportunity_id: Some(OpportunityId::parse("tower-8099780").expect("valid opp")),
+            sender_label: "Candidate".to_owned(),
+            channel: CommunicationChannel::LinkedInInMail,
+            direction: MessageDirection::Outbound,
+            subject: Some("Re: Core Systems Engineer".to_owned()),
+            body: "Happy to connect next week.".to_owned(),
+            timestamp: "2026-12-14T20:00:00Z".to_owned(),
+            approval_state: ReplyApprovalState::Draft,
+        };
+
+        // Draft -> Sent must fail closed.
+        assert_eq!(
+            msg.mark_sent("2026-12-14T20:05:00Z", Some("li-msg-42".to_owned())),
+            Err(DomainError::UnapprovedMessageDispatch { state: "draft" })
+        );
+        assert_eq!(msg.approval_state, ReplyApprovalState::Draft);
+
+        // Empty timestamps are rejected.
+        assert_eq!(msg.approve("   "), Err(DomainError::EmptyTimestamp));
+
+        // Draft -> Approved -> Sent succeeds.
+        msg.approve("2026-12-14T20:04:00Z")
+            .expect("draft approval succeeds");
+        assert_eq!(
+            msg.approval_state,
+            ReplyApprovalState::Approved {
+                approved_at: "2026-12-14T20:04:00Z".to_owned(),
+            }
+        );
+
+        // Re-approving an already approved message fails.
+        assert_eq!(
+            msg.approve("2026-12-14T20:04:30Z"),
+            Err(DomainError::InvalidReplyApprovalTransition { state: "approved" })
+        );
+
+        msg.mark_sent("2026-12-14T20:05:00Z", Some("li-msg-42".to_owned()))
+            .expect("approved dispatch succeeds");
+        assert_eq!(
+            msg.approval_state,
+            ReplyApprovalState::Sent {
+                sent_at: "2026-12-14T20:05:00Z".to_owned(),
+                external_message_id: Some("li-msg-42".to_owned()),
+            }
+        );
+
+        // Double-send must also fail.
+        assert_eq!(
+            msg.mark_sent("2026-12-14T20:06:00Z", None),
+            Err(DomainError::UnapprovedMessageDispatch { state: "sent" })
+        );
+
+        // Thread serialization round-trip across channels.
+        let thread = RecruiterThread {
+            thread_id: "thread-li-1".to_owned(),
+            company_slug: CompanySlug::parse("tower-research-capital").expect("valid company"),
+            opportunity_id: Some(OpportunityId::parse("tower-8099780").expect("valid opp")),
+            channel: CommunicationChannel::LinkedInChat,
+            counterpart_label: "External Recruiter".to_owned(),
+            messages: vec![msg],
+        };
+        assert!(!thread.has_unapproved_drafts());
+        assert!(thread.latest_message().is_some());
+        assert_eq!(CommunicationChannel::Email.as_str(), "email");
+        assert_eq!(
+            CommunicationChannel::LinkedInInMail.as_str(),
+            "linkedin_inmail"
+        );
+        assert_eq!(CommunicationChannel::LinkedInChat.as_str(), "linkedin_chat");
+
+        let json = serde_json::to_string(&thread).expect("serialize thread");
+        let decoded: RecruiterThread = serde_json::from_str(&json).expect("deserialize thread");
+        assert_eq!(decoded, thread);
     }
 }

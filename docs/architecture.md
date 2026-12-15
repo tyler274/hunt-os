@@ -15,6 +15,7 @@ HuntOS is a local-first, cross-platform job search operating system built as a R
 ```mermaid
 flowchart LR
     UI["apps/ui (Leptos + Tauri v2)\nDesktop / WASM Web / iOS / Android"]
+    CLI["crates/hunt-cli (hunt binary)\nImport / Stats / Policy Gate / Publish"]
     ORCH["orchestrator/ (Python Sidecar)\nGoogle Antigravity SDK"]
     MCP["crates/hunt-mcp\nTyped MCP Server (stdio)"]
     DOM["crates/hunt-domain\nPure Rust + WASM Domain Core"]
@@ -24,6 +25,8 @@ flowchart LR
 
     UI -->|"Typed Commands / IPC"| STORE
     UI -->|"Live Thoughts & Tool Stream"| ORCH
+    CLI --> DOM
+    CLI --> STORE
     ORCH -->|"MCP over stdio"| MCP
     MCP --> DOM
     MCP --> STORE
@@ -38,12 +41,31 @@ flowchart LR
 
 | Crate / Package | Target Support | `unsafe` Policy | Ownership & Responsibilities |
 | :--- | :--- | :--- | :--- |
-| `crates/hunt-domain` | Native + `wasm32-unknown-unknown` | `#[forbid(unsafe_code)]` | Pure typed domain models and invariants: `OpportunityId`, `ApplicationStatus`, `CompanyPolicy`, `RecruiterLock`, `PolicyViolation`, verified fact-graph identifiers, and state-transition rules. Holds zero I/O or UI dependencies. |
-| `crates/hunt-store` | Native (Desktop / Mobile) | `#[forbid(unsafe_code)]` | Local-first SQLite persistence boundary, migrations, deterministic snapshot import/export, zero-PII privacy validator, and WebCrypto-compatible encrypted bundle packaging for GitHub Pages sync. |
+| `crates/hunt-domain` | Native + `wasm32-unknown-unknown` | `#[forbid(unsafe_code)]` | Pure typed domain models and invariants: `OpportunityId`, `OpportunityKind` (`FullTime` & `ContractB2B`), `ApplicationStatus`, `CompanyPolicy`, `RecruiterLock`, `PolicyViolation`, `FactGraph`, `EmailEvent`, `InterviewPack`, and unified recruiter messaging (`CommunicationChannel`, `MessageDirection`, `RecruiterThread`, `RecruiterMessage`, `ReplyApprovalState`). Holds zero I/O or UI dependencies. |
+| `crates/hunt-store` | Native (Desktop / Mobile) | `#[forbid(unsafe_code)]` | Local-first SQLite persistence boundary, idempotent migrations, lossless tracker JSON import, pipeline telemetry aggregation (including W-2 vs. B2B splits), fail-closed zero-PII privacy validator, and GitHub Pages snapshot exporter. |
 | `crates/hunt-ats` | Native (Async Runtime) | `#[forbid(unsafe_code)]` | Typed ATS discovery and HTTP-200 liveness connectors (`Workday`, `Greenhouse`, `Ashby`, `Lever`, `SmartRecruiters`, `USAJOBS`, custom feeds), Req-ID deduplication, and the deterministic 1-page resume verification gate (Typst / Tectonic LaTeX compilation + `pdftotext` and dimension validation). |
 | `crates/hunt-mcp` | Native (stdio MCP) | `#[forbid(unsafe_code)]` | Exposes typed `hunt-domain`, `hunt-store`, and `hunt-ats` operations as an MCP server with valid Python-identifier tool names so external harnesses and the Antigravity SDK sidecar operate through validated contracts. |
+| `crates/hunt-cli` | Native (`hunt` binary) | `#[forbid(unsafe_code)]` | Local operator and CI command-line interface over `hunt-store` and `hunt-domain`: `import`, `stats`, `check-policy` (exits `0` on `ALLOW`, `2` on `BLOCK`), `contracts` (B2B pipeline view), and `publish-pages` (zero-PII snapshot export). |
 | `apps/ui` | Desktop + `wasm32-unknown-unknown` + Mobile | `#[forbid(unsafe_code)]` | Single Rust UI crate built with Leptos and Tauri v2. Renders pipeline telemetry, fact-graph controls, approval prompts, and offline-ready interview prep packs without maintaining a second authoritative store. |
 | `orchestrator/` | Desktop Sidecar (Python 3.11+) | N/A | Thin Google Antigravity SDK (`google-antigravity`) multi-agent runner connecting to `hunt-mcp` over stdio for Discovery, Fact-Checked Tailoring, Safe Drafting, Email Reconciliation, and Interview Prep. |
+
+## Dual W-2 Employment & B2B Contracting Pipeline
+
+HuntOS models full-time employment and independent B2B consulting in one unified ledger through `OpportunityKind`:
+
+- **`OpportunityKind::FullTime`**: Tracks W-2 engineering roles with optional leveling and compensation ranges across ATS portals and rolling employer caps.
+- **`OpportunityKind::ContractB2B`**: Tracks 1099 / C2C / fractional consulting engagements with explicit `billing_entity`, `rate_range`, `EngagementModel` (`Hourly`, `Retainer`, `FixedScope`, `Fractional`), and `SowStage` (`Lead`, `DiscoveryCall`, `ProposalSent`, `SowNegotiation`, `Active`, `Closed`).
+- **Unified telemetry & CLI views**: `hunt-store` computes separate W-2 and B2B totals (`KindSplitStats`) alongside shared funnel telemetry, and `hunt contracts` lists active and queued B2B engagements directly from local SQLite.
+
+## Unified Email + LinkedIn Messaging / InMail Reply Bridge
+
+Recruiter outreach arrives across email threads, LinkedIn InMail, and LinkedIn Chat. HuntOS unifies these channels under one typed conversation model in `hunt-domain`:
+
+- **Channel & Thread Modeling**: `RecruiterThread` and `RecruiterMessage` bind inbound and outbound messages across `CommunicationChannel::Email`, `CommunicationChannel::LinkedInInMail`, and `CommunicationChannel::LinkedInChat` to a `CompanySlug` and optional `OpportunityId`.
+- **Two Complementary Transport Bridges**:
+  - **Gmail / IMAP LinkedIn Email-Reply Bridge**: Reconciles LinkedIn InMail and message notifications delivered to the user's mailbox into typed `RecruiterThread` records alongside standard recruiter email threads.
+  - **Authorized LinkedIn Messaging Connector**: Syncs direct LinkedIn InMail and chat threads through user-authorized access without automating credential bypasses or anti-bot circumvention.
+- **Mandatory Approval Gate (`ReplyApprovalState`)**: Every outbound reply enters `ReplyApprovalState::Draft`, requires explicit human confirmation to transition via `RecruiterMessage::approve` into `ReplyApprovalState::Approved { approved_at }`, and only then permits dispatch via `RecruiterMessage::mark_sent` into `ReplyApprovalState::Sent { sent_at, external_message_id }`. Unapproved or duplicate dispatches fail closed with `DomainError::UnapprovedMessageDispatch`.
 
 ## Antigravity SDK Orchestrator Sidecar
 
