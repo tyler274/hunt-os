@@ -219,6 +219,9 @@ dependencies = [
  "hunt-ats",
  "hunt-domain",
  "hunt-store",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
