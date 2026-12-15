@@ -1,0 +1,41 @@
+# HuntOS engineering contract
+
+HuntOS is a local-first, Rust-core job search operating system paired with a typed MCP tool boundary and a Python Antigravity SDK agent sidecar.
+
+## Architecture boundaries
+
+- **`crates/hunt-domain`**: Pure, WASM-safe domain core owning typed identifiers, lifecycle statuses, rolling application caps, recruiter locks, and policy violations. Never depends on I/O, storage backends, browser automation, or UI frameworks.
+- **`crates/hunt-store`**: Persistence boundary traits and zero-PII public export validation. Local private state stays local; public dashboard exports pass through the zero-PII gate.
+- **`crates/hunt-ats`**: Read-only public ATS connector contracts and single-page ATS-clean resume verification gates.
+- **`crates/hunt-mcp`**: Typed MCP tool registry exposing structured capabilities to the agent orchestrator.
+- **`apps/ui`**: WASM-compilable UI shell depending on `hunt-domain` only; never holds a second authoritative store.
+- **`orchestrator/`**: Python sidecar wiring multi-agent workflows over the `hunt-mcp` boundary.
+
+## Writing Rust code
+
+- **Model the domain in the type system.** Encode valid states and invariants in enums and validated newtypes rather than boolean flags, paired `Option`s, or raw strings.
+- **No unsafe code.** Every crate enforces `#![forbid(unsafe_code)]` and opts into workspace lints via `[lints] workspace = true`.
+- **Define each rule once.** Policy checks (rolling caps, recruiter locks, duplicate prevention, zero-PII export validation, 1-page resume verification) live at their owning module and every caller delegates to them.
+- **Preserve error causes and make failure look like failure.** Return typed errors with actionable context; never swallow `Result`s or report failed checks as clean.
+
+## Safety and compliance invariants
+
+- Never bypass authentication, MFA, CAPTCHAs, or anti-bot challenges. Pause and hand off to the human operator.
+- Never submit an application or send external outreach without explicit approval, and always honor active `RecruiterLock` and `CompanyPolicy` rolling caps.
+- Never commit personal contact details (personal email addresses, phone numbers, street addresses), credentials, or auth tokens into source, docs, or public export bundles.
+
+## Local verification and CI
+
+Run the single local check entry point that matches CI before pushing:
+
+```sh
+scripts/dev-check.sh --tier touched      # changed crates + Python/PII checks (default)
+scripts/dev-check.sh --tier pre-commit   # staged fmt, Clippy, Python/PII checks
+scripts/dev-check.sh --tier full         # full workspace fmt, host + wasm32 Clippy, tests, Python & PII checks
+```
+
+Inside Nix, `nix develop` (or `nix develop .#agent --command <cmd>`) provides the pinned Rust toolchain (`rust-toolchain.toml`), `wasm32-unknown-unknown`, `clang`, `lld`, `cargo-deny`, `python3`, `wasm-bindgen-cli`, `binaryen`, and `poppler-utils`.
+
+## Documentation
+
+Repository documentation states current truth and direction so a cold reader understands what holds today. Write descriptions rather than histories: omit dated changelogs, audit trails, issue-tracker IDs, and wording like "previously" or "we changed X to Y." Update text in place when truth changes; Git history keeps how it got there.

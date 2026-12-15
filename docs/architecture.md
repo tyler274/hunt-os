@@ -1,0 +1,88 @@
+# HuntOS Architecture
+
+HuntOS is a local-first, cross-platform job search operating system built as a Rust workspace paired with a thin Python multi-agent orchestration sidecar using the Google Antigravity SDK (`google-antigravity`).
+
+## Architectural Principles
+
+- **Typed domain ownership**: Domain invariants (`RecruiterLock`, rolling `CompanyPolicy` windows, `ApplicationStatus` transitions, and zero-PII export rules) live once in `crates/hunt-domain` and are enforced statically in the Rust type system rather than by caller convention.
+- **Local-first source of truth**: All authoritative pipeline state, verified career facts, and reconciliation records reside in local SQLite (`crates/hunt-store`), never on third-party SaaS servers.
+- **Agents operate through typed MCP contracts**: Autonomous discovery, tailoring, drafting, email reconciliation, and interview prep agents connect exclusively through `crates/hunt-mcp` over stdio and never mutate raw database files or bypass domain guards.
+- **Single cross-platform UI crate**: `apps/ui` compiles from one Rust codebase (Leptos + Tauri v2) to Linux, macOS, and Windows Desktop, static WebAssembly for GitHub Pages, and iOS/Android mobile targets.
+- **Zero-PII static publishing**: Public telemetry exports pass a strict privacy gate that strips personal contact information, credentials, compensation targets, and private notes; full cross-device sync uses client-side WebCrypto AES-GCM encryption over static GitHub Pages hosting.
+
+## System Topology
+
+```mermaid
+flowchart LR
+    UI["apps/ui (Leptos + Tauri v2)\nDesktop / WASM Web / iOS / Android"]
+    ORCH["orchestrator/ (Python Sidecar)\nGoogle Antigravity SDK"]
+    MCP["crates/hunt-mcp\nTyped MCP Server (stdio)"]
+    DOM["crates/hunt-domain\nPure Rust + WASM Domain Core"]
+    STORE["crates/hunt-store\nLocal SQLite + Privacy Gate"]
+    ATS["crates/hunt-ats\nATS Connectors + 1-Page PDF Gate"]
+    PAGES["GitHub Pages Static Host\nSanitized JSON or AES-GCM Blob"]
+
+    UI -->|"Typed Commands / IPC"| STORE
+    UI -->|"Live Thoughts & Tool Stream"| ORCH
+    ORCH -->|"MCP over stdio"| MCP
+    MCP --> DOM
+    MCP --> STORE
+    MCP --> ATS
+    STORE --> DOM
+    ATS --> DOM
+    STORE -->|"Zero-PII / Encrypted Snapshot"| PAGES
+    PAGES -->|"Static Read / Client Decrypt"| UI
+```
+
+## Workspace Crate Boundaries
+
+| Crate / Package | Target Support | `unsafe` Policy | Ownership & Responsibilities |
+| :--- | :--- | :--- | :--- |
+| `crates/hunt-domain` | Native + `wasm32-unknown-unknown` | `#[forbid(unsafe_code)]` | Pure typed domain models and invariants: `OpportunityId`, `ApplicationStatus`, `CompanyPolicy`, `RecruiterLock`, `PolicyViolation`, verified fact-graph identifiers, and state-transition rules. Holds zero I/O or UI dependencies. |
+| `crates/hunt-store` | Native (Desktop / Mobile) | `#[forbid(unsafe_code)]` | Local-first SQLite persistence boundary, migrations, deterministic snapshot import/export, zero-PII privacy validator, and WebCrypto-compatible encrypted bundle packaging for GitHub Pages sync. |
+| `crates/hunt-ats` | Native (Async Runtime) | `#[forbid(unsafe_code)]` | Typed ATS discovery and HTTP-200 liveness connectors (`Workday`, `Greenhouse`, `Ashby`, `Lever`, `SmartRecruiters`, `USAJOBS`, custom feeds), Req-ID deduplication, and the deterministic 1-page resume verification gate (Typst / Tectonic LaTeX compilation + `pdftotext` and dimension validation). |
+| `crates/hunt-mcp` | Native (stdio MCP) | `#[forbid(unsafe_code)]` | Exposes typed `hunt-domain`, `hunt-store`, and `hunt-ats` operations as an MCP server with valid Python-identifier tool names so external harnesses and the Antigravity SDK sidecar operate through validated contracts. |
+| `apps/ui` | Desktop + `wasm32-unknown-unknown` + Mobile | `#[forbid(unsafe_code)]` | Single Rust UI crate built with Leptos and Tauri v2. Renders pipeline telemetry, fact-graph controls, approval prompts, and offline-ready interview prep packs without maintaining a second authoritative store. |
+| `orchestrator/` | Desktop Sidecar (Python 3.11+) | N/A | Thin Google Antigravity SDK (`google-antigravity`) multi-agent runner connecting to `hunt-mcp` over stdio for Discovery, Fact-Checked Tailoring, Safe Drafting, Email Reconciliation, and Interview Prep. |
+
+## Antigravity SDK Orchestrator Sidecar
+
+The `orchestrator/` package separates LLM orchestration from Rust domain enforcement:
+
+- **Backend portability**: `orchestrator/hunt_orchestrator/config.py` supports three explicit runtime configurations through the Google Antigravity SDK:
+  - **Hosted Gemini (`LocalAgentConfig`)**: Google AI Studio via `GEMINI_API_KEY`, or Gemini Enterprise Agent Platform (Vertex AI) in Standard Mode (ADC with `vertex=True`, `project`, `location`) or Express Mode (`vertex=True`, `api_key`).
+  - **On-device LiteRT (`LiteRTAgentConfig`)**: Local managed execution (such as Gemma 4 26B via `litert-lm`) on GPU (Metal/CUDA) or NPU with zero cloud credentials and automatic context compaction.
+  - **Local OpenAI-compatible servers (`LocalOpenAIAgentConfig`)**: Connects to independently managed local endpoints such as Ollama or LM Studio.
+- **MCP stdio bridge**: Launches and supervises `hunt-mcp` via `types.McpStdioServer` with explicit per-role tool allowlists (`enabled_tools`) to minimize prompt context and enforce least privilege.
+- **Role specialization**: `orchestrator/hunt_orchestrator/runner.py` defines five bounded subagent roles (`discovery`, `tailoring`, `safe_drafting`, `email_reconciliation`, `interview_prep`) with explicit `max_subagent_depth` and `allowed_subagents` scoping.
+- **Declarative deny-by-default policies**: Starts from `policy.deny_all()`, explicitly allows only read-only `hunt-mcp` tools, requires interactive `policy.ask_user` confirmation for any state-mutating or external action, and denies raw shell execution (`run_command`) unless explicitly sandboxed and approved.
+
+## Cross-Platform Target Matrix
+
+| Target | Packaging | Local Persistence | Orchestration | Static Sync / Publishing |
+| :--- | :--- | :--- | :--- | :--- |
+| **Linux / macOS / Windows Desktop** | Tauri v2 + Leptos (`apps/ui`) | Local SQLite (`hunt-store`) + OS Keychain | Local `hunt-mcp` + Python Antigravity SDK sidecar | Direct Git / GitHub Pages publisher (public sanitized or encrypted) |
+| **Web (GitHub Pages)** | Static Leptos CSR WASM bundle (`apps/ui` on `wasm32`) | Browser memory / WebCrypto decrypted snapshot | Read-only viewer (no local sidecar) | Consumes public sanitized JSON or decrypts AES-GCM sync bundle in-browser |
+| **iOS & Android** | Tauri v2 Mobile (`apps/ui`) | Local SQLite + iOS Keychain / Android Keystore | Triggered remotely or via desktop sync | Offline interview dossiers + client-side decrypted GitHub Pages sync |
+
+## Privacy & GitHub Pages Static Hosting Model
+
+HuntOS eliminates always-on SaaS backends by separating local authoritative storage from static GitHub Pages snapshots through a mandatory privacy gate:
+
+1. **Public Sanitized Mode**:
+   - Emits funnel counts, Sankey/conversion metrics, track distributions, ATS friction aggregates, and anonymized opportunity progress as static JSON alongside the WASM viewer.
+   - A deterministic validator in `hunt-store` rejects any payload containing email addresses, phone numbers, street addresses, OAuth tokens, compensation targets, recruiter names, or private notes before publishing.
+2. **Private Encrypted Mode (WebCrypto AES-GCM)**:
+   - Serializes the full pipeline and interview prep dossiers, encrypts the payload client-side using AES-GCM with a user-held or passkey-derived key, and publishes only authenticated ciphertext blobs to static GitHub Pages storage.
+   - Web, iOS, and Android clients fetch the static ciphertext and decrypt entirely on-device with zero server-side key access.
+
+## Safety, Policy & Verification Invariants
+
+Every application workflow passes hard-coded domain and SDK safety invariants:
+
+- **Recruiter & Warm-Intro Lock (`RecruiterLock`)**: When an active recruiter representation or warm introduction exists for a company, direct portal applications for that company are blocked by `hunt-domain` with a typed `PolicyViolation` until the lock expires or is explicitly cleared.
+- **Rolling Company Cap Engine (`CompanyPolicy`)**: Enforces company-specific submission limits (such as rolling 30-day application ceilings, single-active-requisition limits, and post-rejection cooldown windows) before any draft or submission attempt is permitted.
+- **Candidate Home Deduplication**: Cross-checks target requisition IDs against existing active and prior applications to prevent duplicate submissions.
+- **No CAPTCHA / Anti-Bot Bypass**: Agents never solve, click through, compute, or circumvent CAPTCHAs, proof-of-work gates, or anti-bot challenges; encountering one immediately pauses execution for human action.
+- **Mandatory Human Confirmation Before Outbound Actions**: Browser drafting pauses before final submission (`Stop-Before-Submit`) and on any ambiguous or ungrounded question; no outbound application submission, recruiter email, or external message is sent without explicit user confirmation.
+- **Fact-Graph Grounding & 1-Page Verification Gate**: Resume tailoring selects and rephrases strictly from verified career facts; compiled PDFs must pass automated page-count (strictly 1 US Letter page), clean `pdftotext` extraction, and SHA-256 provenance binding before attachment.

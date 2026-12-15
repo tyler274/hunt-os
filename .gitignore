@@ -1,0 +1,24 @@
+# Rust build outputs
+/target/
+**/target/
+
+# Nix & direnv
+/.direnv/
+/result
+/result*
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# Local runtime state & private databases (never commit)
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+/dist/
+/ci-timings/
