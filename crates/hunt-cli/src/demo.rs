@@ -11,7 +11,10 @@ use hunt_domain::{
     ProjectFact, RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread,
     ReplyApprovalState, RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
-use hunt_store::{NewPracticeProblem, PracticeDifficulty, PracticeTestCase, SqliteStore};
+use hunt_store::{
+    ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
+};
 
 use crate::server::{
     serve_blocking, start_local_server, DemoServerInfo, LocalServerConfig, LocalServerHandle,
@@ -133,6 +136,7 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
     store.upsert_interview_pack(&veritas_pack)?;
 
     let _ = seed_default_practice_problems_if_empty(store)?;
+    seed_demo_swarm_hub_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1317,4 +1321,51 @@ fn builtin_practice_problems() -> Vec<NewPracticeProblem> {
             source_tag: "builtin".to_owned(),
         },
     ]
+}
+
+/// Deterministic zero-PII Antigravity conversations returned by `GET /api/swarm/status` in demo mode.
+pub(crate) fn demo_swarm_conversations() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "id": "conv-demo-huntos-scout",
+            "title": "HuntOS Multi-ATS Scout & Policy Guard",
+            "run_state": "RUNNING",
+            "runState": "RUN_STATE_RUNNING",
+            "tags": ["huntos", "swarm", "ats"],
+            "updated_at": DEMO_UPDATED_AT
+        }),
+        serde_json::json!({
+            "id": "conv-demo-huntos-prep",
+            "title": "Helios Silicon GPU Interview Prep Pack",
+            "run_state": "IDLE",
+            "runState": "RUN_STATE_IDLE",
+            "tags": ["huntos", "prep"],
+            "updated_at": DEMO_UPDATED_AT
+        }),
+    ]
+}
+
+fn seed_demo_swarm_hub_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    if store.list_swarm_messages(1)?.is_empty() {
+        store.append_swarm_message(&SwarmMessage {
+            id: "swarm-demo-welcome-1".to_owned(),
+            role: SwarmMessageRole::Assistant,
+            content: "HuntOS Swarm Co-Pilot ready in Demo Mode: 18 synthetic opportunities (2 active interviews, 13 W-2 + 5 B2B), 2 live policy guardrails (RecruiterLock + 30-day RollingCap), and 8 offline coding drills loaded.".to_owned(),
+            mode: "demo_fallback".to_owned(),
+            conversation_id: Some("conv-demo-huntos-scout".to_owned()),
+            created_at: DEMO_UPDATED_AT.to_owned(),
+        })?;
+    }
+    if store.list_self_improvement_proposals()?.is_empty() {
+        let _ = store.create_self_improvement_proposal(&SelfImprovementProposal {
+            id: "proposal-demo-1".to_owned(),
+            title: "Add Lever ATS board liveness probe cache".to_owned(),
+            rationale: "Cache HTTP 200 board responses for 10 minutes during multi-track discovery sprints to stay well below rate limits.".to_owned(),
+            target_area: ImprovementTargetArea::Ats,
+            status: "queued_for_pr".to_owned(),
+            conversation_id: Some("conv-demo-huntos-scout".to_owned()),
+            created_at: DEMO_UPDATED_AT.to_owned(),
+        })?;
+    }
+    Ok(())
 }

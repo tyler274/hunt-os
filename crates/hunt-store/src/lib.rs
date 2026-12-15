@@ -21,8 +21,9 @@ pub use pii::{
 };
 pub use sqlite::{
     today_iso_utc, BrowserScript, BrowserScriptFilter, BrowserScriptLanguage, EncryptedVaultReport,
-    NewBrowserScript, NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage,
-    PracticeProblem, PracticeTestCase, SqliteStore, VaultSnapshotPayload,
+    ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
+    PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
+    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
