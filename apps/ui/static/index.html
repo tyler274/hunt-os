@@ -16,16 +16,15 @@
     <div class="topbar-inner">
       <div class="topbar-left">
         <button id="nav-drawer-toggle" class="btn btn-icon nav-drawer-btn" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="app-sidebar">☰</button>
-        <button id="nav-collapse-toggle" class="btn btn-icon nav-collapse-btn" type="button" aria-label="Toggle navigation rail" aria-pressed="false" title="Collapse or expand navigation rail">⇔</button>
+        <button id="nav-collapse-toggle" class="btn btn-icon nav-collapse-btn" type="button" aria-label="Toggle navigation rail" aria-expanded="true" aria-pressed="false" title="Collapse or expand navigation rail">⇔</button>
         <div class="brand-lockup">
-          <img class="brand-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" width="32" height="32">
+          <img class="brand-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" width="30" height="30">
           <div class="brand-compact">
             <div class="brand-row">
               <h1>Hunt<span class="brand-accent">OS</span></h1>
               <span id="active-section-breadcrumb" class="breadcrumb-pill">Command / Overview</span>
               <span id="last-updated" class="pill tabular">Loading…</span>
             </div>
-            <p id="campaign-subtitle" class="subtitle">Local-First Job Search Operating System</p>
           </div>
         </div>
       </div>
@@ -38,8 +37,8 @@
         <button id="live-sync-toggle" class="btn btn-sm live-sync-btn hidden" type="button" aria-pressed="true" title="Toggle 15s non-destructive background auto-sync">Live Sync: ON</button>
         <span id="topbar-campaign-pill" class="pill tabular hidden">0 submitted</span>
         <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
-        <button id="export-csv-btn" class="btn btn-sm" type="button">Export CSV</button>
-        <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle theme" title="Toggle Dark / Light theme">
+        <button id="export-csv-btn" class="btn btn-sm hidden" type="button" aria-hidden="true">Export CSV</button>
+        <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle theme" aria-pressed="false" title="Toggle Dark / Light theme">
           <span id="theme-icon" aria-hidden="true">☀</span>
         </button>
       </div>
@@ -58,64 +57,68 @@
       <nav class="nav-tabs nav-rail" role="tablist" aria-label="Primary views">
         <div class="nav-group">
           <div class="nav-group-label">Command</div>
-          <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◈</span><span>Overview</span></span>
+          <button type="button" role="tab" class="nav-tab is-active" data-tab="overview" aria-selected="true" title="Overview">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◈</span><span class="nav-label">Overview</span></span>
           </button>
-          <button id="tab-swarm" type="button" role="tab" class="nav-tab" data-tab="swarm" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✦</span><span>Swarm &amp; Chat</span></span>
+          <button id="tab-swarm" type="button" role="tab" class="nav-tab" data-tab="swarm" aria-selected="false" title="Swarm & Chat">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✦</span><span class="nav-label">Swarm &amp; Chat</span></span>
             <span id="swarm-count-pill" class="tab-count tabular hidden">0</span>
           </button>
         </div>
 
         <div class="nav-group">
           <div class="nav-group-label">Pipeline</div>
-          <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▤</span><span>Ledger</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="ledger" aria-selected="false" title="Ledger">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▤</span><span class="nav-label">Ledger</span></span>
           </button>
-          <button id="tab-discover" type="button" role="tab" class="nav-tab" data-tab="discover" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◎</span><span>Discover</span></span>
+          <button id="tab-discover" type="button" role="tab" class="nav-tab" data-tab="discover" aria-selected="false" title="Discover">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◎</span><span class="nav-label">Discover</span></span>
             <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
           </button>
-          <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✉</span><span>Threads</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="threads" aria-selected="false" title="Threads">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">✉</span><span class="nav-label">Threads</span></span>
             <span id="threads-count-pill" class="tab-count tabular hidden">0</span>
           </button>
-          <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◆</span><span>Contracts &amp; B2B</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="contracts" aria-selected="false" title="Contracts & B2B">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◆</span><span class="nav-label">Contracts &amp; B2B</span></span>
           </button>
         </div>
 
         <div class="nav-group">
           <div class="nav-group-label">Candidate Kit</div>
-          <button id="tab-answers" type="button" role="tab" class="nav-tab" data-tab="answers" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">☑</span><span>Answer Vault</span></span>
+          <button id="tab-answers" type="button" role="tab" class="nav-tab" data-tab="answers" aria-selected="false" title="Answer Vault">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">☑</span><span class="nav-label">Answer Vault</span></span>
             <span id="answers-count-pill" class="tab-count tabular hidden">0</span>
           </button>
-          <button id="tab-resumes" type="button" role="tab" class="nav-tab" data-tab="resumes" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▣</span><span>Resumes</span></span>
+          <button id="tab-resumes" type="button" role="tab" class="nav-tab" data-tab="resumes" aria-selected="false" title="Resumes">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▣</span><span class="nav-label">Resumes</span></span>
             <span id="resumes-count-pill" class="tab-count tabular hidden">0</span>
           </button>
-          <button type="button" role="tab" class="nav-tab" data-tab="prep" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">★</span><span>Interview Prep</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="prep" aria-selected="false" title="Interview Prep">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">★</span><span class="nav-label">Interview Prep</span></span>
             <span id="prep-count-pill" class="tab-count tabular hidden">0</span>
           </button>
-          <button id="tab-practice" type="button" role="tab" class="nav-tab" data-tab="practice" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⌘</span><span>Practice Lab</span></span>
+          <button id="tab-practice" type="button" role="tab" class="nav-tab" data-tab="practice" aria-selected="false" title="Practice Lab">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⌘</span><span class="nav-label">Practice Lab</span></span>
             <span id="practice-count-pill" class="tab-count tabular hidden">0</span>
           </button>
         </div>
 
         <div class="nav-group">
           <div class="nav-group-label">Workspace</div>
-          <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◫</span><span>Browser</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false" title="Browser">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◫</span><span class="nav-label">Browser</span></span>
           </button>
-          <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false">
-            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⛨</span><span>Vault &amp; Sync</span></span>
+          <button type="button" role="tab" class="nav-tab" data-tab="vault" aria-selected="false" title="Vault & Sync">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⛨</span><span class="nav-label">Vault &amp; Sync</span></span>
             <span id="vault-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
           </button>
         </div>
       </nav>
+
+      <div class="sidebar-footer">
+        <p id="campaign-subtitle" class="sidebar-subtitle">Local-First Job Search Operating System</p>
+      </div>
     </aside>
 
     <div class="app-content">
@@ -140,68 +143,68 @@
       <div id="demo-result" class="demo-result hidden" role="status"></div>
     </section>
 
-    <!-- Hero KPI Strip -->
-    <section class="kpi-grid" aria-label="Pipeline key metrics">
-      <article class="kpi-card kpi-clickable" data-kpi-status="submitted" tabindex="0" role="button">
-        <div class="kpi-head">
-          <span class="kpi-label">Submitted</span>
-          <button id="kpi-interview-pill" class="interview-pill hidden" type="button">★ Interviews: 0</button>
-        </div>
-        <div class="kpi-value-row">
-          <span id="kpi-submitted" class="kpi-val tabular">—</span>
-          <span id="kpi-submitted-pct" class="kpi-delta tabular"></span>
-        </div>
-        <p id="kpi-submitted-sub" class="kpi-sub tabular">— unique companies</p>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Daily Velocity</span>
-          <span id="kpi-goal-date" class="kpi-tag tabular">—</span>
-        </div>
-        <div class="goal-wrap">
-          <div id="kpi-goal-ring" class="goal-ring" aria-hidden="true"></div>
-          <div class="goal-meta">
-            <div class="kpi-value-row">
-              <span id="kpi-today" class="kpi-val tabular">—</span>
-              <span id="kpi-goal-denom" class="kpi-denom tabular">/ 100</span>
-            </div>
-            <div class="progress-track"><div id="kpi-goal-bar" class="progress-fill"></div></div>
-            <p id="kpi-goal-sub" class="kpi-sub tabular">0% of daily goal</p>
-          </div>
-        </div>
-      </article>
-
-      <article class="kpi-card kpi-clickable" data-kpi-status="action_group" tabindex="0" role="button">
-        <div class="kpi-head">
-          <span class="kpi-label">Action Ready</span>
-          <span class="dot dot-ready"></span>
-        </div>
-        <div class="kpi-value-row"><span id="kpi-action" class="kpi-val tabular">—</span></div>
-        <p id="kpi-action-sub" class="kpi-sub tabular">— ready · — action needed</p>
-      </article>
-
-      <article class="kpi-card kpi-clickable" data-kpi-tab="contracts" tabindex="0" role="button">
-        <div class="kpi-head">
-          <span class="kpi-label">W-2 vs. B2B</span>
-          <span class="dot dot-b2b"></span>
-        </div>
-        <div class="kpi-value-row"><span id="kpi-kind-split" class="kpi-val tabular">—</span></div>
-        <p id="kpi-kind-sub" class="kpi-sub tabular">W-2 Full-Time · B2B Contracting</p>
-      </article>
-
-      <article class="kpi-card kpi-clickable" data-kpi-status="queued" tabindex="0" role="button">
-        <div class="kpi-head">
-          <span class="kpi-label">Verified Queue</span>
-          <span class="dot dot-queued"></span>
-        </div>
-        <div class="kpi-value-row"><span id="kpi-queued" class="kpi-val tabular">—</span></div>
-        <p id="kpi-queued-sub" class="kpi-sub tabular">HTTP-200 verified openings</p>
-      </article>
-    </section>
-
     <!-- Tab 1: Overview & Interactive Pure-SVG Charts -->
     <section id="panel-overview" class="tab-panel">
+      <!-- Hero KPI Strip (scoped to Overview so other tabs get full viewport height) -->
+      <section class="kpi-grid" aria-label="Pipeline key metrics">
+        <article class="kpi-card kpi-clickable" data-kpi-status="submitted" tabindex="0" role="button">
+          <div class="kpi-head">
+            <span class="kpi-label">Submitted</span>
+            <button id="kpi-interview-pill" class="interview-pill hidden" type="button">★ Interviews: 0</button>
+          </div>
+          <div class="kpi-value-row">
+            <span id="kpi-submitted" class="kpi-val tabular">—</span>
+            <span id="kpi-submitted-pct" class="kpi-delta tabular"></span>
+          </div>
+          <p id="kpi-submitted-sub" class="kpi-sub tabular">— unique companies</p>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Daily Velocity</span>
+            <span id="kpi-goal-date" class="kpi-tag tabular">—</span>
+          </div>
+          <div class="goal-wrap">
+            <div id="kpi-goal-ring" class="goal-ring" aria-hidden="true"></div>
+            <div class="goal-meta">
+              <div class="kpi-value-row">
+                <span id="kpi-today" class="kpi-val tabular">—</span>
+                <span id="kpi-goal-denom" class="kpi-denom tabular">/ 100</span>
+              </div>
+              <div class="progress-track"><div id="kpi-goal-bar" class="progress-fill"></div></div>
+              <p id="kpi-goal-sub" class="kpi-sub tabular">0% of daily goal</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-clickable" data-kpi-status="action_group" tabindex="0" role="button">
+          <div class="kpi-head">
+            <span class="kpi-label">Action Ready</span>
+            <span class="dot dot-ready"></span>
+          </div>
+          <div class="kpi-value-row"><span id="kpi-action" class="kpi-val tabular">—</span></div>
+          <p id="kpi-action-sub" class="kpi-sub tabular">— ready · — action needed</p>
+        </article>
+
+        <article class="kpi-card kpi-clickable" data-kpi-tab="contracts" tabindex="0" role="button">
+          <div class="kpi-head">
+            <span class="kpi-label">W-2 vs. B2B</span>
+            <span class="dot dot-b2b"></span>
+          </div>
+          <div class="kpi-value-row"><span id="kpi-kind-split" class="kpi-val tabular">—</span></div>
+          <p id="kpi-kind-sub" class="kpi-sub tabular">W-2 Full-Time · B2B Contracting</p>
+        </article>
+
+        <article class="kpi-card kpi-clickable" data-kpi-status="queued" tabindex="0" role="button">
+          <div class="kpi-head">
+            <span class="kpi-label">Verified Queue</span>
+            <span class="dot dot-queued"></span>
+          </div>
+          <div class="kpi-value-row"><span id="kpi-queued" class="kpi-val tabular">—</span></div>
+          <p id="kpi-queued-sub" class="kpi-sub tabular">HTTP-200 verified openings</p>
+        </article>
+      </section>
+
       <!-- Active Deadlines & Assessments Command Strip -->
       <section id="overview-deadlines-section" class="card deadlines-section" aria-label="Active deadlines and assessments">
         <div class="card-head">
@@ -212,6 +215,7 @@
           <div class="inline-actions">
             <span id="deadlines-stat-upcoming" class="pill swarm-pill-warn tabular">Upcoming: 0</span>
             <span id="deadlines-stat-completed" class="pill pill-vault-unlocked tabular">Completed: 0</span>
+            <button id="deadlines-hide-completed-toggle" class="btn btn-sm hidden" type="button" aria-pressed="false">Hide Completed</button>
             <button id="assessment-add-toggle" class="btn btn-primary btn-sm hidden" type="button">+ Add Deadline</button>
           </div>
         </div>
@@ -418,13 +422,13 @@
           <table id="ledger-table">
             <thead>
               <tr>
-                <th data-sort="appliedDate"><button type="button" class="th-btn">Date <span class="sort-ind"></span></button></th>
+                <th class="col-date" data-sort="appliedDate"><button type="button" class="th-btn">Date <span class="sort-ind"></span></button></th>
                 <th data-sort="company"><button type="button" class="th-btn">Company <span class="sort-ind"></span></button></th>
                 <th data-sort="role"><button type="button" class="th-btn">Role &amp; Req ID <span class="sort-ind"></span></button></th>
                 <th data-sort="track"><button type="button" class="th-btn">Track <span class="sort-ind"></span></button></th>
-                <th data-sort="ats"><button type="button" class="th-btn">ATS <span class="sort-ind"></span></button></th>
+                <th class="col-ats" data-sort="ats"><button type="button" class="th-btn">ATS <span class="sort-ind"></span></button></th>
                 <th data-sort="location"><button type="button" class="th-btn">Location <span class="sort-ind"></span></button></th>
-                <th data-sort="resume"><button type="button" class="th-btn">Resume <span class="sort-ind"></span></button></th>
+                <th class="col-resume" data-sort="resume"><button type="button" class="th-btn">Resume <span class="sort-ind"></span></button></th>
                 <th data-sort="status"><button type="button" class="th-btn">Status <span class="sort-ind"></span></button></th>
                 <th class="col-link">Link</th>
                 <th id="ledger-col-edit" class="col-plain col-action hidden">Edit</th>
@@ -555,9 +559,9 @@
         </div>
 
         <div class="answers-stats-strip" aria-label="Answer vault summary">
-          <span id="answers-stat-verified" class="pill pill-vault-unlocked tabular">Verified: 0</span>
-          <span id="answers-stat-needs-input" class="pill swarm-pill-warn tabular">Needs Input: 0</span>
-          <span id="answers-stat-total" class="pill tabular">Total: 0</span>
+          <button id="answers-stat-needs-input" class="pill swarm-pill-warn tabular stat-filter-btn" type="button" title="Filter to Needs Input">Needs Input: 0</button>
+          <button id="answers-stat-verified" class="pill pill-vault-unlocked tabular stat-filter-btn" type="button" title="Filter to Verified">Verified: 0</button>
+          <button id="answers-stat-total" class="pill tabular stat-filter-btn" type="button" title="Show All Answers">Total: 0</button>
         </div>
 
         <div id="answers-static-notice" class="info-callout" role="note">
@@ -776,7 +780,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Tracked ContractB2B Engagements (Ledger)</h2>
+              <h2>Tracked B2B / Contract Engagements (Ledger)</h2>
               <p id="contracts-subtitle" class="card-desc">1099 / C2C / Retainer / Fractional engagements tracked alongside W-2 search</p>
             </div>
           </div>
@@ -946,34 +950,37 @@
             </form>
           </section>
 
-          <!-- Screenshot Paste & Concise Reasoning Solver -->
-          <section id="practice-screenshot-section" class="practice-screenshot-section" aria-label="Screenshot analyzer and concise reasoning solver">
+          <!-- Screenshot Paste & Concise Reasoning Solver (collapsed by default so Code Editor stays above the fold) -->
+          <section id="practice-screenshot-section" class="practice-screenshot-section is-collapsed" aria-label="Screenshot analyzer and concise reasoning solver">
             <div class="app-editor-head">
-              <div class="app-editor-title">
-                <h3>Screenshot Analyzer &amp; Concise Reasoning Solver</h3>
-                <span class="chip">Ctrl+V Paste &middot; Drag &amp; Drop &middot; PNG/JPEG/WebP</span>
-              </div>
+              <button id="practice-screenshot-toggle" class="practice-collapse-trigger" type="button" aria-expanded="false" aria-controls="practice-screenshot-body">
+                <span class="practice-collapse-chevron" aria-hidden="true">▸</span>
+                <span>Screenshot Analyzer &amp; Reasoning Solver (Ctrl+V anywhere to paste)</span>
+                <span class="chip">PNG / JPEG / WebP</span>
+              </button>
               <button id="practice-screenshot-clear-btn" class="btn btn-sm btn-ghost hidden" type="button">Clear Image</button>
             </div>
 
-            <div id="practice-screenshot-zone" class="practice-dropzone" tabindex="0">
-              <div class="practice-dropzone-copy">
-                <span>Paste a problem screenshot (<code>Ctrl+V</code>), drag &amp; drop an image here, or browse:</span>
-                <label class="btn btn-sm" for="practice-screenshot-input">Choose Image</label>
-                <input id="practice-screenshot-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp">
+            <div id="practice-screenshot-body" class="practice-screenshot-body hidden">
+              <div id="practice-screenshot-zone" class="practice-dropzone" tabindex="0">
+                <div class="practice-dropzone-copy">
+                  <span>Paste a problem screenshot (<code>Ctrl+V</code>), drag &amp; drop an image here, or browse:</span>
+                  <label class="btn btn-sm" for="practice-screenshot-input">Choose Image</label>
+                  <input id="practice-screenshot-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp">
+                </div>
+                <div id="practice-screenshot-preview" class="practice-preview hidden">
+                  <img id="practice-screenshot-thumb" class="practice-thumb" alt="Problem screenshot preview">
+                  <span id="practice-screenshot-meta" class="chip"></span>
+                </div>
               </div>
-              <div id="practice-screenshot-preview" class="practice-preview hidden">
-                <img id="practice-screenshot-thumb" class="practice-thumb" alt="Problem screenshot preview">
-                <span id="practice-screenshot-meta" class="chip"></span>
+
+              <div class="practice-solve-row">
+                <input id="practice-screenshot-text" class="search-input" type="text" placeholder="Optional problem text or extra context (press Enter to analyze)…" autocomplete="off">
+                <button id="practice-solve-btn" class="btn btn-primary btn-sm" type="button">Analyze &amp; Explain Solution</button>
               </div>
-            </div>
 
-            <div class="practice-solve-row">
-              <input id="practice-screenshot-text" class="search-input" type="text" placeholder="Optional problem text or extra context (works with or without a screenshot)…" autocomplete="off">
-              <button id="practice-solve-btn" class="btn btn-primary btn-sm" type="button">Analyze &amp; Explain Solution</button>
+              <div id="practice-solution-panel" class="practice-solution-panel hidden"></div>
             </div>
-
-            <div id="practice-solution-panel" class="practice-solution-panel hidden"></div>
           </section>
 
           <!-- Two-Column Workspace -->
@@ -1062,7 +1069,7 @@
                 <button type="button" class="btn btn-sm swarm-quick-btn" data-swarm-action="chat" data-swarm-prompt="Summarize today's job-hunt progress, active interviews, and immediate next deadlines.">Summarize Today's Progress &amp; Next Deadlines</button>
                 <button type="button" class="btn btn-sm swarm-quick-btn" data-swarm-action="chat" data-swarm-prompt="Prioritize our highest-fit queued roles and suggest the top next actions.">Prioritize Highest-Fit Queued Roles</button>
                 <button type="button" class="btn btn-sm swarm-quick-btn" data-swarm-action="chat" data-swarm-prompt="Prep me for my next active interview with key talking points and technical drills.">Prep Me for Next Active Interview</button>
-                <button type="button" class="btn btn-sm swarm-quick-btn" data-swarm-action="spawn_antigravity" data-swarm-prompt="Launch a focused HuntOS Antigravity swarm session to review today's pipeline priorities and verify open engineering tasks.">Spawn Antigravity Swarm Session</button>
+                <button type="button" class="btn btn-sm swarm-quick-btn" data-swarm-action="prefill_spawn" data-swarm-prompt="Launch a focused HuntOS Antigravity swarm session to review today's pipeline priorities and verify open engineering tasks.">Spawn Antigravity Swarm Session</button>
               </div>
 
               <div id="swarm-chat-log" class="swarm-chat-log" aria-live="polite"></div>
@@ -1071,7 +1078,7 @@
                 <label class="field-label" for="swarm-chat-input">Co-Pilot Prompt</label>
                 <textarea id="swarm-chat-input" class="draft-textarea" rows="3" placeholder="Ask about pipeline velocity, active interviews, or dispatch a scoped task to the Antigravity Swarm…"></textarea>
                 <div class="draft-actions">
-                  <span class="card-desc">Grounded in live SQLite stats. Never sends external recruiter emails automatically.</span>
+                  <span class="card-desc">Enter to send &middot; Shift+Enter for newline &middot; Grounded in live SQLite stats.</span>
                   <div class="inline-actions">
                     <button id="swarm-dispatch-btn" class="btn btn-sm" type="button">Dispatch to Antigravity Swarm</button>
                     <button id="swarm-chat-send" class="btn btn-primary btn-sm" type="submit">Send to Co-Pilot</button>

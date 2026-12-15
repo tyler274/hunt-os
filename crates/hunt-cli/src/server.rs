@@ -355,12 +355,16 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
         return match config.demo_info.as_ref() {
             Some(info) => HttpResponse::json_ok(&json!({
                 "demo": info.demo,
+                "demo_mode": info.demo,
                 "vaultPassphrase": info.vault_passphrase,
                 "recruiterLockCompany": info.recruiter_lock_company,
                 "capCompany": info.cap_company,
                 "interviewOpportunityId": info.interview_opportunity_id
             })),
-            None => HttpResponse::json_error(404, "Not Found", "demo mode is not active"),
+            None => HttpResponse::json_ok(&json!({
+                "demo": false,
+                "demo_mode": false
+            })),
         };
     }
 
@@ -400,6 +404,10 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/threads" && req.method == "GET" {
         return api_threads(config);
+    }
+
+    if raw_path == "/api/prep" && req.method == "GET" {
+        return api_list_prep(config);
     }
 
     if let Some(opp_segment) = raw_path.strip_prefix("/api/prep/") {
@@ -739,6 +747,52 @@ fn api_threads(config: &LocalServerConfig) -> HttpResponse {
         },
         Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     }
+}
+
+fn api_list_prep(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let packs = match store.list_prep_packs() {
+        Ok(p) => p,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let items: Vec<Value> = packs
+        .into_iter()
+        .map(|pack| {
+            let opp = store.get_opportunity(&pack.opportunity_id).ok();
+            let markdown = render_interview_pack_markdown(&pack, opp.as_ref());
+            let company = opp
+                .as_ref()
+                .map(|o| o.company_name.clone())
+                .unwrap_or_else(|| pack.company_slug.as_str().to_owned());
+            let role = opp.as_ref().map(|o| o.role.clone()).unwrap_or_default();
+            let resume = opp
+                .as_ref()
+                .map(|o| o.resume.clone())
+                .unwrap_or_else(|| pack.resume_artifact.clone());
+            let track = opp
+                .as_ref()
+                .map(|o| o.track.as_str().to_owned())
+                .unwrap_or_default();
+            let status = opp
+                .as_ref()
+                .map(|o| o.status.as_tracker_str().to_owned())
+                .unwrap_or_default();
+            json!({
+                "opportunity_id": pack.opportunity_id,
+                "company": company,
+                "role": role,
+                "resume": resume,
+                "track": track,
+                "status": status,
+                "pack": pack,
+                "markdown": markdown
+            })
+        })
+        .collect();
+    HttpResponse::json_ok(&json!({ "prep_packs": items }))
 }
 
 fn api_prep(config: &LocalServerConfig, opp_raw: &str) -> HttpResponse {
@@ -3222,36 +3276,52 @@ impl SwarmEnvState {
     }
 }
 
-fn compute_swarm_db_summary(store: &SqliteStore) -> Result<Value, StoreError> {
-    let opps = store.list_opportunities()?;
-    let total_records = opps.len();
-    let submitted_total = opps
-        .iter()
-        .filter(|o| o.status.counts_toward_rolling_cap())
-        .count();
-    let interviews = opps
-        .iter()
-        .filter(|o| o.status == ApplicationStatus::Interview)
-        .count();
-    let queued = opps
-        .iter()
-        .filter(|o| {
-            matches!(
-                o.status,
-                ApplicationStatus::Queued | ApplicationStatus::ReadyToSubmit
-            )
-        })
-        .count();
+fn compute_swarm_db_summary(
+    store: &SqliteStore,
+    config: &LocalServerConfig,
+) -> Result<Value, StoreError> {
+    let stats =
+        store.compute_stats(config.daily_goal, &config.campaign_name, &config.updated_at)?;
     let threads_count = store.list_recruiter_threads()?.len();
     let practice_problems_count = store.count_practice_problems()?;
     Ok(json!({
-        "total_records": total_records,
-        "submitted_total": submitted_total,
-        "interviews": interviews,
-        "queued": queued,
+        "total_records": stats.totals.all,
+        "submitted_total": stats.totals.submitted_campaign,
+        "submitted_active": stats.totals.submitted,
+        "interviews": stats.totals.interviews,
+        "queued": stats.totals.queued + stats.totals.ready_to_submit,
         "threads_count": threads_count,
         "practice_problems_count": practice_problems_count
     }))
+}
+
+fn ensure_attached_conversation_listed(
+    conversations: &mut Vec<Value>,
+    active_conversation_id: Option<&str>,
+) {
+    let Some(active_id) = active_conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let already_listed = conversations
+        .iter()
+        .any(|c| c.get("id").and_then(Value::as_str) == Some(active_id));
+    if !already_listed {
+        conversations.insert(
+            0,
+            json!({
+                "id": active_id,
+                "title": "Current Antigravity Session (Attached)",
+                "status": "RUNNING",
+                "run_state": "RUNNING",
+                "runState": "RUN_STATE_RUNNING",
+                "tags": ["attached", "live"],
+                "updated_at": format!("{}T00:00:00Z", today_iso_utc())
+            }),
+        );
+    }
 }
 
 fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
@@ -3264,7 +3334,7 @@ fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
     };
     let _ = seed_default_practice_problems_if_empty(&mut store);
 
-    let db_summary = match compute_swarm_db_summary(&store) {
+    let db_summary = match compute_swarm_db_summary(&store, config) {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -3292,7 +3362,7 @@ fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
         "live_local_only"
     };
 
-    let conversations = if is_demo {
+    let mut conversations = if is_demo {
         demo_swarm_conversations()
     } else if let (Some(addr), Some(token)) = (
         env_state.ls_address.as_deref(),
@@ -3302,6 +3372,13 @@ fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
     } else {
         Vec::new()
     };
+
+    if !is_demo {
+        ensure_attached_conversation_listed(
+            &mut conversations,
+            env_state.active_conversation_id.as_deref(),
+        );
+    }
 
     // Never return raw secret values (CSRF token, Gemini API key, or LS address).
     HttpResponse::json_ok(&json!({
@@ -3354,7 +3431,7 @@ fn api_swarm_chat(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
     };
     let _ = seed_default_practice_problems_if_empty(&mut store);
 
-    let db_summary = match compute_swarm_db_summary(&store) {
+    let db_summary = match compute_swarm_db_summary(&store, config) {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -4884,11 +4961,11 @@ fn build_b2b_pitch_draft(lead: &B2bLead, custom_focus: Option<&str>) -> (String,
 
     let subject = format!("{} — {subject_tag} (Dabney.moe)", lead.organization);
 
-    let angle_line = if !lead.pitch_angle.trim().is_empty() {
+    let trimmed_angle = lead.pitch_angle.trim().trim_end_matches('.');
+    let angle_line = if !trimmed_angle.is_empty() {
         format!(
-            "Specifically for {}, I noticed a strong fit around: {}.",
-            lead.organization,
-            lead.pitch_angle.trim()
+            "Specifically for {}, I noticed a strong fit around: {trimmed_angle}.",
+            lead.organization
         )
     } else {
         format!(
@@ -5106,5 +5183,40 @@ mod tests {
         );
 
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn attached_conversation_synthesis_and_b2b_draft_period_normalization() {
+        let mut conversations = Vec::new();
+        ensure_attached_conversation_listed(&mut conversations, Some("conv-live-123"));
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0]["id"], json!("conv-live-123"));
+        assert_eq!(
+            conversations[0]["title"],
+            json!("Current Antigravity Session (Attached)")
+        );
+        assert_eq!(conversations[0]["status"], json!("RUNNING"));
+
+        // Calling again does not duplicate an already-listed conversation.
+        ensure_attached_conversation_listed(&mut conversations, Some("conv-live-123"));
+        assert_eq!(conversations.len(), 1);
+
+        // Trailing periods in pitch_angle never produce double periods ("..").
+        let lead = B2bLead {
+            id: "lex-1".to_owned(),
+            organization: "LexForge AI".to_owned(),
+            vertical: B2bVertical::LegalAi,
+            location: "New York, NY".to_owned(),
+            contact_name: "Partner".to_owned(),
+            contact_channel: "LinkedIn DM".to_owned(),
+            rate_or_retainer: "$18k/mo".to_owned(),
+            stage: B2bStage::Prospect,
+            pitch_angle: "Deterministic citation verification over legal corpuses...".to_owned(),
+            last_draft: String::new(),
+            updated_at: String::new(),
+        };
+        let (_subject, body) = build_b2b_pitch_draft(&lead, None);
+        assert!(!body.contains(".."), "body must never contain '..': {body}");
+        assert!(body.contains("over legal corpuses."));
     }
 }
