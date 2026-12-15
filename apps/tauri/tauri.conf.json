@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "HuntOS",
+        "title": "HuntOS — Reignbow Arbiter",
         "width": 1280,
         "height": 860,
         "minWidth": 360,
@@ -26,6 +26,13 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
     "category": "Productivity",
     "shortDescription": "Local-first cross-platform job search operating system",
     "longDescription": "HuntOS unifies multi-ATS job discovery, policy-guarded drafting, fact-checked 1-page resume compilation, email/LinkedIn thread reconciliation, and zero-PII or WebCrypto-encrypted GitHub Pages sync.",

@@ -1,7 +1,8 @@
 # HuntOS — Seed Investment Memo
 
-**Company:** HuntOS  
+**Company:** HuntOS *(Reignbow Arbiter · Path of the Hunt)*  
 **Category:** Local-First Career & Independent Engineering Consulting Operating System  
+**Positioning:** Precision targeting, zero spray-and-pray, celestial telemetry clarity  
 **Stage / Round:** Seed ($1.5M–$2.5M target; $2.0M base plan for 18–24 months runway)  
 **Architecture:** `#![forbid(unsafe_code)]` Rust (8-crate workspace, native + WASM) · Local SQLite · Typed stdio MCP · Google Antigravity SDK (Hosted Gemini / Vertex + On-Device LiteRT + Local OpenAI) · Tauri v2 + Leptos Cross-Platform UI
 

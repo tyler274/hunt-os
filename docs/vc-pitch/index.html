@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'">
-  <title>HuntOS — Seed Investor Presentation</title>
+  <title>HuntOS — Reignbow Arbiter · Seed Investor Presentation</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/brand/favicon.svg" />
   <link rel="stylesheet" href="deck.css">
 </head>
 <body>
@@ -15,9 +16,10 @@
   <div class="deck-shell">
     <header class="deck-header">
       <div class="brand-mark">
-        <span class="brand-dot" aria-hidden="true"></span>
+        <img class="header-logo-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" />
         <span>HUNTOS</span>
-        <span class="brand-sub">Seed Pitch Deck · Local-First Career &amp; B2B Consulting OS</span>
+        <span class="brand-badge">Reignbow Arbiter</span>
+        <span class="brand-sub">Path of the Hunt · Seed Pitch Deck</span>
       </div>
       <div class="toolbar">
         <button id="btn-prev" class="btn" type="button" aria-label="Previous slide">&larr; Prev</button>
@@ -33,15 +35,28 @@
         <div id="live-announcer" class="sr-only" aria-live="polite"></div>
 
         <!-- SLIDE 1: TITLE -->
-        <section class="slide hero-slide is-active" data-title="HuntOS — Title" data-notes="HuntOS is not another Chrome autofill wrapper or blind spam bot. It is a local-first operating system in Rust and Google Antigravity SDK that turns high-stakes technical job searches and independent B2B engineering consulting into a verifiable, high-velocity, fail-closed pipeline.">
-          <span class="slide-kicker">01 · Seed Presentation · Open-Core Systems + Agentic SDK</span>
-          <h1 class="hero-title">HuntOS</h1>
-          <p class="hero-tagline">The Local-First Autonomous Operating System for Full-Time Job Hunts &amp; Independent B2B Engineering Consulting.</p>
-          <div class="pill-row">
-            <span class="pill pill-cyan">#![forbid(unsafe_code)] Rust + WASM</span>
-            <span class="pill pill-emerald">Google Antigravity SDK · LiteRT + Gemini</span>
-            <span class="pill pill-violet">7 Fail-Closed Safety Gates</span>
-            <span class="pill pill-amber">W-2 + $120–$250/hr B2B SOW Engine</span>
+        <section class="slide hero-slide is-active" data-title="HuntOS — Title" data-notes="HuntOS is not another Chrome autofill wrapper or blind spam bot. Inspired by the precision of the Reignbow Arbiter and the Path of the Hunt, it is a local-first operating system in Rust and Google Antigravity SDK that turns high-stakes technical job searches and independent B2B engineering consulting into a verifiable, high-velocity, fail-closed pipeline.">
+          <div class="hero-banner-frame">
+            <img class="hero-bg-img" src="./assets/brand/hunt-os-hero.jpg" alt="" aria-hidden="true" />
+            <div class="hero-scrim" aria-hidden="true"></div>
+            <div class="hero-content">
+              <span class="slide-kicker">01 · Seed Presentation · Path of the Hunt · Open-Core Rust + Agentic SDK</span>
+              <div class="hero-lockup">
+                <img class="hero-logo-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS celestial bow and lux-arrow mark" />
+                <div>
+                  <h1 class="hero-title">HuntOS</h1>
+                  <div class="hero-epithet">Reignbow Arbiter · Precision Targeting · Zero Spray-and-Pray</div>
+                </div>
+              </div>
+              <p class="hero-tagline">The Local-First Autonomous Operating System for Full-Time Job Hunts &amp; Independent B2B Engineering Consulting.</p>
+              <div class="prism-divider" aria-hidden="true"></div>
+              <div class="pill-row">
+                <span class="pill pill-cyan">#![forbid(unsafe_code)] Rust + WASM</span>
+                <span class="pill pill-emerald">Google Antigravity SDK · LiteRT + Gemini</span>
+                <span class="pill pill-violet">7 Fail-Closed Safety Gates</span>
+                <span class="pill pill-amber">W-2 + $120–$250/hr B2B SOW Engine</span>
+              </div>
+            </div>
           </div>
           <div class="grid-4">
             <div class="card card-accent-cyan">
@@ -159,10 +174,16 @@
                 <li><strong><code>hunt-mcp</code>, <code>hunt-cli</code>, <code>apps/ui</code>, <code>apps/tauri</code></strong>: Typed stdio MCP boundary for the Python Antigravity SDK sidecar + Leptos/Tauri v2 cross-platform UI.</li>
               </ul>
             </div>
-            <div class="card card-accent-emerald">
+            <div class="card card-accent-amber">
+              <div class="vault-banner">
+                <img class="vault-shield-img" src="./assets/brand/vault-shield.svg" alt="HuntOS WebCrypto encrypted vault shield" />
+                <div class="vault-banner-copy">
+                  <span class="vault-banner-title">Zero-Knowledge WebCrypto Vault</span>
+                  <span class="vault-banner-sub">Client-side PBKDF2-SHA256 + AES-256-GCM sync keeps all credentials &amp; career history off cloud servers.</span>
+                </div>
+              </div>
               <h3>Why Cloud SaaS Wrappers Cannot Copy This Easily</h3>
               <ul class="bullet-list">
-                <li><strong>Zero Cloud PII Liability</strong>: Credentials live in OS Keychain / Keystore; cross-device sync is end-to-end encrypted in-browser via WebCrypto.</li>
                 <li><strong>Deterministic Enforcement</strong>: Every agent action routes through typed MCP tools—eliminating prompt-injection bypasses of company caps or recruiter holds.</li>
                 <li><strong>Model Agnosticism</strong>: Seamless switching between hosted Gemini/Vertex, on-device LiteRT/Gemma, and local Ollama without rewriting workflows.</li>
                 <li><strong>Verified Quality</strong>: 45 Rust + 22 Python automated tests, <code>cargo-deny</code> supply-chain checks, and sub-2-minute CI.</li>

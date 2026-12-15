@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -167,7 +167,6 @@ struct HttpResponse {
     reason: &'static str,
     content_type: &'static str,
     body: Vec<u8>,
-    is_api: bool,
 }
 
 impl HttpResponse {
@@ -178,7 +177,6 @@ impl HttpResponse {
             reason,
             content_type: "application/json; charset=utf-8",
             body,
-            is_api: true,
         }
     }
 
@@ -196,7 +194,6 @@ impl HttpResponse {
             reason: "OK",
             content_type,
             body,
-            is_api: false,
         }
     }
 
@@ -206,7 +203,6 @@ impl HttpResponse {
             reason,
             content_type: "text/plain; charset=utf-8",
             body: Vec::new(),
-            is_api: true,
         }
     }
 }
@@ -222,13 +218,8 @@ fn handle_connection(mut stream: TcpStream, config: &LocalServerConfig) {
         Err(msg) => HttpResponse::json_error(400, "Bad Request", msg),
     };
 
-    let cache_header = if response.is_api {
-        "Cache-Control: no-store\r\n"
-    } else {
-        "Cache-Control: no-cache\r\n"
-    };
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\n{cache_header}Connection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         response.status_code,
         response.reason,
         response.content_type,
@@ -614,6 +605,36 @@ fn api_approve_thread_draft(
 }
 
 fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpResponse {
+    // Reject obvious traversal / control characters before decoding.
+    if raw_path.contains("..") || raw_path.contains('\\') || raw_path.contains('\0') {
+        return HttpResponse::json_error(403, "Forbidden", "invalid static asset path");
+    }
+
+    let Some(decoded_path) = percent_decode_path(raw_path) else {
+        return HttpResponse::json_error(403, "Forbidden", "invalid percent-encoded asset path");
+    };
+
+    if decoded_path.contains("..") || decoded_path.contains('\\') || decoded_path.contains('\0') {
+        return HttpResponse::json_error(403, "Forbidden", "invalid static asset path");
+    }
+
+    let rel = if decoded_path == "/" || decoded_path.is_empty() {
+        "index.html"
+    } else {
+        let Some(stripped) = decoded_path.strip_prefix('/') else {
+            return HttpResponse::json_error(403, "Forbidden", "invalid static asset path");
+        };
+        if stripped.is_empty() {
+            "index.html"
+        } else {
+            stripped
+        }
+    };
+
+    if rel.starts_with('/') || !is_safe_relative_path(Path::new(rel)) {
+        return HttpResponse::json_error(403, "Forbidden", "invalid static asset path");
+    }
+
     let ui_root = match config.ui_dir.as_deref() {
         Some(dir) => dir,
         None => Path::new("apps/ui/static"),
@@ -625,17 +646,6 @@ fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpRespons
             format!("UI directory '{}' not found", ui_root.display()),
         );
     };
-
-    let rel = if raw_path == "/" || raw_path.is_empty() {
-        "index.html"
-    } else {
-        raw_path.trim_start_matches('/')
-    };
-
-    // Strict path traversal rejection
-    if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
-        return HttpResponse::json_error(403, "Forbidden", "invalid static asset path");
-    }
 
     let candidate = canonical_root.join(rel);
     let Ok(canonical_file) = fs::canonicalize(&candidate) else {
@@ -651,14 +661,59 @@ fn serve_static_asset(config: &LocalServerConfig, raw_path: &str) -> HttpRespons
     }
 }
 
+fn is_safe_relative_path(path: &Path) -> bool {
+    let mut has_component = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => has_component = true,
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => return false,
+        }
+    }
+    has_component
+}
+
+fn percent_decode_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 || decoded == b'\\' {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn content_type_for_path(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("js") => "application/javascript; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return "application/octet-stream";
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "ico" => "image/x-icon",
+        "webp" => "image/webp",
         _ => "application/octet-stream",
     }
 }

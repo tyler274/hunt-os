@@ -875,39 +875,9 @@ pub fn execute_with_transport(
             let root_report =
                 store.export_public_snapshot(&out_dir, daily_goal, &campaign_name, &updated_at)?;
 
-            // Copy static UI bundle if `--ui-dir` was explicitly provided OR `apps/ui/static` exists.
-            let effective_ui_dir = match ui_dir {
-                Some(explicit) => {
-                    if !explicit.is_dir() {
-                        return Err(CliError::InvalidArgs(format!(
-                            "--ui-dir {} does not exist or is not a directory",
-                            explicit.display()
-                        )));
-                    }
-                    Some(explicit)
-                }
-                None => {
-                    let default_ui = Path::new("apps/ui/static");
-                    if default_ui.is_dir() {
-                        Some(default_ui.to_path_buf())
-                    } else {
-                        None
-                    }
-                }
-            };
-
-            let mut ui_files_copied = 0_usize;
-            if let Some(ref src_ui) = effective_ui_dir {
-                for asset in ["index.html", "styles.css", "app.js"] {
-                    let src = src_ui.join(asset);
-                    if src.is_file() {
-                        let dst = out_dir.join(asset);
-                        fs::copy(&src, &dst)
-                            .map_err(|source| CliError::ReadFile { path: src, source })?;
-                        ui_files_copied += 1;
-                    }
-                }
-            }
+            // Copy static UI bundle (including nested `assets/...`) if `--ui-dir` was explicitly
+            // provided OR `apps/ui/static` exists.
+            let ui_files_copied = copy_ui_bundle(&out_dir, ui_dir.as_deref())?;
 
             let mut vault_note = String::new();
             if let Some(ref secret) = passphrase {
@@ -1052,6 +1022,121 @@ pub fn execute_with_transport(
         }
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
     }
+}
+
+/// Copies the static UI entry files (`index.html`, `styles.css`, `app.js`, and optional
+/// `favicon.ico`) plus any nested `assets/` directory tree into `out_dir`.
+///
+/// Refuses symlinks (fail-closed) so static exports cannot leak host files outside `ui_dir`.
+pub(crate) fn copy_ui_bundle(out_dir: &Path, ui_dir: Option<&Path>) -> Result<usize, CliError> {
+    let effective = match ui_dir {
+        Some(explicit) => {
+            if !explicit.is_dir() {
+                return Err(CliError::InvalidArgs(format!(
+                    "--ui-dir {} does not exist or is not a directory",
+                    explicit.display()
+                )));
+            }
+            Some(explicit.to_path_buf())
+        }
+        None => {
+            let default_ui = Path::new("apps/ui/static");
+            if default_ui.is_dir() {
+                Some(default_ui.to_path_buf())
+            } else {
+                None
+            }
+        }
+    };
+
+    let Some(src_dir) = effective else {
+        return Ok(0);
+    };
+
+    fs::create_dir_all(out_dir).map_err(|source| CliError::ReadFile {
+        path: out_dir.to_path_buf(),
+        source,
+    })?;
+
+    let mut copied = 0_usize;
+    for asset in ["index.html", "styles.css", "app.js", "favicon.ico"] {
+        let src = src_dir.join(asset);
+        let Ok(meta) = fs::symlink_metadata(&src) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            return Err(CliError::InvalidArgs(format!(
+                "refusing to copy symlink in static UI directory: {}",
+                src.display()
+            )));
+        }
+        if meta.file_type().is_file() {
+            let dst = out_dir.join(asset);
+            fs::copy(&src, &dst).map_err(|source| CliError::ReadFile { path: src, source })?;
+            copied += 1;
+        }
+    }
+
+    let assets_src = src_dir.join("assets");
+    if let Ok(meta) = fs::symlink_metadata(&assets_src) {
+        if meta.file_type().is_symlink() {
+            return Err(CliError::InvalidArgs(format!(
+                "refusing to copy symlinked assets directory: {}",
+                assets_src.display()
+            )));
+        }
+        if meta.file_type().is_dir() {
+            copied += copy_dir_recursive(&assets_src, &out_dir.join("assets"))?;
+        }
+    }
+
+    Ok(copied)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, CliError> {
+    fs::create_dir_all(dst).map_err(|source| CliError::ReadFile {
+        path: dst.to_path_buf(),
+        source,
+    })?;
+
+    let mut entries: Vec<fs::DirEntry> = fs::read_dir(src)
+        .map_err(|source| CliError::ReadFile {
+            path: src.to_path_buf(),
+            source,
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| CliError::ReadFile {
+            path: src.to_path_buf(),
+            source,
+        })?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+
+    let mut copied = 0_usize;
+    for entry in entries {
+        let src_path = entry.path();
+        let file_type = entry.file_type().map_err(|source| CliError::ReadFile {
+            path: src_path.clone(),
+            source,
+        })?;
+        if file_type.is_symlink() {
+            return Err(CliError::InvalidArgs(format!(
+                "refusing to copy symlink in static assets: {}",
+                src_path.display()
+            )));
+        }
+        let dst_path = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copied += copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            fs::copy(&src_path, &dst_path).map_err(|source| CliError::ReadFile {
+                path: src_path,
+                source,
+            })?;
+            copied += 1;
+        }
+    }
+
+    Ok(copied)
 }
 
 #[cfg(test)]
