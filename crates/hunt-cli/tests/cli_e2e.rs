@@ -2527,3 +2527,299 @@ fn hunt_patch_application_status_enforces_zero_pii_and_preserves_applied_date() 
 
     handle.shutdown();
 }
+
+#[test]
+fn hunt_practice_lab_seeds_builtins_accepts_custom_problems_and_runs_local_solutions() {
+    let tmp = TempDirGuard::new("hunt-cli-practice-lab");
+    let ui_dir = tmp.path.join("ui");
+    let db_path = tmp.path.join("practice.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_local_server(LocalServerConfig::new(db_path, Some(ui_dir), 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    // 1. GET /api/practice/problems auto-seeds all 8 builtin problems cleanly
+    let (s_list, b_list) = tcp_http_request(
+        addr,
+        "GET /api/practice/problems HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_list, 200);
+    let list_json: serde_json::Value = serde_json::from_str(&b_list).expect("practice list json");
+    let problems = list_json["problems"].as_array().expect("problems array");
+    assert_eq!(problems.len(), 8);
+    let ids: Vec<&str> = problems.iter().filter_map(|p| p["id"].as_str()).collect();
+    for expected_id in [
+        "lru-cache-o1",
+        "merge-k-sorted-streams",
+        "meeting-rooms-min-clusters",
+        "parallel-prefix-scan",
+        "weighted-grid-dijkstra",
+        "token-bucket-rate-limiter",
+        "topological-build-order",
+        "two-sum-indices",
+    ] {
+        assert!(
+            ids.contains(&expected_id),
+            "missing builtin problem '{expected_id}' in {ids:?}"
+        );
+    }
+
+    // 2a. POST /api/practice/problems rejects empty test cases and PII with 400 Bad Request
+    let (s_empty_tc, _) = post_json_http(
+        addr,
+        "/api/practice/problems",
+        &serde_json::json!({
+            "title": "Empty Cases Problem",
+            "difficulty": "easy",
+            "category": "arrays",
+            "prompt_md": "Sum two numbers.",
+            "test_cases": []
+        }),
+    );
+    assert_eq!(s_empty_tc, 400);
+
+    let (s_pii_prob, _) = post_json_http(
+        addr,
+        "/api/practice/problems",
+        &serde_json::json!({
+            "title": "PII Rejected Problem",
+            "difficulty": "easy",
+            "category": "arrays",
+            "prompt_md": format!("Email {}@example.test your solution", "candidate"),
+            "test_cases": [{ "label": "Case 1", "input": "1 2\n", "expected_output": "3" }]
+        }),
+    );
+    assert_eq!(s_pii_prob, 400);
+
+    // 2b. POST /api/practice/problems creates a user-supplied custom problem (201 Created)
+    let (s_create, created) = post_json_http(
+        addr,
+        "/api/practice/problems",
+        &serde_json::json!({
+            "title": "Custom Sum Pair",
+            "difficulty": "easy",
+            "category": "math",
+            "prompt_md": "Read two integers A and B from stdin and print A + B.",
+            "constraints": "-10^9 <= A, B <= 10^9",
+            "hints": ["Read both integers and print their sum."],
+            "test_cases": [
+                { "label": "Positive", "input": "3 4\n", "expected_output": "7" },
+                { "label": "Negative", "input": "-5 12\n", "expected_output": "7" }
+            ]
+        }),
+    );
+    assert_eq!(s_create, 201);
+    assert_eq!(created["created"], serde_json::json!(true));
+    assert_eq!(
+        created["problem"]["source_tag"],
+        serde_json::json!("user_custom")
+    );
+    let custom_id = created["problem"]["id"]
+        .as_str()
+        .expect("custom id")
+        .to_owned();
+    assert_eq!(custom_id, "custom-sum-pair");
+
+    // 3a. POST /api/practice/problems/<id>/run validates 404 unknown problem & 400 invalid input
+    let (s_run_404, _) = post_json_http(
+        addr,
+        "/api/practice/problems/no-such-problem/run",
+        &serde_json::json!({ "language": "python", "code": "print(1)" }),
+    );
+    assert_eq!(s_run_404, 404);
+
+    let (s_run_bad_lang, _) = post_json_http(
+        addr,
+        "/api/practice/problems/two-sum-indices/run",
+        &serde_json::json!({ "language": "cobol", "code": "DISPLAY 1." }),
+    );
+    assert_eq!(s_run_bad_lang, 400);
+
+    // 3b. Run a real passing Python solution on `two-sum-indices` -> all_passed: true
+    let passing_python = r#"
+import sys
+tokens = list(map(int, sys.stdin.read().split()))
+n, target = tokens[0], tokens[1]
+nums = tokens[2:2 + n]
+seen = {}
+ans = (-1, -1)
+for i, v in enumerate(nums):
+    need = target - v
+    if need in seen:
+        ans = (seen[need], i)
+        break
+    seen[v] = i
+print(ans[0], ans[1])
+"#;
+    let (s_pass, pass_res) = post_json_http(
+        addr,
+        "/api/practice/problems/two-sum-indices/run",
+        &serde_json::json!({
+            "language": "python",
+            "code": passing_python,
+            "notes": "O(n) hash map solution"
+        }),
+    );
+    assert_eq!(s_pass, 200);
+    assert_eq!(pass_res["compile_error"], serde_json::Value::Null);
+    assert_eq!(pass_res["all_passed"], serde_json::json!(true));
+    assert_eq!(pass_res["passed"], serde_json::json!(4));
+    assert_eq!(pass_res["total"], serde_json::json!(4));
+
+    // 3c. Run a buggy Python solution -> all_passed: false with exact expected vs actual diff
+    let (s_fail, fail_res) = post_json_http(
+        addr,
+        "/api/practice/problems/two-sum-indices/run",
+        &serde_json::json!({
+            "language": "python",
+            "code": "print('0 1')",
+            "notes": "Hardcoded buggy attempt"
+        }),
+    );
+    assert_eq!(s_fail, 200);
+    assert_eq!(fail_res["all_passed"], serde_json::json!(false));
+    assert_eq!(fail_res["passed"], serde_json::json!(1));
+    assert_eq!(fail_res["total"], serde_json::json!(4));
+    let case_results = fail_res["results"].as_array().expect("results");
+    assert_eq!(case_results[1]["passed"], serde_json::json!(false));
+    assert_eq!(case_results[1]["expected_output"], serde_json::json!("0 2"));
+    assert_eq!(case_results[1]["actual_output"], serde_json::json!("0 1"));
+
+    // 3d. Run passing Python solution on the newly created user_custom problem
+    let (s_custom_run, custom_run) = post_json_http(
+        addr,
+        &format!("/api/practice/problems/{custom_id}/run"),
+        &serde_json::json!({
+            "language": "python",
+            "code": "import sys\na, b = map(int, sys.stdin.read().split())\nprint(a + b)\n"
+        }),
+    );
+    assert_eq!(s_custom_run, 200);
+    assert_eq!(custom_run["all_passed"], serde_json::json!(true));
+    assert_eq!(custom_run["passed"], serde_json::json!(2));
+
+    // 4. GET /api/practice/problems/<id>/attempts returns both persisted attempts newest-first
+    let (s_att, b_att) = tcp_http_request(
+        addr,
+        "GET /api/practice/problems/two-sum-indices/attempts HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_att, 200);
+    let att_json: serde_json::Value = serde_json::from_str(&b_att).expect("attempts json");
+    assert_eq!(att_json["problem_id"], serde_json::json!("two-sum-indices"));
+    let attempts = att_json["attempts"].as_array().expect("attempts array");
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0]["passed_tests"], serde_json::json!(1));
+    assert_eq!(attempts[1]["passed_tests"], serde_json::json!(4));
+
+    // Verify GET /api/practice/problems reflects solved=true, best_passed=4, attempt_count=2
+    let (s_list2, b_list2) = tcp_http_request(
+        addr,
+        "GET /api/practice/problems HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_list2, 200);
+    let list2: serde_json::Value = serde_json::from_str(&b_list2).expect("list2");
+    assert_eq!(list2["problems"].as_array().expect("arr").len(), 9);
+    let two_sum = list2["problems"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .find(|p| p["id"] == serde_json::json!("two-sum-indices"))
+        .expect("two-sum");
+    assert_eq!(two_sum["solved"], serde_json::json!(true));
+    assert_eq!(two_sum["best_passed"], serde_json::json!(4));
+    assert_eq!(two_sum["attempt_count"], serde_json::json!(2));
+
+    handle.shutdown();
+}
+
+#[test]
+fn hunt_practice_solve_screenshot_supports_demo_walkthrough_and_validates_inputs() {
+    let tmp = TempDirGuard::new("hunt-cli-practice-screenshot");
+    let ui_dir = tmp.path.join("ui");
+    let demo_db = tmp.path.join("demo.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(demo_db),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = handle.addr();
+
+    // 1. 400 Bad Request on empty payload (neither image_base64 nor problem_text)
+    let (s_empty, _) = post_json_http(
+        addr,
+        "/api/practice/solve-screenshot",
+        &serde_json::json!({ "language": "python" }),
+    );
+    assert_eq!(s_empty, 400);
+
+    // 2. 400 Bad Request on unsupported MIME type or missing MIME type with image
+    let (s_bad_mime, _) = post_json_http(
+        addr,
+        "/api/practice/solve-screenshot",
+        &serde_json::json!({
+            "image_base64": "aGVsbG8=",
+            "mime_type": "image/gif",
+            "language": "python"
+        }),
+    );
+    assert_eq!(s_bad_mime, 400);
+
+    let (s_no_mime, _) = post_json_http(
+        addr,
+        "/api/practice/solve-screenshot",
+        &serde_json::json!({
+            "image_base64": "aGVsbG8=",
+            "language": "python"
+        }),
+    );
+    assert_eq!(s_no_mime, 400);
+
+    // 3. 200 OK in demo mode returning structured walkthrough + reasoning + code + test cases
+    let (s_demo, demo_res) = post_json_http(
+        addr,
+        "/api/practice/solve-screenshot",
+        &serde_json::json!({
+            "image_base64": "iVBORw0KGgo=",
+            "mime_type": "image/png",
+            "language": "python"
+        }),
+    );
+    assert_eq!(s_demo, 200);
+    assert_eq!(demo_res["mode"], serde_json::json!("demo_fallback"));
+    assert!(!demo_res["title"].as_str().expect("title").is_empty());
+    assert!(demo_res["reasoning_steps"].as_array().expect("steps").len() >= 3);
+    assert_eq!(demo_res["time_complexity"], serde_json::json!("O(n)"));
+    assert_eq!(demo_res["space_complexity"], serde_json::json!("O(k)"));
+    assert!(!demo_res["solution_code"].as_str().expect("code").is_empty());
+    assert!(
+        demo_res["suggested_test_cases"]
+            .as_array()
+            .expect("cases")
+            .len()
+            >= 2
+    );
+
+    // Also verify Rust language selection returns Rust solution code
+    let (s_rust, rust_res) = post_json_http(
+        addr,
+        "/api/practice/solve-screenshot",
+        &serde_json::json!({
+            "problem_text": "Find sliding window maximum for window size K.",
+            "language": "rust"
+        }),
+    );
+    assert_eq!(s_rust, 200);
+    assert!(rust_res["solution_code"]
+        .as_str()
+        .expect("rust code")
+        .contains("VecDeque"));
+
+    handle.shutdown();
+}

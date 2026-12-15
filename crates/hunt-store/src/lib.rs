@@ -19,7 +19,10 @@ pub use pii::{
     validate_public_opportunity, validate_public_record, validate_public_text,
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
 };
-pub use sqlite::{today_iso_utc, EncryptedVaultReport, SqliteStore, VaultSnapshotPayload};
+pub use sqlite::{
+    today_iso_utc, EncryptedVaultReport, NewPracticeProblem, PracticeAttempt, PracticeDifficulty,
+    PracticeLanguage, PracticeProblem, PracticeTestCase, SqliteStore, VaultSnapshotPayload,
+};
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
     KindSplitStats, PipelineStats, ResumeCount, StatusCount, TotalsStats, TrackCount,
@@ -49,6 +52,8 @@ pub enum StoreError {
         thread_id: String,
         message_id: String,
     },
+    #[error("practice problem not found: {0}")]
+    PracticeProblemNotFound(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]

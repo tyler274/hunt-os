@@ -11,7 +11,7 @@ use hunt_domain::{
     ProjectFact, RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread,
     ReplyApprovalState, RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
-use hunt_store::SqliteStore;
+use hunt_store::{NewPracticeProblem, PracticeDifficulty, PracticeTestCase, SqliteStore};
 
 use crate::server::{
     serve_blocking, start_local_server, DemoServerInfo, LocalServerConfig, LocalServerHandle,
@@ -131,6 +131,8 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
         &fact_graph,
     );
     store.upsert_interview_pack(&veritas_pack)?;
+
+    let _ = seed_default_practice_problems_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1026,6 +1028,293 @@ pub(crate) fn demo_resume_catalog() -> Vec<DemoResumeGateEntry> {
             defects: vec![
                 "resume must be strictly 1 page, found 2 (exceeds 1-page hard gate)".to_owned(),
             ],
+        },
+    ]
+}
+
+/// Seeds the 8 realistic offline LeetCode/HackerRank + GPU/Systems practice problems when
+/// `practice_problems` is empty (idempotent: does nothing if any problems already exist).
+pub fn seed_default_practice_problems_if_empty(store: &mut SqliteStore) -> Result<usize, CliError> {
+    if store.count_practice_problems()? > 0 {
+        return Ok(0);
+    }
+    let builtins = builtin_practice_problems();
+    let count = builtins.len();
+    for problem in builtins {
+        let _ = store.create_practice_problem(&problem)?;
+    }
+    Ok(count)
+}
+
+fn builtin_practice_problems() -> Vec<NewPracticeProblem> {
+    vec![
+        NewPracticeProblem {
+            id: Some("lru-cache-o1".to_owned()),
+            title: "LRU Cache (O(1) Get/Put)".to_owned(),
+            difficulty: PracticeDifficulty::Medium,
+            category: "systems".to_owned(),
+            prompt_md: "Design and simulate an LRU (Least Recently Used) cache supporting O(1) average `GET` and `PUT` operations.\n\n**Input format (stdin):**\n- Line 1: integer `capacity` (`>= 1`)\n- Line 2: integer `Q` (number of operations)\n- Next `Q` lines: either `PUT key value` or `GET key`\n\n**Output format (stdout):**\n- For each `GET key`, print the cached integer value on its own line, or `-1` if absent. Both `GET` (on hit) and `PUT` mark the key as most recently used; inserting a new key when full evicts the least recently used key.".to_owned(),
+            constraints: "1 <= capacity <= 10^4, 1 <= Q <= 10^5, keys and values are 32-bit signed integers.".to_owned(),
+            hints: vec![
+                "Pair a hash map (key -> node) with a doubly linked list (or OrderedDict in Python) to maintain recency in O(1).".to_owned(),
+                "Remember that updating an existing key via PUT refreshes its recency without increasing cache size.".to_owned(),
+            ],
+            starter_code_python: "from collections import OrderedDict\nimport sys\n\ndef solve():\n    lines = [line.strip() for line in sys.stdin if line.strip()]\n    if not lines:\n        return\n    cap = int(lines[0])\n    q = int(lines[1])\n    # TODO: implement O(1) LRU cache and print each GET result\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _lines: Vec<&str> = input.lines().filter(|l| !l.trim().is_empty()).collect();\n    // TODO: implement O(1) LRU cache and print each GET result\n}\n".to_owned(),
+            starter_code_cpp: "#include <iostream>\n#include <list>\n#include <string>\n#include <unordered_map>\n\nint main() {\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n    int cap = 0, q = 0;\n    if (!(std::cin >> cap >> q)) return 0;\n    // TODO: implement O(1) LRU cache and print each GET result\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Basic eviction & hit".to_owned(),
+                    input: "2\n9\nPUT 1 10\nPUT 2 20\nGET 1\nPUT 3 30\nGET 2\nPUT 4 40\nGET 1\nGET 3\nGET 4\n".to_owned(),
+                    expected_output: "10\n-1\n-1\n30\n40".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Overwrite refreshes recency".to_owned(),
+                    input: "2\n7\nPUT 1 5\nPUT 2 6\nPUT 1 50\nPUT 3 7\nGET 1\nGET 2\nGET 3\n".to_owned(),
+                    expected_output: "50\n-1\n7".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Capacity one".to_owned(),
+                    input: "1\n5\nPUT 9 99\nGET 9\nPUT 8 88\nGET 9\nGET 8\n".to_owned(),
+                    expected_output: "99\n-1\n88".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("merge-k-sorted-streams".to_owned()),
+            title: "Merge K Sorted Integer Streams".to_owned(),
+            difficulty: PracticeDifficulty::Hard,
+            category: "heaps".to_owned(),
+            prompt_md: "Given `K` individually sorted streams of integers, merge them into a single sorted output stream in `O(N log K)` time.\n\n**Input format (stdin):**\n- Line 1: integer `K` (number of streams)\n- Next `K` lines: space-separated sorted integers (a blank line denotes an empty stream)\n\n**Output format (stdout):**\n- All integers merged in non-decreasing order separated by single spaces on one line, or `EMPTY` if all streams are empty.".to_owned(),
+            constraints: "0 <= K <= 10^4, total elements N <= 2 * 10^5, values fit in signed 64-bit integers.".to_owned(),
+            hints: vec![
+                "Maintain a min-heap holding `(value, stream_idx, elem_idx)` of size at most K.".to_owned(),
+                "When popping the smallest element, push the next element from that same stream if one exists.".to_owned(),
+            ],
+            starter_code_python: "import heapq\nimport sys\n\ndef solve():\n    raw = sys.stdin.read().splitlines()\n    if not raw:\n        return\n    k = int(raw[0].strip())\n    streams = [[int(x) for x in raw[i + 1].split()] if i + 1 < len(raw) else [] for i in range(k)]\n    # TODO: merge streams in O(N log K) and print space-separated or EMPTY\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::collections::BinaryHeap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _heap: BinaryHeap<std::cmp::Reverse<i64>> = BinaryHeap::new();\n    // TODO: merge K sorted streams in O(N log K)\n}\n".to_owned(),
+            starter_code_cpp: "#include <iostream>\n#include <queue>\n#include <sstream>\n#include <string>\n#include <vector>\n\nint main() {\n    int k = 0;\n    if (!(std::cin >> k)) return 0;\n    std::string line;\n    std::getline(std::cin, line);\n    // TODO: read K sorted lines and merge using a min-heap\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Three sorted streams".to_owned(),
+                    input: "3\n1 4 5\n1 3 4\n2 6\n".to_owned(),
+                    expected_output: "1 1 2 3 4 4 5 6".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Negatives & empty stream".to_owned(),
+                    input: "3\n-5 0 10\n\n-3 0 2\n".to_owned(),
+                    expected_output: "-5 -3 0 0 2 10".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "All empty".to_owned(),
+                    input: "2\n\n\n".to_owned(),
+                    expected_output: "EMPTY".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("meeting-rooms-min-clusters".to_owned()),
+            title: "Minimum Compute Clusters (Interval Scheduling)".to_owned(),
+            difficulty: PracticeDifficulty::Medium,
+            category: "intervals".to_owned(),
+            prompt_md: "Given `N` GPU training jobs with half-open execution intervals `[start, end)`, compute the minimum number of concurrent compute clusters needed so no overlapping jobs share a cluster.\n\n**Input format (stdin):**\n- Line 1: integer `N`\n- Next `N` lines: two integers `start end` (`start < end`)\n\n**Output format (stdout):**\n- Single integer: minimum number of concurrent clusters required (`0` if `N == 0`).".to_owned(),
+            constraints: "0 <= N <= 10^5, 0 <= start < end <= 10^9.".to_owned(),
+            hints: vec![
+                "Sort intervals by start time and track active end times in a min-heap (or sweep sorted start/end events).".to_owned(),
+                "Because intervals are half-open [start, end), a job starting at t can reuse a cluster freed at t.".to_owned(),
+            ],
+            starter_code_python: "import heapq\nimport sys\n\ndef solve():\n    tokens = sys.stdin.read().split()\n    if not tokens:\n        return\n    n = int(tokens[0])\n    intervals = [(int(tokens[1 + 2 * i]), int(tokens[2 + 2 * i])) for i in range(n)]\n    # TODO: compute minimum concurrent clusters and print integer\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _nums: Vec<i64> = input.split_whitespace().map(|s| s.parse().unwrap()).collect();\n    // TODO: compute minimum concurrent clusters\n}\n".to_owned(),
+            starter_code_cpp: "#include <algorithm>\n#include <iostream>\n#include <queue>\n#include <vector>\n\nint main() {\n    int n = 0;\n    if (!(std::cin >> n)) return 0;\n    // TODO: read N intervals and compute minimum concurrent clusters\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Standard overlap".to_owned(),
+                    input: "3\n0 30\n5 10\n15 20\n".to_owned(),
+                    expected_output: "2".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Touching half-open endpoints".to_owned(),
+                    input: "3\n0 5\n5 10\n10 15\n".to_owned(),
+                    expected_output: "1".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Nested peak concurrency".to_owned(),
+                    input: "4\n1 10\n2 9\n3 8\n4 7\n".to_owned(),
+                    expected_output: "4".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("parallel-prefix-scan".to_owned()),
+            title: "Exclusive Prefix Sum (GPU Scan Primitives)".to_owned(),
+            difficulty: PracticeDifficulty::Easy,
+            category: "gpu_systems".to_owned(),
+            prompt_md: "Exclusive prefix scan (Blelloch scan) is a foundational GPU primitive for stream compaction and radix sort. Given an array `A` of `N` integers, output its exclusive prefix sum array `S` where `S[0] = 0` and `S[i] = A[0] + A[1] + ... + A[i - 1]`.\n\n**Input format (stdin):**\n- Line 1: integer `N` (`>= 1`)\n- Line 2: `N` space-separated signed integers\n\n**Output format (stdout):**\n- `N` space-separated 64-bit integers representing the exclusive prefix sum.".to_owned(),
+            constraints: "1 <= N <= 2 * 10^5, -10^9 <= A[i] <= 10^9.".to_owned(),
+            hints: vec![
+                "Keep a running 64-bit accumulator initialized to 0; emit it before adding each element.".to_owned(),
+                "Think about how Blelloch up-sweep (reduce) + down-sweep executes the exact same result in O(log N) parallel GPU depth.".to_owned(),
+            ],
+            starter_code_python: "import sys\n\ndef solve():\n    tokens = sys.stdin.read().split()\n    if not tokens:\n        return\n    n = int(tokens[0])\n    arr = [int(x) for x in tokens[1:1 + n]]\n    # TODO: compute exclusive prefix sum and print space-separated\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let mut it = input.split_whitespace().map(|s| s.parse::<i64>().unwrap());\n    let _n = it.next().unwrap_or(0);\n    // TODO: compute exclusive prefix sum and print space-separated\n}\n".to_owned(),
+            starter_code_cpp: "#include <iostream>\n#include <vector>\n\nint main() {\n    int n = 0;\n    if (!(std::cin >> n)) return 0;\n    std::vector<long long> a(n);\n    for (int i = 0; i < n; ++i) std::cin >> a[i];\n    // TODO: print exclusive prefix sum\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Classic Blelloch vector".to_owned(),
+                    input: "8\n3 1 7 0 4 1 6 3\n".to_owned(),
+                    expected_output: "0 3 4 11 11 15 16 22".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Negative values".to_owned(),
+                    input: "4\n-2 5 -3 4\n".to_owned(),
+                    expected_output: "0 -2 3 0".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Single element".to_owned(),
+                    input: "1\n42\n".to_owned(),
+                    expected_output: "0".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("weighted-grid-dijkstra".to_owned()),
+            title: "Shortest Path in Weighted Latency Grid".to_owned(),
+            difficulty: PracticeDifficulty::Medium,
+            category: "graphs".to_owned(),
+            prompt_md: "You are routing packets across an `R x C` grid of network switches where entering cell `(r, c)` incurs non-negative latency `grid[r][c]`. You may move 4-directionally (up, down, left, right). Compute the minimum total latency from `(0, 0)` to `(R - 1, C - 1)`, inclusive of both endpoints.\n\n**Input format (stdin):**\n- Line 1: `R C`\n- Next `R` lines: `C` non-negative integers\n\n**Output format (stdout):**\n- Single integer: minimum total latency.".to_owned(),
+            constraints: "1 <= R, C <= 300, 0 <= grid[r][c] <= 10^6.".to_owned(),
+            hints: vec![
+                "Because movement is 4-directional (not only right/down), use Dijkstra's algorithm with a min-heap rather than simple DP.".to_owned(),
+                "Skip stale heap entries where popped distance > dist[r][c].".to_owned(),
+            ],
+            starter_code_python: "import heapq\nimport sys\n\ndef solve():\n    tokens = list(map(int, sys.stdin.read().split()))\n    if not tokens:\n        return\n    r, c = tokens[0], tokens[1]\n    grid = [tokens[2 + i * c:2 + (i + 1) * c] for i in range(r)]\n    # TODO: run Dijkstra from (0, 0) to (r - 1, c - 1)\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::collections::BinaryHeap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _heap: BinaryHeap<std::cmp::Reverse<(u64, usize, usize)>> = BinaryHeap::new();\n    // TODO: implement 4-directional Dijkstra on R x C latency grid\n}\n".to_owned(),
+            starter_code_cpp: "#include <iostream>\n#include <queue>\n#include <tuple>\n#include <vector>\n\nint main() {\n    int r = 0, c = 0;\n    if (!(std::cin >> r >> c)) return 0;\n    // TODO: read R x C grid and run Dijkstra\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "3x3 standard grid".to_owned(),
+                    input: "3 3\n1 3 1\n1 5 1\n4 2 1\n".to_owned(),
+                    expected_output: "7".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Detour moving upward".to_owned(),
+                    input: "3 4\n1 99 1 1\n1 99 1 99\n1 1 1 1\n".to_owned(),
+                    expected_output: "6".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Single row corridor".to_owned(),
+                    input: "1 4\n2 0 5 3\n".to_owned(),
+                    expected_output: "10".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("token-bucket-rate-limiter".to_owned()),
+            title: "Token Bucket Rate Limiter Simulation".to_owned(),
+            difficulty: PracticeDifficulty::Medium,
+            category: "systems".to_owned(),
+            prompt_md: "Simulate a deterministic token-bucket rate limiter.\n\nThe bucket starts **full** (`tokens = capacity`) at timestamp `t = 0`. When a request arrives at integer timestamp `t` (`t >= prev_t`) with cost `cost`:\n1. Refill tokens: `tokens = min(capacity, tokens + (t - prev_t) * refill_per_sec)`, update `prev_t = t`.\n2. If `tokens >= cost`, subtract `cost` and print `ALLOW`; otherwise leave `tokens` unchanged and print `DENY`.\n\n**Input format (stdin):**\n- Line 1: `capacity refill_per_sec`\n- Line 2: `Q`\n- Next `Q` lines: `timestamp cost`\n\n**Output format (stdout):**\n- `Q` lines of `ALLOW` or `DENY`.".to_owned(),
+            constraints: "1 <= capacity <= 10^9, 0 <= refill_per_sec <= 10^6, 1 <= Q <= 10^5, timestamps non-decreasing.".to_owned(),
+            hints: vec![
+                "Use 64-bit integer arithmetic and clamp the refilled balance to capacity on every event.".to_owned(),
+                "A denied request does not consume partial tokens, but still advances prev_t after refilling.".to_owned(),
+            ],
+            starter_code_python: "import sys\n\ndef solve():\n    tokens = list(map(int, sys.stdin.read().split()))\n    if not tokens:\n        return\n    cap, rate, q = tokens[0], tokens[1], tokens[2]\n    # TODO: simulate token bucket and print ALLOW/DENY per request\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    // TODO: simulate token bucket and print ALLOW/DENY\n}\n".to_owned(),
+            starter_code_cpp: "#include <algorithm>\n#include <iostream>\n\nint main() {\n    long long cap = 0, rate = 0;\n    int q = 0;\n    if (!(std::cin >> cap >> rate >> q)) return 0;\n    // TODO: simulate token bucket\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Burst then refill".to_owned(),
+                    input: "5 2\n5\n0 3\n0 3\n1 3\n2 4\n5 5\n".to_owned(),
+                    expected_output: "ALLOW\nDENY\nALLOW\nDENY\nALLOW".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Cost exceeds capacity".to_owned(),
+                    input: "4 1\n3\n0 5\n0 4\n4 4\n".to_owned(),
+                    expected_output: "DENY\nALLOW\nALLOW".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Zero refill rate".to_owned(),
+                    input: "3 0\n4\n0 1\n10 2\n20 1\n30 0\n".to_owned(),
+                    expected_output: "ALLOW\nALLOW\nDENY\nALLOW".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("topological-build-order".to_owned()),
+            title: "Dependency Graph Topological Build Order".to_owned(),
+            difficulty: PracticeDifficulty::Medium,
+            category: "graphs".to_owned(),
+            prompt_md: "Given `N` build targets labeled `0..N-1` and `M` directed prerequisite edges `u v` (target `u` must finish before `v` can start), compute the **lexicographically smallest** valid topological build order, or output `CYCLE` if a dependency cycle makes a valid build impossible.\n\n**Input format (stdin):**\n- Line 1: `N M`\n- Next `M` lines: `u v`\n\n**Output format (stdout):**\n- Space-separated node indices forming the lexicographically smallest topological order, or `CYCLE`.".to_owned(),
+            constraints: "1 <= N <= 10^5, 0 <= M <= 2 * 10^5.".to_owned(),
+            hints: vec![
+                "Use Kahn's algorithm with a min-heap of zero-indegree nodes so ties always pick the smallest index.".to_owned(),
+                "If fewer than N nodes are emitted before the heap empties, a cycle exists.".to_owned(),
+            ],
+            starter_code_python: "import heapq\nimport sys\n\ndef solve():\n    tokens = list(map(int, sys.stdin.read().split()))\n    if not tokens:\n        return\n    n, m = tokens[0], tokens[1]\n    # TODO: run Kahn's algorithm with a min-heap\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::collections::BinaryHeap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _heap: BinaryHeap<std::cmp::Reverse<usize>> = BinaryHeap::new();\n    // TODO: implement Kahn's topological sort with min-heap\n}\n".to_owned(),
+            starter_code_cpp: "#include <functional>\n#include <iostream>\n#include <queue>\n#include <vector>\n\nint main() {\n    int n = 0, m = 0;\n    if (!(std::cin >> n >> m)) return 0;\n    // TODO: implement Kahn's topological sort with min-heap\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "DAG with deterministic tie-breaking".to_owned(),
+                    input: "4 3\n2 0\n1 0\n0 3\n".to_owned(),
+                    expected_output: "1 2 0 3".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Cycle detection".to_owned(),
+                    input: "3 3\n0 1\n1 2\n2 0\n".to_owned(),
+                    expected_output: "CYCLE".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Disconnected components".to_owned(),
+                    input: "4 1\n3 1\n".to_owned(),
+                    expected_output: "0 2 3 1".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
+        },
+        NewPracticeProblem {
+            id: Some("two-sum-indices".to_owned()),
+            title: "Two Sum Target Indices".to_owned(),
+            difficulty: PracticeDifficulty::Easy,
+            category: "arrays".to_owned(),
+            prompt_md: "Given an integer array `nums` of length `N` and an integer `target`, find two distinct 0-based indices `i < j` such that `nums[i] + nums[j] == target`.\n\n**Input format (stdin):**\n- Line 1: `N target`\n- Line 2: `N` space-separated integers\n\n**Output format (stdout):**\n- Two space-separated 0-based indices `i j` (`i < j`), or `-1 -1` if no such pair exists.".to_owned(),
+            constraints: "2 <= N <= 10^5, -10^9 <= nums[i], target <= 10^9.".to_owned(),
+            hints: vec![
+                "Scan left-to-right storing `value -> index` in a hash map; check whether `target - x` was already seen before inserting `x`.".to_owned(),
+            ],
+            starter_code_python: "import sys\n\ndef solve():\n    tokens = list(map(int, sys.stdin.read().split()))\n    if not tokens:\n        return\n    n, target = tokens[0], tokens[1]\n    nums = tokens[2:2 + n]\n    # TODO: print `i j` or `-1 -1`\n\nif __name__ == '__main__':\n    solve()\n".to_owned(),
+            starter_code_rust: "use std::collections::HashMap;\nuse std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let _seen: HashMap<i64, usize> = HashMap::new();\n    // TODO: print `i j` or `-1 -1`\n}\n".to_owned(),
+            starter_code_cpp: "#include <iostream>\n#include <unordered_map>\n#include <vector>\n\nint main() {\n    int n = 0;\n    long long target = 0;\n    if (!(std::cin >> n >> target)) return 0;\n    // TODO: print `i j` or `-1 -1`\n    return 0;\n}\n".to_owned(),
+            test_cases: vec![
+                PracticeTestCase {
+                    label: "Basic pair".to_owned(),
+                    input: "4 9\n2 7 11 15\n".to_owned(),
+                    expected_output: "0 1".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Negative numbers".to_owned(),
+                    input: "4 -8\n-3 4 -5 9\n".to_owned(),
+                    expected_output: "0 2".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "Duplicate element".to_owned(),
+                    input: "3 6\n3 2 3\n".to_owned(),
+                    expected_output: "0 2".to_owned(),
+                },
+                PracticeTestCase {
+                    label: "No valid pair".to_owned(),
+                    input: "3 100\n1 2 3\n".to_owned(),
+                    expected_output: "-1 -1".to_owned(),
+                },
+            ],
+            source_tag: "builtin".to_owned(),
         },
     ]
 }

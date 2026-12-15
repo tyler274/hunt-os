@@ -112,6 +112,169 @@ CREATE INDEX IF NOT EXISTS idx_recruiter_messages_thread_seq
     ON recruiter_messages (thread_id, seq);
 "#;
 
+const PRACTICE_LAB_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS practice_problems (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    category TEXT NOT NULL,
+    prompt_md TEXT NOT NULL,
+    constraints TEXT NOT NULL,
+    hints_json TEXT NOT NULL,
+    starter_code_python TEXT NOT NULL,
+    starter_code_rust TEXT NOT NULL,
+    starter_code_cpp TEXT NOT NULL,
+    test_cases_json TEXT NOT NULL,
+    source_tag TEXT NOT NULL,
+    created_seq INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS practice_attempts (
+    id TEXT PRIMARY KEY,
+    problem_id TEXT NOT NULL REFERENCES practice_problems(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    passed_tests INTEGER NOT NULL,
+    total_tests INTEGER NOT NULL,
+    runtime_ms INTEGER NOT NULL,
+    notes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seq INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_practice_attempts_problem_seq
+    ON practice_attempts (problem_id, seq DESC);
+"#;
+
+/// Difficulty tier for an offline coding practice problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PracticeDifficulty {
+    Easy,
+    Medium,
+    Hard,
+}
+
+impl PracticeDifficulty {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Easy => "easy",
+            Self::Medium => "medium",
+            Self::Hard => "hard",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "easy" => Ok(Self::Easy),
+            "medium" => Ok(Self::Medium),
+            "hard" => Ok(Self::Hard),
+            other => Err(StoreError::Backend(format!(
+                "invalid difficulty '{other}'; expected easy, medium, or hard"
+            ))),
+        }
+    }
+}
+
+/// Supported local execution languages for the Offline Practice Lab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PracticeLanguage {
+    Python,
+    Rust,
+    Cpp,
+}
+
+impl PracticeLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::Rust => "rust",
+            Self::Cpp => "cpp",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "python" => Ok(Self::Python),
+            "rust" => Ok(Self::Rust),
+            "cpp" | "c++" => Ok(Self::Cpp),
+            other => Err(StoreError::Backend(format!(
+                "invalid language '{other}'; expected python, rust, or cpp"
+            ))),
+        }
+    }
+}
+
+/// Single deterministic stdin/stdout test case for a practice problem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PracticeTestCase {
+    pub label: String,
+    pub input: String,
+    pub expected_output: String,
+}
+
+/// Input payload for creating or seeding a coding practice problem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPracticeProblem {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    pub difficulty: PracticeDifficulty,
+    pub category: String,
+    pub prompt_md: String,
+    #[serde(default)]
+    pub constraints: String,
+    #[serde(default)]
+    pub hints: Vec<String>,
+    #[serde(default)]
+    pub starter_code_python: String,
+    #[serde(default)]
+    pub starter_code_rust: String,
+    #[serde(default)]
+    pub starter_code_cpp: String,
+    pub test_cases: Vec<PracticeTestCase>,
+    #[serde(default = "default_user_custom_tag")]
+    pub source_tag: String,
+}
+
+fn default_user_custom_tag() -> String {
+    "user_custom".to_owned()
+}
+
+/// Stored offline practice problem hydrated with aggregate attempt & solved stats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PracticeProblem {
+    pub id: String,
+    pub title: String,
+    pub difficulty: PracticeDifficulty,
+    pub category: String,
+    pub prompt_md: String,
+    pub constraints: String,
+    pub hints: Vec<String>,
+    pub starter_code_python: String,
+    pub starter_code_rust: String,
+    pub starter_code_cpp: String,
+    pub test_cases: Vec<PracticeTestCase>,
+    pub source_tag: String,
+    pub attempt_count: usize,
+    pub best_passed: usize,
+    pub total_tests: usize,
+    pub solved: bool,
+}
+
+/// Single recorded local test-run attempt for a practice problem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PracticeAttempt {
+    pub id: String,
+    pub problem_id: String,
+    pub language: PracticeLanguage,
+    pub passed_tests: usize,
+    pub total_tests: usize,
+    pub runtime_ms: u64,
+    pub notes: String,
+    pub created_at: String,
+}
+
 /// Plaintext payload packaged inside an `EncryptedVaultEnvelope` for client-side WebCrypto unlock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultSnapshotPayload {
@@ -199,6 +362,10 @@ impl SqliteStore {
                 "INSERT OR IGNORE INTO schema_migrations (version) VALUES (2)",
                 [],
             )
+            .map_err(StoreError::Sqlite)?;
+
+        self.conn
+            .execute_batch(PRACTICE_LAB_TABLES)
             .map_err(StoreError::Sqlite)?;
         Ok(())
     }
@@ -692,6 +859,331 @@ impl SqliteStore {
 
         self.upsert_opportunity(&opp)?;
         Ok(opp)
+    }
+
+    /// Returns the number of rows currently stored in `practice_problems`.
+    pub fn count_practice_problems(&self) -> Result<usize, StoreError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM practice_problems", [], |row| {
+                row.get(0)
+            })
+            .map_err(StoreError::Sqlite)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// Lists all offline practice problems ordered by insertion sequence, hydrated with
+    /// attempt counts, best score, and solved status.
+    pub fn list_practice_problems(&self) -> Result<Vec<PracticeProblem>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT
+                    p.id, p.title, p.difficulty, p.category, p.prompt_md, p.constraints,
+                    p.hints_json, p.starter_code_python, p.starter_code_rust, p.starter_code_cpp,
+                    p.test_cases_json, p.source_tag,
+                    (SELECT COUNT(*) FROM practice_attempts a WHERE a.problem_id = p.id) AS attempt_count,
+                    COALESCE((SELECT MAX(a.passed_tests) FROM practice_attempts a WHERE a.problem_id = p.id), 0) AS best_passed
+                FROM practice_problems p
+                ORDER BY p.created_seq ASC, p.id ASC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], row_to_practice_problem)
+            .map_err(StoreError::Sqlite)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(StoreError::Sqlite)??);
+        }
+        Ok(out)
+    }
+
+    /// Loads a single practice problem by ID (`StoreError::PracticeProblemNotFound` if absent).
+    pub fn get_practice_problem(&self, id: &str) -> Result<PracticeProblem, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT
+                    p.id, p.title, p.difficulty, p.category, p.prompt_md, p.constraints,
+                    p.hints_json, p.starter_code_python, p.starter_code_rust, p.starter_code_cpp,
+                    p.test_cases_json, p.source_tag,
+                    (SELECT COUNT(*) FROM practice_attempts a WHERE a.problem_id = p.id) AS attempt_count,
+                    COALESCE((SELECT MAX(a.passed_tests) FROM practice_attempts a WHERE a.problem_id = p.id), 0) AS best_passed
+                FROM practice_problems p
+                WHERE p.id = ?1
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let found = stmt
+            .query_row(params![id], row_to_practice_problem)
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+        match found {
+            Some(Ok(problem)) => Ok(problem),
+            Some(Err(err)) => Err(err),
+            None => Err(StoreError::PracticeProblemNotFound(id.to_owned())),
+        }
+    }
+
+    /// Validates and persists a new offline practice problem (builtin or `user_custom`), enforcing
+    /// Zero-PII across all text fields and requiring at least one test case.
+    pub fn create_practice_problem(
+        &mut self,
+        input: &NewPracticeProblem,
+    ) -> Result<PracticeProblem, StoreError> {
+        let title = input.title.trim();
+        if title.is_empty() {
+            return Err(StoreError::Backend(
+                "practice problem title must be non-empty".to_owned(),
+            ));
+        }
+        let prompt_md = input.prompt_md.trim();
+        if prompt_md.is_empty() {
+            return Err(StoreError::Backend(
+                "practice problem prompt_md must be non-empty".to_owned(),
+            ));
+        }
+        if input.test_cases.is_empty() {
+            return Err(StoreError::Backend(
+                "practice problem must include at least one test case".to_owned(),
+            ));
+        }
+
+        let category = if input.category.trim().is_empty() {
+            "general"
+        } else {
+            input.category.trim()
+        };
+        let constraints = input.constraints.trim();
+        let source_tag = if input.source_tag.trim().is_empty() {
+            "user_custom"
+        } else {
+            input.source_tag.trim()
+        };
+
+        validate_public_text("title", title)?;
+        validate_public_text("category", category)?;
+        validate_public_text("prompt_md", prompt_md)?;
+        validate_public_text("constraints", constraints)?;
+        validate_public_text("starter_code_python", &input.starter_code_python)?;
+        validate_public_text("starter_code_rust", &input.starter_code_rust)?;
+        validate_public_text("starter_code_cpp", &input.starter_code_cpp)?;
+
+        let mut clean_hints = Vec::with_capacity(input.hints.len());
+        for hint in &input.hints {
+            let trimmed = hint.trim();
+            if !trimmed.is_empty() {
+                validate_public_text("hints", trimmed)?;
+                clean_hints.push(trimmed.to_owned());
+            }
+        }
+
+        let mut clean_cases = Vec::with_capacity(input.test_cases.len());
+        for (idx, tc) in input.test_cases.iter().enumerate() {
+            let label = if tc.label.trim().is_empty() {
+                format!("Case {}", idx + 1)
+            } else {
+                tc.label.trim().to_owned()
+            };
+            if tc.expected_output.trim().is_empty() {
+                return Err(StoreError::Backend(format!(
+                    "test case '{label}' expected_output must be non-empty"
+                )));
+            }
+            validate_public_text("test_case.label", &label)?;
+            validate_public_text("test_case.input", &tc.input)?;
+            validate_public_text("test_case.expected_output", &tc.expected_output)?;
+            clean_cases.push(PracticeTestCase {
+                label,
+                input: tc.input.clone(),
+                expected_output: tc.expected_output.clone(),
+            });
+        }
+
+        let base_id = match input
+            .id
+            .as_deref()
+            .map(slugify_practice_id)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => explicit,
+            None => slugify_practice_id(title),
+        };
+        if base_id.is_empty() {
+            return Err(StoreError::Backend(
+                "practice problem title must contain ASCII alphanumeric characters".to_owned(),
+            ));
+        }
+
+        let mut final_id = base_id.clone();
+        let mut suffix = 2_usize;
+        while self.practice_problem_exists(&final_id)? {
+            final_id = format!("{base_id}-{suffix}");
+            suffix += 1;
+        }
+
+        let next_seq: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(created_seq), 0) + 1 FROM practice_problems",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        let hints_json = serde_json::to_string(&clean_hints).map_err(StoreError::Json)?;
+        let cases_json = serde_json::to_string(&clean_cases).map_err(StoreError::Json)?;
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO practice_problems (
+                    id, title, difficulty, category, prompt_md, constraints, hints_json,
+                    starter_code_python, starter_code_rust, starter_code_cpp,
+                    test_cases_json, source_tag, created_seq
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                "#,
+                params![
+                    &final_id,
+                    title,
+                    input.difficulty.as_str(),
+                    category,
+                    prompt_md,
+                    constraints,
+                    &hints_json,
+                    &input.starter_code_python,
+                    &input.starter_code_rust,
+                    &input.starter_code_cpp,
+                    &cases_json,
+                    source_tag,
+                    next_seq,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        self.get_practice_problem(&final_id)
+    }
+
+    /// Persists a completed local practice test-run attempt in `practice_attempts`.
+    pub fn record_practice_attempt(&mut self, attempt: &PracticeAttempt) -> Result<(), StoreError> {
+        if !self.practice_problem_exists(&attempt.problem_id)? {
+            return Err(StoreError::PracticeProblemNotFound(
+                attempt.problem_id.clone(),
+            ));
+        }
+        validate_public_text("notes", &attempt.notes)?;
+
+        let next_seq: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM practice_attempts WHERE problem_id = ?1",
+                params![&attempt.problem_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        let passed_i64 = i64::try_from(attempt.passed_tests).unwrap_or(i64::MAX);
+        let total_i64 = i64::try_from(attempt.total_tests).unwrap_or(i64::MAX);
+        let runtime_i64 = i64::try_from(attempt.runtime_ms).unwrap_or(i64::MAX);
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO practice_attempts (
+                    id, problem_id, language, passed_tests, total_tests, runtime_ms,
+                    notes, created_at, seq
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "#,
+                params![
+                    &attempt.id,
+                    &attempt.problem_id,
+                    attempt.language.as_str(),
+                    passed_i64,
+                    total_i64,
+                    runtime_i64,
+                    attempt.notes.trim(),
+                    &attempt.created_at,
+                    next_seq,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+        Ok(())
+    }
+
+    /// Lists recorded attempts for `problem_id` newest-first (`PracticeProblemNotFound` if absent).
+    pub fn list_practice_attempts(
+        &self,
+        problem_id: &str,
+    ) -> Result<Vec<PracticeAttempt>, StoreError> {
+        if !self.practice_problem_exists(problem_id)? {
+            return Err(StoreError::PracticeProblemNotFound(problem_id.to_owned()));
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, problem_id, language, passed_tests, total_tests, runtime_ms, notes, created_at
+                FROM practice_attempts
+                WHERE problem_id = ?1
+                ORDER BY seq DESC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map(params![problem_id], |row| {
+                let id: String = row.get(0)?;
+                let problem_id: String = row.get(1)?;
+                let lang_raw: String = row.get(2)?;
+                let passed_i64: i64 = row.get(3)?;
+                let total_i64: i64 = row.get(4)?;
+                let runtime_i64: i64 = row.get(5)?;
+                let notes: String = row.get(6)?;
+                let created_at: String = row.get(7)?;
+                Ok((
+                    id,
+                    problem_id,
+                    lang_raw,
+                    passed_i64,
+                    total_i64,
+                    runtime_i64,
+                    notes,
+                    created_at,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, problem_id, lang_raw, passed_i64, total_i64, runtime_i64, notes, created_at) =
+                item.map_err(StoreError::Sqlite)?;
+            out.push(PracticeAttempt {
+                id,
+                problem_id,
+                language: PracticeLanguage::parse(&lang_raw)?,
+                passed_tests: usize::try_from(passed_i64).unwrap_or(0),
+                total_tests: usize::try_from(total_i64).unwrap_or(0),
+                runtime_ms: u64::try_from(runtime_i64).unwrap_or(0),
+                notes,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    fn practice_problem_exists(&self, id: &str) -> Result<bool, StoreError> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM practice_problems WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+        Ok(found.is_some())
     }
 
     /// Inserts or updates a unified recruiter thread and its messages in SQLite.
@@ -1420,4 +1912,68 @@ fn is_valid_iso_date(raw: &str) -> bool {
     let month = raw[5..7].parse::<u8>().unwrap_or(0);
     let day = raw[8..10].parse::<u8>().unwrap_or(0);
     (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+fn row_to_practice_problem(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Result<PracticeProblem, StoreError>> {
+    let id: String = row.get(0)?;
+    let title: String = row.get(1)?;
+    let diff_raw: String = row.get(2)?;
+    let category: String = row.get(3)?;
+    let prompt_md: String = row.get(4)?;
+    let constraints: String = row.get(5)?;
+    let hints_json: String = row.get(6)?;
+    let starter_code_python: String = row.get(7)?;
+    let starter_code_rust: String = row.get(8)?;
+    let starter_code_cpp: String = row.get(9)?;
+    let test_cases_json: String = row.get(10)?;
+    let source_tag: String = row.get(11)?;
+    let attempt_count_i64: i64 = row.get(12)?;
+    let best_passed_i64: i64 = row.get(13)?;
+
+    let parsed = (|| -> Result<PracticeProblem, StoreError> {
+        let difficulty = PracticeDifficulty::parse(&diff_raw)?;
+        let hints: Vec<String> = serde_json::from_str(&hints_json).map_err(StoreError::Json)?;
+        let test_cases: Vec<PracticeTestCase> =
+            serde_json::from_str(&test_cases_json).map_err(StoreError::Json)?;
+        let attempt_count = usize::try_from(attempt_count_i64).unwrap_or(0);
+        let best_passed = usize::try_from(best_passed_i64).unwrap_or(0);
+        let total_tests = test_cases.len();
+        let solved = total_tests > 0 && best_passed >= total_tests;
+        Ok(PracticeProblem {
+            id,
+            title,
+            difficulty,
+            category,
+            prompt_md,
+            constraints,
+            hints,
+            starter_code_python,
+            starter_code_rust,
+            starter_code_cpp,
+            test_cases,
+            source_tag,
+            attempt_count,
+            best_passed,
+            total_tests,
+            solved,
+        })
+    })();
+    Ok(parsed)
+}
+
+fn slugify_practice_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(64).collect()
 }
