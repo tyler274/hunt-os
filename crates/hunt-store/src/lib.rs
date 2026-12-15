@@ -36,6 +36,13 @@ pub struct LedgerRecord {
 pub enum StoreError {
     #[error("opportunity not found: {0}")]
     NotFound(OpportunityId),
+    #[error("recruiter thread not found: {0}")]
+    ThreadNotFound(String),
+    #[error("recruiter message '{message_id}' not found in thread '{thread_id}'")]
+    MessageNotFound {
+        thread_id: String,
+        message_id: String,
+    },
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -346,7 +353,7 @@ mod tests {
         }"#;
 
         let mut store = SqliteStore::open_in_memory().expect("open sqlite");
-        assert_eq!(store.schema_version().expect("version"), 1);
+        assert_eq!(store.schema_version().expect("version"), 2);
 
         let report = store.import_tracker_json(fixture).expect("import ok");
         assert_eq!(report.total_in_file, 8);

@@ -1,0 +1,580 @@
+#![forbid(unsafe_code)]
+
+pub mod classifier;
+pub mod interview_prep;
+pub mod messaging;
+pub mod reconciler;
+
+use hunt_domain::DomainError;
+use hunt_store::StoreError;
+use thiserror::Error;
+
+pub use classifier::{classify_inbound_message, ClassifiedMessage, RawInboundMessage};
+pub use interview_prep::{generate_interview_pack, render_interview_pack_markdown};
+pub use messaging::{EnvSecretStore, ReplyDispatcher, ReplyRoute, ReplyTransport, SecretStore};
+pub use reconciler::{
+    reconcile_inbound_message, reconcile_inbound_message_with_config, ReconcileConfig,
+    ReconcileOutcome,
+};
+
+/// Typed errors produced by closed-loop communications reconciliation and gated reply dispatch.
+#[derive(Debug, Error)]
+pub enum CommsError {
+    #[error("domain invariant error: {0}")]
+    Domain(#[from] DomainError),
+    #[error("store error: {0}")]
+    Store(#[from] StoreError),
+    #[error("draft contains ungrounded claims absent from FactGraph: {}", claims.join(", "))]
+    UngroundedDraftClaims { claims: Vec<String> },
+    #[error("reply route '{route}' incompatible with message channel '{channel}'")]
+    RouteChannelMismatch {
+        channel: &'static str,
+        route: &'static str,
+    },
+    #[error("outbound reply transport error: {0}")]
+    Transport(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use hunt_ats::sha256_hex;
+    use hunt_domain::{
+        slugify_company, ApplicationStatus, AtsPlatform, CommunicationChannel, CompanySlug,
+        EmailEvent, EmployerFact, FactGraph, Opportunity, OpportunityId, OpportunityKind,
+        PolicyViolation, ProjectFact, RecruiterLock, ReplyApprovalState, RoleTrack, SubmittedVia,
+    };
+    use hunt_store::SqliteStore;
+
+    use super::*;
+
+    fn synthetic_addr(local: &str, domain: &str) -> String {
+        format!("{local}@{domain}")
+    }
+
+    fn sample_fact_graph() -> FactGraph {
+        FactGraph {
+            skills: vec!["Rust".to_owned(), "CUDA".to_owned(), "TLA+".to_owned()],
+            employers: vec![EmployerFact {
+                organization: "Coda Health".to_owned(),
+                title: "Founding Senior Software Engineer".to_owned(),
+                date_range: "2026-10..2026-11".to_owned(),
+                verified_claims: vec!["TLA+ verified clinical platform".to_owned()],
+            }],
+            projects: vec![ProjectFact {
+                name: "ElyMalloc".to_owned(),
+                repo_url: Some("https://github.com/example/ElyMalloc".to_owned()),
+                verified_claims: vec!["Deterministic Rust memory allocator".to_owned()],
+            }],
+            verified_claims: vec![],
+        }
+    }
+
+    fn sample_submitted_opp(
+        id: &str,
+        company_name: &str,
+        role: &str,
+        req_id: &str,
+        ats: AtsPlatform,
+        track: RoleTrack,
+        applied_date: &str,
+    ) -> Opportunity {
+        Opportunity {
+            id: OpportunityId::parse(id).expect("valid id"),
+            company_slug: slugify_company(company_name).expect("valid slug"),
+            company_name: company_name.to_owned(),
+            role: role.to_owned(),
+            req_id: req_id.to_owned(),
+            ats,
+            track,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: Some("$180k-$260k".to_owned()),
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/jobs/role".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some(applied_date.to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Initial verified submission".to_owned(),
+        }
+    }
+
+    struct SentEmail {
+        to: String,
+        in_reply_to: Option<String>,
+    }
+
+    struct RecordingTransport {
+        emails_sent: RefCell<Vec<SentEmail>>,
+        linkedin_sent: RefCell<Vec<(String, String)>>,
+    }
+
+    impl RecordingTransport {
+        fn new() -> Self {
+            Self {
+                emails_sent: RefCell::new(Vec::new()),
+                linkedin_sent: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ReplyTransport for RecordingTransport {
+        fn send_email_reply(
+            &self,
+            to: &str,
+            _subject: &str,
+            _body: &str,
+            in_reply_to: Option<&str>,
+        ) -> Result<String, CommsError> {
+            self.emails_sent.borrow_mut().push(SentEmail {
+                to: to.to_owned(),
+                in_reply_to: in_reply_to.map(str::to_owned),
+            });
+            Ok(format!("email-ext-{}", self.emails_sent.borrow().len()))
+        }
+
+        fn send_linkedin_message(
+            &self,
+            thread_urn: &str,
+            body: &str,
+        ) -> Result<String, CommsError> {
+            self.linkedin_sent
+                .borrow_mut()
+                .push((thread_urn.to_owned(), body.to_owned()));
+            Ok(format!("li-ext-{}", self.linkedin_sent.borrow().len()))
+        }
+    }
+
+    #[test]
+    fn ac1_classifies_all_ats_emails_and_deduplicates_re_ingestion() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let nvidia = sample_submitted_opp(
+            "nvidia-jr2029015",
+            "NVIDIA",
+            "Senior Compiler Engineer",
+            "JR2029015",
+            AtsPlatform::Workday,
+            RoleTrack::GpuAndSilicon,
+            "2026-12-13",
+        );
+        store.upsert_opportunity(&nvidia).expect("seed nvidia");
+
+        // Greenhouse 8-char alphanumeric verification code
+        let gh_code = RawInboundMessage {
+            message_id: "msg-gh-code-1".to_owned(),
+            from_address: synthetic_addr("no-reply", "example.com"),
+            reply_to: None,
+            subject: "Security code for your application with Anthropic".to_owned(),
+            snippet: "Enter security code A7K9P2M4 to confirm your application".to_owned(),
+            body_text: "Please enter the verification code A7K9P2M4 on the application form."
+                .to_owned(),
+            received_at: "2026-12-14T18:00:00Z".to_owned(),
+            received_at_epoch: 1_797_300_000,
+            headers: BTreeMap::new(),
+        };
+        let cls_code = classify_inbound_message(&gh_code);
+        assert_eq!(
+            cls_code.event,
+            EmailEvent::VerificationCode {
+                code: "A7K9P2M4".to_owned(),
+                received_at_epoch: 1_797_300_000,
+            }
+        );
+
+        // Greenhouse submission receipt
+        let gh_receipt = RawInboundMessage {
+            message_id: "msg-gh-receipt-1".to_owned(),
+            from_address: synthetic_addr("careers", "example.com"),
+            reply_to: None,
+            subject: "Thank you for applying to Acme AI".to_owned(),
+            snippet: "We received your application for Staff Rust Engineer".to_owned(),
+            body_text: "Application received. Req ID: GH-90123.".to_owned(),
+            received_at: "2026-12-14T18:05:00Z".to_owned(),
+            received_at_epoch: 1_797_300_300,
+            headers: BTreeMap::new(),
+        };
+        assert!(matches!(
+            classify_inbound_message(&gh_receipt).event,
+            EmailEvent::SubmissionReceipt { .. }
+        ));
+
+        // Workday requisition closure -> reconciles once, ignores duplicate re-ingestion
+        let wd_closed = RawInboundMessage {
+            message_id: "msg-wd-close-1".to_owned(),
+            from_address: synthetic_addr("workday-noreply", "example.com"),
+            reply_to: None,
+            subject: "Update on your application at NVIDIA — JR2029015".to_owned(),
+            snippet: "The requisition has been closed".to_owned(),
+            body_text:
+                "Requisition JR2029015 has been closed and is no longer accepting applications."
+                    .to_owned(),
+            received_at: "2026-12-14T19:00:00Z".to_owned(),
+            received_at_epoch: 1_797_303_600,
+            headers: BTreeMap::new(),
+        };
+        let first = reconcile_inbound_message(&mut store, &wd_closed).expect("first reconcile");
+        assert!(matches!(
+            first,
+            ReconcileOutcome::Reconciled {
+                updated_status: Some(ApplicationStatus::Declined),
+                preserved_applied_date: Some(ref d),
+                ..
+            } if d == "2026-12-13"
+        ));
+
+        let dup = reconcile_inbound_message(&mut store, &wd_closed).expect("dup reconcile");
+        assert_eq!(
+            dup,
+            ReconcileOutcome::DuplicateIgnored {
+                message_id: "msg-wd-close-1".to_owned()
+            }
+        );
+        assert_eq!(
+            store
+                .list_email_events(&CompanySlug::parse("nvidia").expect("slug"))
+                .expect("list events")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ac2_and_ac3_reconciliation_preserves_applied_date_and_generates_resume_bound_interview_pack()
+    {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+
+        let opp_interview = sample_submitted_opp(
+            "hippocratic-ai-16bc4536",
+            "Hippocratic AI",
+            "Senior AI Systems Engineer",
+            "16BC4536",
+            AtsPlatform::Ashby,
+            RoleTrack::HealthcareAndGenomics,
+            "2026-12-13",
+        );
+        let opp_rejected = sample_submitted_opp(
+            "databricks-6544383002",
+            "Databricks",
+            "Senior Database Engine SWE",
+            "6544383002",
+            AtsPlatform::Greenhouse,
+            RoleTrack::RustAndSystems,
+            "2026-12-13",
+        );
+        store
+            .upsert_opportunity(&opp_interview)
+            .expect("seed interview opp");
+        store
+            .upsert_opportunity(&opp_rejected)
+            .expect("seed rejected opp");
+
+        let expected_sha = sha256_hex(b"verified-one-page-pdf-bytes");
+        let mut sha_map = BTreeMap::new();
+        sha_map.insert(
+            "resume-rust-systems-agents.pdf".to_owned(),
+            expected_sha.clone(),
+        );
+        let config = ReconcileConfig {
+            fact_graph: sample_fact_graph(),
+            resume_sha256_by_artifact: sha_map,
+        };
+
+        // Ashby interview invite
+        let invite = RawInboundMessage {
+            message_id: "msg-ashby-invite-1".to_owned(),
+            from_address: format!("Recruiter <{}>", synthetic_addr("recruiting", "example.com")),
+            reply_to: None,
+            subject: "Interview invitation at Hippocratic AI".to_owned(),
+            snippet: "Schedule your recruiter screen via you.ashbyhq.com".to_owned(),
+            body_text: "We would love to invite you to interview for Senior AI Systems Engineer. Pick a slot at https://you.ashbyhq.com/book/123".to_owned(),
+            received_at: "2026-12-14T15:00:00Z".to_owned(),
+            received_at_epoch: 1_797_289_200,
+            headers: BTreeMap::new(),
+        };
+        let inv_res = reconcile_inbound_message_with_config(&mut store, &invite, &config)
+            .expect("reconcile invite");
+        assert!(matches!(
+            inv_res,
+            ReconcileOutcome::Reconciled {
+                updated_status: Some(ApplicationStatus::Interview),
+                preserved_applied_date: Some(ref d),
+                interview_pack_generated: true,
+                ..
+            } if d == "2026-12-13"
+        ));
+
+        // Rejection email
+        let rejection = RawInboundMessage {
+            message_id: "msg-gh-reject-1".to_owned(),
+            from_address: synthetic_addr("no-reply", "example.com"),
+            reply_to: None,
+            subject: "Update regarding your application with Databricks".to_owned(),
+            snippet: "We have decided to pursue other candidates".to_owned(),
+            body_text: "Unfortunately, we will not be moving forward with your application for Senior Database Engine SWE (Job ID: 6544383002).".to_owned(),
+            received_at: "2026-12-14T16:00:00Z".to_owned(),
+            received_at_epoch: 1_797_292_800,
+            headers: BTreeMap::new(),
+        };
+        let rej_res = reconcile_inbound_message_with_config(&mut store, &rejection, &config)
+            .expect("reconcile rejection");
+        assert!(matches!(
+            rej_res,
+            ReconcileOutcome::Reconciled {
+                updated_status: Some(ApplicationStatus::Declined),
+                preserved_applied_date: Some(ref d),
+                ..
+            } if d == "2026-12-13"
+        ));
+
+        // AC2: Verify both original applied_date values remain preserved in daily stats!
+        let stats = store
+            .compute_stats(100, "Search Campaign", "2026-12-14T23:59:00Z")
+            .expect("compute stats");
+        assert_eq!(stats.totals.submitted_campaign, 2);
+        assert_eq!(stats.totals.interviews, 1);
+        assert_eq!(stats.totals.declined, 1);
+        assert_eq!(stats.by_date.len(), 1);
+        assert_eq!(stats.by_date[0].date, "2026-12-13");
+        assert_eq!(stats.by_date[0].submitted, 2);
+
+        // AC3: Verify resume-bound InterviewPack persisted with exact SHA-256 + Markdown preview!
+        let pack = store
+            .get_interview_pack(&opp_interview.id)
+            .expect("interview pack persisted");
+        assert!(pack
+            .resume_artifact
+            .contains("resume-rust-systems-agents.pdf"));
+        assert!(pack.resume_artifact.contains(&expected_sha));
+        assert!(!pack.prep_topics.is_empty());
+
+        let loaded_opp = store.get_opportunity(&opp_interview.id).expect("opp");
+        let md = render_interview_pack_markdown(&pack, Some(&loaded_opp));
+        assert!(md.contains("Hippocratic AI"));
+        assert!(md.contains(&expected_sha));
+        assert!(md.contains("Coda Health"));
+    }
+
+    #[test]
+    fn ac4_linkedin_inmail_and_chat_threads_enforce_fact_grounding_approval_gate_and_recruiter_lock(
+    ) {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let tower_opp = sample_submitted_opp(
+            "tower-8099780",
+            "Tower Research",
+            "Core Systems Engineer",
+            "8099780",
+            AtsPlatform::Greenhouse,
+            RoleTrack::FinanceAndFintech,
+            "2026-12-14",
+        );
+        store.upsert_opportunity(&tower_opp).expect("seed tower");
+
+        // 1. Ingest sanitized LinkedIn InMail notification
+        let inmail_reply_addr = synthetic_addr("inmail-hit-reply", "linkedin.com");
+        let mut inmail_headers = BTreeMap::new();
+        inmail_headers.insert("X-Hunt-Company".to_owned(), "Tower Research".to_owned());
+        let inmail = RawInboundMessage {
+            message_id: "li-inmail-001".to_owned(),
+            from_address: format!("Technical Recruiter <{inmail_reply_addr}>"),
+            reply_to: Some(inmail_reply_addr.clone()),
+            subject: "InMail: Core Systems Engineer at Tower Research".to_owned(),
+            snippet: "Interested in chatting about our low-latency Rust systems team".to_owned(),
+            body_text:
+                "Hi Candidate, reaching out regarding Core Systems Engineer (Job ID: 8099780)."
+                    .to_owned(),
+            received_at: "2026-12-14T19:30:00Z".to_owned(),
+            received_at_epoch: 1_797_305_400,
+            headers: inmail_headers,
+        };
+        let inmail_outcome =
+            reconcile_inbound_message(&mut store, &inmail).expect("reconcile inmail");
+        let ReconcileOutcome::Reconciled {
+            classified: inmail_cls,
+            thread_id: Some(inmail_tid),
+            matched_opportunity_id: Some(matched_id),
+            ..
+        } = inmail_outcome
+        else {
+            panic!("expected reconciled LinkedIn InMail thread");
+        };
+        assert_eq!(inmail_cls.channel, CommunicationChannel::LinkedInInMail);
+        assert_eq!(matched_id, tower_opp.id);
+
+        // 2. FactGraph grounding rejects fabricated claims in draft
+        let graph = sample_fact_graph();
+        let fabricated_err = ReplyDispatcher::draft_fact_grounded_reply(
+            &mut store,
+            &inmail_tid,
+            "reply-bad",
+            "Candidate",
+            Some("Re: InMail".to_owned()),
+            "I built COBOL mainframes at FakeCorp.",
+            "2026-12-14T19:40:00Z",
+            &graph,
+            &["FakeCorp".to_owned(), "COBOL".to_owned()],
+        )
+        .expect_err("ungrounded draft must fail");
+        assert!(matches!(
+            fabricated_err,
+            CommsError::UngroundedDraftClaims { .. }
+        ));
+
+        // 3. Valid grounded draft starts in Draft and refuses dispatch before approval
+        let draft = ReplyDispatcher::draft_fact_grounded_reply(
+            &mut store,
+            &inmail_tid,
+            "reply-1",
+            "Candidate",
+            Some("Re: Core Systems Engineer at Tower Research".to_owned()),
+            "Happy to connect — I build low-latency Rust systems including ElyMalloc.",
+            "2026-12-14T19:41:00Z",
+            &graph,
+            &["Rust".to_owned(), "ElyMalloc".to_owned()],
+        )
+        .expect("grounded draft saved");
+        assert_eq!(draft.approval_state, ReplyApprovalState::Draft);
+
+        let transport = RecordingTransport::new();
+        let bridge_route = ReplyRoute::LinkedInEmailBridge {
+            reply_to: inmail_reply_addr.clone(),
+            in_reply_to: Some("li-inmail-001".to_owned()),
+        };
+
+        let unapproved = ReplyDispatcher::dispatch_approved_reply(
+            &mut store,
+            &transport,
+            &inmail_tid,
+            "reply-1",
+            &bridge_route,
+            "2026-12-14T19:42:00Z",
+        )
+        .expect_err("draft reply cannot be dispatched without approval");
+        assert!(matches!(unapproved, CommsError::Domain(_)));
+        assert!(transport.emails_sent.borrow().is_empty());
+
+        // 4. Explicit approval -> dispatches via Email-Reply Bridge & activates RecruiterLock!
+        let approved = ReplyDispatcher::approve_reply(
+            &mut store,
+            &inmail_tid,
+            "reply-1",
+            "2026-12-14T19:43:00Z",
+        )
+        .expect("approve reply");
+        assert!(matches!(
+            approved.approval_state,
+            ReplyApprovalState::Approved { .. }
+        ));
+
+        let sent = ReplyDispatcher::dispatch_approved_reply(
+            &mut store,
+            &transport,
+            &inmail_tid,
+            "reply-1",
+            &bridge_route,
+            "2026-12-14T19:44:00Z",
+        )
+        .expect("approved reply dispatches");
+        assert!(matches!(
+            sent.approval_state,
+            ReplyApprovalState::Sent { .. }
+        ));
+        assert_eq!(transport.emails_sent.borrow().len(), 1);
+        assert_eq!(transport.emails_sent.borrow()[0].to, inmail_reply_addr);
+        assert_eq!(
+            transport.emails_sent.borrow()[0].in_reply_to.as_deref(),
+            Some("li-inmail-001")
+        );
+
+        // Verify RecruiterLock was activated automatically on Tower Research!
+        let policy = store
+            .get_company_policy(&tower_opp.company_slug)
+            .expect("load policy")
+            .expect("policy exists");
+        assert!(matches!(
+            policy.recruiter_lock(),
+            RecruiterLock::Locked { .. }
+        ));
+        let next_opp = OpportunityId::parse("tower-9999999").expect("id");
+        assert!(matches!(
+            store.check_submission_policy(&tower_opp.company_slug, &next_opp),
+            Err(StoreError::Policy(
+                PolicyViolation::RecruiterLockActive { .. }
+            ))
+        ));
+
+        // 5. Ingest LinkedIn Chat notification and dispatch approved reply via LinkedInApiConnector!
+        let chat_from = synthetic_addr("messages-noreply", "linkedin.com");
+        let mut chat_headers = BTreeMap::new();
+        chat_headers.insert("X-Hunt-Company".to_owned(), "Tower Research".to_owned());
+        let chat_msg = RawInboundMessage {
+            message_id: "li-chat-002".to_owned(),
+            from_address: format!("Recruiter <{chat_from}>"),
+            reply_to: None,
+            subject: "Recruiter sent you a message on LinkedIn".to_owned(),
+            snippet: "Are you free Thursday for a quick intro?".to_owned(),
+            body_text: "Are you free Thursday for a quick intro about Core Systems Engineer?"
+                .to_owned(),
+            received_at: "2026-12-14T20:00:00Z".to_owned(),
+            received_at_epoch: 1_797_307_200,
+            headers: chat_headers,
+        };
+        let chat_res = reconcile_inbound_message(&mut store, &chat_msg).expect("reconcile chat");
+        let ReconcileOutcome::Reconciled {
+            classified: chat_cls,
+            thread_id: Some(chat_tid),
+            ..
+        } = chat_res
+        else {
+            panic!("expected LinkedIn Chat thread");
+        };
+        assert_eq!(chat_cls.channel, CommunicationChannel::LinkedInChat);
+
+        ReplyDispatcher::draft_fact_grounded_reply(
+            &mut store,
+            &chat_tid,
+            "chat-reply-1",
+            "Candidate",
+            None,
+            "Thursday afternoon works well — happy to discuss Rust and Coda Health.",
+            "2026-12-14T20:05:00Z",
+            &graph,
+            &["Rust".to_owned(), "Coda Health".to_owned()],
+        )
+        .expect("draft chat reply");
+        ReplyDispatcher::approve_reply(
+            &mut store,
+            &chat_tid,
+            "chat-reply-1",
+            "2026-12-14T20:06:00Z",
+        )
+        .expect("approve chat reply");
+
+        let api_route = ReplyRoute::LinkedInApiConnector {
+            thread_urn: "urn:li:messagingThread:12345".to_owned(),
+        };
+        let chat_sent = ReplyDispatcher::dispatch_approved_reply(
+            &mut store,
+            &transport,
+            &chat_tid,
+            "chat-reply-1",
+            &api_route,
+            "2026-12-14T20:07:00Z",
+        )
+        .expect("dispatch via LinkedIn API connector");
+        assert!(matches!(
+            chat_sent.approval_state,
+            ReplyApprovalState::Sent { .. }
+        ));
+        assert_eq!(transport.linkedin_sent.borrow().len(), 1);
+        assert_eq!(
+            transport.linkedin_sent.borrow()[0].0,
+            "urn:li:messagingThread:12345"
+        );
+    }
+}

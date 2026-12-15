@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CompanyPolicy, CompanySlug, EngagementModel, Opportunity,
-    OpportunityId, OpportunityKind, RecruiterChannel, RecruiterLock, RoleTrack, RollingCap,
-    SowStage, SubmittedVia,
+    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug,
+    EngagementModel, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
+    RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
+    RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
 use hunt_store::SqliteStore;
 
@@ -333,5 +334,117 @@ fn hunt_cli_verify_resume_and_discover_reject_invalid_inputs_cleanly() {
     assert!(
         bad_wd_stderr.contains("<tenant>:<wdN>:<site>"),
         "stderr: {bad_wd_stderr}"
+    );
+}
+
+#[test]
+fn hunt_cli_threads_and_prep_render_unified_comms_and_interview_pack() {
+    let tmp = TempDirGuard::new("hunt-cli-comms");
+    let db_path = tmp.path.join("hunt.db");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("hippocratic-ai-16bc4536").expect("id"),
+            company_slug: CompanySlug::parse("hippocratic-ai").expect("slug"),
+            company_name: "Hippocratic AI".to_owned(),
+            role: "Senior AI Systems Engineer".to_owned(),
+            req_id: "16BC4536".to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::HealthcareAndGenomics,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-health-bio-genomics.pdf".to_owned(),
+            url: "https://example.org/jobs/16bc4536".to_owned(),
+            wave: "Wave 2".to_owned(),
+            status: ApplicationStatus::Interview,
+            applied_date: Some("2026-12-13".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Recruiter screen scheduled".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed opp");
+
+        let thread = RecruiterThread {
+            thread_id: "thread-hippocratic-inmail".to_owned(),
+            company_slug: opp.company_slug.clone(),
+            opportunity_id: Some(opp.id.clone()),
+            channel: CommunicationChannel::LinkedInInMail,
+            counterpart_label: "Recruiting Lead".to_owned(),
+            messages: vec![RecruiterMessage {
+                id: "m-1".to_owned(),
+                company_slug: opp.company_slug.clone(),
+                opportunity_id: Some(opp.id.clone()),
+                sender_label: "Candidate".to_owned(),
+                channel: CommunicationChannel::LinkedInInMail,
+                direction: MessageDirection::Outbound,
+                subject: Some("Re: Senior AI Systems Engineer".to_owned()),
+                body: "Looking forward to our conversation.".to_owned(),
+                timestamp: "2026-12-14T20:00:00Z".to_owned(),
+                approval_state: ReplyApprovalState::Draft,
+            }],
+        };
+        store.upsert_recruiter_thread(&thread).expect("seed thread");
+
+        let pack = InterviewPack {
+            opportunity_id: opp.id.clone(),
+            company_slug: opp.company_slug.clone(),
+            resume_artifact: "resume-health-bio-genomics.pdf (sha256:deadbeef)".to_owned(),
+            jd_summary: "Zero-PHI clinical voice agents and tool-calling pipelines".to_owned(),
+            company_brief: "Hippocratic AI — Senior AI Systems Engineer".to_owned(),
+            prep_topics: vec!["Grounded Experience (Coda Health)".to_owned()],
+        };
+        store.upsert_interview_pack(&pack).expect("seed pack");
+    }
+
+    let threads_out = hunt_bin()
+        .args(["threads", "--db", db_path.to_str().expect("utf8 db")])
+        .output()
+        .expect("run hunt threads");
+    assert!(threads_out.status.success());
+    let threads_stdout = String::from_utf8_lossy(&threads_out.stdout);
+    assert!(
+        threads_stdout.contains("THREADS (1):"),
+        "stdout: {threads_stdout}"
+    );
+    assert!(
+        threads_stdout.contains("channel=linkedin_inmail"),
+        "stdout: {threads_stdout}"
+    );
+    assert!(
+        threads_stdout.contains("latest_state=draft"),
+        "stdout: {threads_stdout}"
+    );
+    assert!(
+        threads_stdout.contains("unapproved_drafts=true"),
+        "stdout: {threads_stdout}"
+    );
+
+    let prep_out = hunt_bin()
+        .args([
+            "prep",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--opportunity",
+            "hippocratic-ai-16bc4536",
+        ])
+        .output()
+        .expect("run hunt prep");
+    assert!(prep_out.status.success());
+    let prep_stdout = String::from_utf8_lossy(&prep_out.stdout);
+    assert!(
+        prep_stdout.contains("# Interview Prep Pack: Hippocratic AI"),
+        "stdout: {prep_stdout}"
+    );
+    assert!(
+        prep_stdout.contains("sha256:deadbeef"),
+        "stdout: {prep_stdout}"
+    );
+    assert!(
+        prep_stdout.contains("Grounded Experience (Coda Health)"),
+        "stdout: {prep_stdout}"
     );
 }

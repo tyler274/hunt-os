@@ -9,6 +9,7 @@ use hunt_ats::{
     discover_opportunities, inspect_pdf_file, verify_one_page_resume, AtsError, DiscoveryFilter,
     DiscoveryTarget, HttpTransport, ResumeVerificationError, UreqTransport,
 };
+use hunt_comms::render_interview_pack_markdown;
 use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
 use hunt_store::{SqliteStore, StoreError, UpsertOutcome};
 use thiserror::Error;
@@ -73,6 +74,13 @@ pub enum Command {
         filter: DiscoveryFilter,
         db_path: Option<PathBuf>,
     },
+    Threads {
+        db_path: PathBuf,
+    },
+    Prep {
+        db_path: PathBuf,
+        opportunity: OpportunityId,
+    },
     Help,
 }
 
@@ -94,6 +102,8 @@ pub fn usage_text() -> &'static str {
   hunt publish-pages --db <db_path> --out <dir> [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
   hunt verify-resume <pdf_path>
   hunt discover --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs> --board <slug> [--query <kw>] [--location <loc>...] [--exclude-req <id>...] [--verify-liveness] [--db <db_path>] [--limit <N>]
+  hunt threads --db <db_path>
+  hunt prep --db <db_path> --opportunity <id>
 "
 }
 
@@ -140,6 +150,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "publish-pages" => parse_publish_pages(rest),
         "verify-resume" => parse_verify_resume(rest),
         "discover" => parse_discover(rest),
+        "threads" => parse_threads(rest),
+        "prep" => parse_prep(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -476,6 +488,57 @@ fn require_board(board: Option<String>, ats: &str) -> Result<String, CliError> {
         })
 }
 
+fn parse_threads(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for threads: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let db_path = db_path
+        .ok_or_else(|| CliError::InvalidArgs("threads requires --db <db_path>".to_owned()))?;
+    Ok(Command::Threads { db_path })
+}
+
+fn parse_prep(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut opp_raw: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--opportunity" => {
+                opp_raw = Some(next_flag_value(args, &mut i, "--opportunity")?);
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for prep: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let db_path =
+        db_path.ok_or_else(|| CliError::InvalidArgs("prep requires --db <db_path>".to_owned()))?;
+    let opportunity =
+        OpportunityId::parse(opp_raw.ok_or_else(|| {
+            CliError::InvalidArgs("prep requires --opportunity <id>".to_owned())
+        })?)?;
+    Ok(Command::Prep {
+        db_path,
+        opportunity,
+    })
+}
+
 /// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
     let transport = UreqTransport::new();
@@ -686,6 +749,51 @@ pub fn execute_with_transport(
                 );
             }
             Ok(CommandOutcome::Ok(out.trim_end().to_owned()))
+        }
+        Command::Threads { db_path } => {
+            let store = SqliteStore::open(&db_path)?;
+            let threads = store.list_recruiter_threads()?;
+            if threads.is_empty() {
+                return Ok(CommandOutcome::Ok(
+                    "THREADS: 0 recruiter threads recorded.".to_owned(),
+                ));
+            }
+            let mut out = String::new();
+            let _ = writeln!(out, "THREADS ({}):", threads.len());
+            for thread in &threads {
+                let latest_state = thread
+                    .latest_message()
+                    .map(|m| m.approval_state.state_label())
+                    .unwrap_or("empty");
+                let opp_label = thread
+                    .opportunity_id
+                    .as_ref()
+                    .map(OpportunityId::as_str)
+                    .unwrap_or("-");
+                let _ = writeln!(
+                    out,
+                    "  - {} | company={} | channel={} | counterpart={} | opp={} | msgs={} | latest_state={} | unapproved_drafts={}",
+                    thread.thread_id,
+                    thread.company_slug,
+                    thread.channel.as_str(),
+                    thread.counterpart_label,
+                    opp_label,
+                    thread.messages.len(),
+                    latest_state,
+                    thread.has_unapproved_drafts()
+                );
+            }
+            Ok(CommandOutcome::Ok(out.trim_end().to_owned()))
+        }
+        Command::Prep {
+            db_path,
+            opportunity,
+        } => {
+            let store = SqliteStore::open(&db_path)?;
+            let pack = store.get_interview_pack(&opportunity)?;
+            let opp = store.get_opportunity(&opportunity).ok();
+            let rendered = render_interview_pack_markdown(&pack, opp.as_ref());
+            Ok(CommandOutcome::Ok(rendered))
         }
     }
 }
