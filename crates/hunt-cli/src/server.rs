@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,6 +24,7 @@ use hunt_domain::{
     MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
+use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
 use hunt_store::{
     today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyItemUpdate,
     ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind, AssessmentPatch,
@@ -572,6 +574,10 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/apply/profile" && req.method == "PUT" {
         return api_put_apply_profile(config, &req.body);
+    }
+
+    if raw_path == "/api/search" && req.method == "GET" {
+        return api_hybrid_search(config, query.unwrap_or(""));
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/practice/problems/") {
@@ -1805,8 +1811,7 @@ fn api_list_resumes(config: &LocalServerConfig) -> HttpResponse {
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
-    let mut tracked_by_file: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
+    let mut tracked_by_file: BTreeMap<String, String> = BTreeMap::new();
     for opp in opps {
         let name = opp.resume.trim();
         if is_safe_resume_filename(name) {
@@ -3243,8 +3248,8 @@ fn content_type_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn parse_query_params(query: &str) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
+fn parse_query_params(query: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
@@ -5660,6 +5665,290 @@ fn api_put_apply_profile(config: &LocalServerConfig, body: &[u8]) -> HttpRespons
     HttpResponse::json_ok(&json!({
         "configured": configured,
         "profile": saved
+    }))
+}
+
+const HYBRID_SEARCH_ENGINE_LABEL: &str = "hunt-search (BM25 + 256d HashedNgram Vector + RRF-60)";
+
+fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpResponse {
+    let started = Instant::now();
+    let params = parse_query_params(query_str);
+    let q = params.get("q").map(String::as_str).unwrap_or("").trim();
+    let kind_raw = params
+        .get("kind")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("all")
+        .to_ascii_lowercase();
+
+    if !matches!(
+        kind_raw.as_str(),
+        "all" | "opportunity" | "answer" | "b2b_lead" | "thread" | "practice" | "assessment"
+    ) {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            format!(
+                "invalid search kind '{kind_raw}'; expected all, opportunity, answer, b2b_lead, thread, practice, or assessment"
+            ),
+        );
+    }
+
+    let limit = match params.get("limit") {
+        None => 20_usize,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(v) if (1..=50).contains(&v) => v,
+            _ => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    "query parameter 'limit' must be an integer between 1 and 50",
+                );
+            }
+        },
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let _ = seed_default_practice_problems_if_empty(&mut store);
+
+    let mut docs = Vec::new();
+    let mut meta: BTreeMap<(String, String), (&'static str, String)> = BTreeMap::new();
+
+    // 1. Opportunities (Ledger)
+    if let Ok(opps) = store.list_opportunities() {
+        for opp in opps {
+            let status_str = opp.status.as_tracker_str().to_owned();
+            let ats_str = opp.ats.as_str().to_ascii_lowercase();
+            let track_str = opp.track.as_str().to_owned();
+            let title = format!("{} — {}", opp.company_name, opp.role);
+            let subtitle = format!("{} · {} · {}", opp.location, opp.ats.as_str(), status_str);
+            let body = format!(
+                "Req {} | Track {} | Wave {} | Resume {} | {}",
+                opp.req_id, track_str, opp.wave, opp.resume, opp.notes
+            );
+            let mut facets = BTreeMap::new();
+            facets.insert("status".to_owned(), vec![status_str.clone()]);
+            facets.insert("ats".to_owned(), vec![ats_str.clone()]);
+            facets.insert("track".to_owned(), vec![track_str.clone()]);
+
+            let id = opp.id.as_str().to_owned();
+            meta.insert(
+                ("opportunity".to_owned(), id.clone()),
+                ("ledger", status_str),
+            );
+            docs.push(SearchDocument {
+                id,
+                kind: "opportunity".to_owned(),
+                title,
+                subtitle,
+                body,
+                tags: vec![
+                    opp.company_slug.as_str().to_owned(),
+                    opp.req_id,
+                    ats_str,
+                    track_str,
+                ],
+                facets,
+            });
+        }
+    }
+
+    // 2. Candidate Answers (Answer Vault)
+    if let Ok((answers, _)) = store.list_candidate_answers(None, None) {
+        for ans in answers {
+            let status_str = ans.status.as_str().to_owned();
+            let cat_str = ans.category.as_str().to_owned();
+            let body = format!("{} {}", ans.answer_text, ans.notes);
+            let mut facets = BTreeMap::new();
+            facets.insert("status".to_owned(), vec![status_str.clone()]);
+            facets.insert("category".to_owned(), vec![cat_str.clone()]);
+
+            meta.insert(
+                ("answer".to_owned(), ans.id.clone()),
+                ("answers", status_str),
+            );
+            docs.push(SearchDocument {
+                id: ans.id,
+                kind: "answer".to_owned(),
+                title: ans.question_pattern,
+                subtitle: format!("{cat_str} · hits {}", ans.hit_count),
+                body,
+                tags: vec![cat_str, ans.status.as_str().to_owned()],
+                facets,
+            });
+        }
+    }
+
+    // 3. B2B Contracting Leads (Contracts & B2B)
+    if let Ok((leads, _)) = store.list_b2b_leads(None, None) {
+        for lead in leads {
+            let stage_str = lead.stage.as_str().to_owned();
+            let vertical_str = lead.vertical.as_str().to_owned();
+            let body = format!(
+                "{} | {} | {} | {}",
+                lead.pitch_angle, lead.contact_name, lead.contact_channel, lead.rate_or_retainer
+            );
+            let mut facets = BTreeMap::new();
+            facets.insert("vertical".to_owned(), vec![vertical_str.clone()]);
+            facets.insert("stage".to_owned(), vec![stage_str.clone()]);
+
+            meta.insert(
+                ("b2b_lead".to_owned(), lead.id.clone()),
+                ("contracts", stage_str),
+            );
+            docs.push(SearchDocument {
+                id: lead.id,
+                kind: "b2b_lead".to_owned(),
+                title: lead.organization,
+                subtitle: format!(
+                    "{vertical_str} · {} · {}",
+                    lead.location, lead.rate_or_retainer
+                ),
+                body,
+                tags: vec![
+                    vertical_str,
+                    lead.stage.as_str().to_owned(),
+                    "b2b".to_owned(),
+                ],
+                facets,
+            });
+        }
+    }
+
+    // 4. Recruiter Threads
+    if let Ok(threads) = store.list_recruiter_threads() {
+        for thread in threads {
+            let chan_str = thread.channel.as_str().to_owned();
+            let joined_msgs = thread
+                .messages
+                .iter()
+                .map(|m| format!("{} {}", m.subject.as_deref().unwrap_or(""), m.body.as_str()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut facets = BTreeMap::new();
+            facets.insert("channel".to_owned(), vec![chan_str.clone()]);
+
+            meta.insert(
+                ("thread".to_owned(), thread.thread_id.clone()),
+                ("threads", chan_str.clone()),
+            );
+            docs.push(SearchDocument {
+                id: thread.thread_id,
+                kind: "thread".to_owned(),
+                title: thread.counterpart_label,
+                subtitle: format!("{} · {}", thread.company_slug.as_str(), chan_str),
+                body: joined_msgs,
+                tags: vec![thread.company_slug.as_str().to_owned(), chan_str],
+                facets,
+            });
+        }
+    }
+
+    // 5. Practice Lab Problems
+    if let Ok(problems) = store.list_practice_problems() {
+        for prob in problems {
+            let diff_str = prob.difficulty.as_str().to_owned();
+            let mut facets = BTreeMap::new();
+            facets.insert("difficulty".to_owned(), vec![diff_str.clone()]);
+            facets.insert("category".to_owned(), vec![prob.category.clone()]);
+
+            meta.insert(
+                ("practice".to_owned(), prob.id.clone()),
+                ("practice", diff_str.clone()),
+            );
+            docs.push(SearchDocument {
+                id: prob.id,
+                kind: "practice".to_owned(),
+                title: prob.title,
+                subtitle: format!("{} · {}", diff_str, prob.category),
+                body: format!("{} {}", prob.prompt_md, prob.constraints),
+                tags: vec![diff_str, prob.category, "coding".to_owned()],
+                facets,
+            });
+        }
+    }
+
+    // 6. Active Deadlines & Assessments
+    if let Ok((assessments, _)) = store.list_assessments() {
+        for assess in assessments {
+            let status_str = assess.status.as_str().to_owned();
+            let kind_str = assess.kind.as_str().to_owned();
+            let mut facets = BTreeMap::new();
+            facets.insert("status".to_owned(), vec![status_str.clone()]);
+            facets.insert("assessment_kind".to_owned(), vec![kind_str.clone()]);
+
+            meta.insert(
+                ("assessment".to_owned(), assess.id.clone()),
+                ("overview", status_str.clone()),
+            );
+            docs.push(SearchDocument {
+                id: assess.id,
+                kind: "assessment".to_owned(),
+                title: format!("{} — {}", assess.company, assess.title),
+                subtitle: format!(
+                    "{} · due {} · {}m",
+                    kind_str, assess.due_at, assess.duration_minutes
+                ),
+                body: assess.prep_notes,
+                tags: vec![assess.company, kind_str, status_str],
+                facets,
+            });
+        }
+    }
+
+    let index = match HybridIndex::from_documents(docs) {
+        Ok(idx) => idx,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let mut search_query = SearchQuery::new(q).with_limit(limit);
+    if kind_raw != "all" {
+        search_query = search_query.with_facet("kind", kind_raw.clone());
+    }
+
+    let page = match index.search(&search_query) {
+        Ok(p) => p,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let hits: Vec<Value> = page
+        .hits
+        .into_iter()
+        .map(|h| {
+            let (tab, badge) = meta
+                .get(&(h.kind.clone(), h.id.clone()))
+                .cloned()
+                .unwrap_or(("overview", String::new()));
+            json!({
+                "id": h.id,
+                "kind": h.kind,
+                "title": h.title,
+                "subtitle": h.subtitle,
+                "tab": tab,
+                "score": h.score,
+                "lexical_score": h.lexical_score,
+                "vector_score": h.vector_score,
+                "match_mode": h.match_mode,
+                "matched_terms": h.matched_terms,
+                "snippet": h.snippet,
+                "badge": badge
+            })
+        })
+        .collect();
+
+    let took_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+    HttpResponse::json_ok(&json!({
+        "query": page.query,
+        "kind": kind_raw,
+        "total": page.total,
+        "engine": HYBRID_SEARCH_ENGINE_LABEL,
+        "took_ms": took_ms,
+        "hits": hits
     }))
 }
 

@@ -34,6 +34,11 @@
           <span id="active-filter-label">Filtered</span>
           <span aria-hidden="true">&times;</span>
         </button>
+        <button id="global-search-trigger" class="btn btn-sm global-search-trigger" type="button" title="Global Hybrid Search (⌘K / Ctrl+K)" aria-haspopup="dialog" aria-controls="global-search-modal">
+          <span aria-hidden="true">⌕</span>
+          <span class="search-trigger-label">Search</span>
+          <kbd class="kbd-hint">⌘K</kbd>
+        </button>
         <button id="live-sync-toggle" class="btn btn-sm live-sync-btn hidden" type="button" aria-pressed="true" title="Toggle 15s non-destructive background auto-sync">Live Sync: ON</button>
         <span id="topbar-campaign-pill" class="pill tabular hidden">0 submitted</span>
         <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
@@ -1405,6 +1410,25 @@
       </footer>
     </div>
   </div>
+
+  <!-- Global Hybrid Full-Text + Vector Search Command Palette (⌘K / Ctrl+K) -->
+  <div id="global-search-backdrop" class="global-search-backdrop hidden" aria-hidden="true"></div>
+  <section id="global-search-modal" class="global-search-modal hidden" role="dialog" aria-modal="true" aria-label="Global Hybrid Search">
+    <div class="gsearch-input-row">
+      <span class="gsearch-icon" aria-hidden="true">⌕</span>
+      <input id="global-search-input" class="gsearch-input" type="search" placeholder="Search applications, answers, B2B leads, deadlines, threads, practice problems…" autocomplete="off" spellcheck="false">
+      <button id="global-search-close" class="btn btn-sm btn-ghost" type="button" aria-label="Close global search">Esc</button>
+    </div>
+
+    <div id="global-search-kinds" class="gsearch-kinds" role="tablist" aria-label="Filter search results by type"></div>
+    <div id="global-search-engine-meta" class="gsearch-meta tabular">Hybrid BM25 + Vector RRF · Type to search across HuntOS</div>
+    <div id="global-search-results" class="gsearch-results" role="listbox" aria-label="Search results"></div>
+
+    <div class="gsearch-footer">
+      <span><kbd class="kbd-hint">↑</kbd> <kbd class="kbd-hint">↓</kbd> Navigate &middot; <kbd class="kbd-hint">Enter</kbd> Open &middot; <kbd class="kbd-hint">Esc</kbd> Close</span>
+      <span class="tabular">Zero-PII Local Index</span>
+    </div>
+  </section>
 
   <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
 

@@ -4155,3 +4155,91 @@ fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_priva
     assert_eq!(resumed_item["status"], serde_json::json!("confirmed"));
     demo_handle.shutdown();
 }
+
+#[test]
+fn hunt_hybrid_search_api_ranks_cross_entity_typo_prefix_and_kind_filters() {
+    let tmp = TempDirGuard::new("hunt-cli-hybrid-search");
+    let ui_dir = tmp.path.join("ui");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = demo_handle.addr();
+
+    // 1. Cross-entity hybrid query ("GPU" hits opportunity + assessment + b2b_lead)
+    let (s_all, b_all) = tcp_http_request(
+        addr,
+        "GET /api/search?q=GPU&kind=all&limit=20 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_all, 200);
+    let all_json: serde_json::Value = serde_json::from_str(&b_all).expect("search json");
+    assert_eq!(
+        all_json["engine"],
+        serde_json::json!("hunt-search (BM25 + 256d HashedNgram Vector + RRF-60)")
+    );
+    let hits = all_json["hits"].as_array().expect("hits array");
+    assert!(hits.len() >= 3, "expected cross-entity GPU hits: {hits:?}");
+    let kinds: Vec<&str> = hits.iter().filter_map(|h| h["kind"].as_str()).collect();
+    assert!(kinds.contains(&"opportunity"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"assessment"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"b2b_lead"), "kinds={kinds:?}");
+
+    // 2. Typo-tolerant search ("kubernets" -> Kubernetes opportunity & answer!)
+    let (s_typo, b_typo) = tcp_http_request(
+        addr,
+        "GET /api/search?q=kubernets&kind=all&limit=10 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_typo, 200);
+    let typo_json: serde_json::Value = serde_json::from_str(&b_typo).expect("typo json");
+    let typo_hits = typo_json["hits"].as_array().expect("typo hits");
+    assert!(!typo_hits.is_empty(), "expected typo-tolerant hit");
+    let typo_kinds: Vec<&str> = typo_hits
+        .iter()
+        .filter_map(|h| h["kind"].as_str())
+        .collect();
+    assert!(typo_kinds.contains(&"opportunity") || typo_kinds.contains(&"answer"));
+
+    // 3. Kind-scoped filtering for answer, b2b_lead, practice, and assessment
+    for (kind, q, expected_tab) in [
+        ("answer", "HIPAA", "answers"),
+        ("b2b_lead", "LexForge", "contracts"),
+        ("practice", "two%20sum", "practice"),
+        ("assessment", "Helios", "overview"),
+    ] {
+        let (st, body) = tcp_http_request(
+            addr,
+            &format!(
+                "GET /api/search?q={q}&kind={kind}&limit=10 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 200, "kind={kind} q={q} body={body}");
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("filtered json");
+        let arr = parsed["hits"].as_array().expect("hits");
+        assert!(!arr.is_empty(), "expected hit for kind={kind} q={q}");
+        assert!(arr.iter().all(|h| h["kind"] == serde_json::json!(kind)));
+        assert!(arr
+            .iter()
+            .all(|h| h["tab"] == serde_json::json!(expected_tab)));
+    }
+
+    // 4. Invalid kind and out-of-range limit fail closed with 400 Bad Request
+    let (s_bad_kind, _) = tcp_http_request(
+        addr,
+        "GET /api/search?q=rust&kind=bogus HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_bad_kind, 400);
+
+    let (s_bad_lim, _) = tcp_http_request(
+        addr,
+        "GET /api/search?q=rust&limit=999 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_bad_lim, 400);
+
+    demo_handle.shutdown();
+}
