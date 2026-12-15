@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+use hunt_ats::{
+    discover_opportunities, inspect_pdf_file, verify_one_page_resume, AtsError, DiscoveryFilter,
+    DiscoveryTarget, HttpTransport, ResumeVerificationError, UreqTransport,
+};
 use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
-use hunt_store::{SqliteStore, StoreError};
+use hunt_store::{SqliteStore, StoreError, UpsertOutcome};
 use thiserror::Error;
 
 const DEFAULT_DAILY_GOAL: u16 = 100;
@@ -27,6 +32,10 @@ pub enum CliError {
     Domain(#[from] DomainError),
     #[error("store error: {0}")]
     Store(#[from] StoreError),
+    #[error("ATS discovery error: {0}")]
+    Ats(#[from] AtsError),
+    #[error("resume verification failed: {0}")]
+    ResumeVerification(#[from] ResumeVerificationError),
 }
 
 /// Parsed CLI subcommand.
@@ -56,6 +65,14 @@ pub enum Command {
         campaign_name: String,
         updated_at: String,
     },
+    VerifyResume {
+        pdf_path: PathBuf,
+    },
+    Discover {
+        target: DiscoveryTarget,
+        filter: DiscoveryFilter,
+        db_path: Option<PathBuf>,
+    },
     Help,
 }
 
@@ -75,6 +92,8 @@ pub fn usage_text() -> &'static str {
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
   hunt publish-pages --db <db_path> --out <dir> [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
+  hunt verify-resume <pdf_path>
+  hunt discover --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs> --board <slug> [--query <kw>] [--location <loc>...] [--exclude-req <id>...] [--verify-liveness] [--db <db_path>] [--limit <N>]
 "
 }
 
@@ -93,6 +112,16 @@ fn parse_u16_flag(raw: &str, flag: &str) -> Result<u16, CliError> {
         .map_err(|err| CliError::InvalidArgs(format!("invalid {flag} value {raw:?}: {err}")))
 }
 
+fn parse_usize_flag(raw: &str, flag: &str) -> Result<usize, CliError> {
+    let value = raw
+        .parse::<usize>()
+        .map_err(|err| CliError::InvalidArgs(format!("invalid {flag} value {raw:?}: {err}")))?;
+    if value == 0 {
+        return Err(CliError::InvalidArgs(format!("{flag} must be at least 1")));
+    }
+    Ok(value)
+}
+
 /// Parses command-line arguments (excluding `argv[0]`) into a typed `Command`.
 pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
     let Some(subcmd) = args.first().map(String::as_str) else {
@@ -109,6 +138,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "check-policy" => parse_check_policy(rest),
         "contracts" => parse_contracts(rest),
         "publish-pages" => parse_publish_pages(rest),
+        "verify-resume" => parse_verify_resume(rest),
+        "discover" => parse_discover(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -287,8 +318,175 @@ fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
     })
 }
 
-/// Executes a parsed `Command` against `SqliteStore`.
+fn parse_verify_resume(args: &[String]) -> Result<Command, CliError> {
+    let mut pdf_path: Option<PathBuf> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for verify-resume: {flag}"
+                )));
+            }
+            positional => {
+                if pdf_path.is_some() {
+                    return Err(CliError::InvalidArgs(format!(
+                        "unexpected extra positional argument: {positional}"
+                    )));
+                }
+                pdf_path = Some(PathBuf::from(positional));
+            }
+        }
+    }
+
+    let pdf_path = pdf_path
+        .ok_or_else(|| CliError::InvalidArgs("verify-resume requires <pdf_path>".to_owned()))?;
+    Ok(Command::VerifyResume { pdf_path })
+}
+
+fn parse_discover(args: &[String]) -> Result<Command, CliError> {
+    let mut ats_raw: Option<String> = None;
+    let mut board_raw: Option<String> = None;
+    let mut query: Option<String> = None;
+    let mut locations: Vec<String> = Vec::new();
+    let mut excluded_req_ids: BTreeSet<String> = BTreeSet::new();
+    let mut db_path: Option<PathBuf> = None;
+    let mut limit: Option<usize> = None;
+    let mut remote_only = false;
+    let mut verify_liveness = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ats" => ats_raw = Some(next_flag_value(args, &mut i, "--ats")?),
+            "--board" => board_raw = Some(next_flag_value(args, &mut i, "--board")?),
+            "--query" => query = Some(next_flag_value(args, &mut i, "--query")?),
+            "--location" => locations.push(next_flag_value(args, &mut i, "--location")?),
+            "--exclude-req" => {
+                let raw = next_flag_value(args, &mut i, "--exclude-req")?;
+                for item in raw.split(',') {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() {
+                        excluded_req_ids.insert(trimmed.to_owned());
+                    }
+                }
+            }
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--limit" => {
+                let raw = next_flag_value(args, &mut i, "--limit")?;
+                limit = Some(parse_usize_flag(&raw, "--limit")?);
+            }
+            "--remote-only" => remote_only = true,
+            "--verify-liveness" => verify_liveness = true,
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for discover: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let ats = ats_raw
+        .ok_or_else(|| {
+            CliError::InvalidArgs(
+                "discover requires --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs>"
+                    .to_owned(),
+            )
+        })?
+        .trim()
+        .to_ascii_lowercase();
+
+    let api_limit = limit.unwrap_or(20).min(100) as u16;
+    let target = match ats.as_str() {
+        "greenhouse" => {
+            let board = require_board(board_raw, "greenhouse")?;
+            DiscoveryTarget::Greenhouse { board }
+        }
+        "ashby" => {
+            let board = require_board(board_raw, "ashby")?;
+            DiscoveryTarget::Ashby { board }
+        }
+        "lever" => {
+            let board = require_board(board_raw, "lever")?;
+            DiscoveryTarget::Lever { board }
+        }
+        "smartrecruiters" => {
+            let board = require_board(board_raw, "smartrecruiters")?;
+            DiscoveryTarget::SmartRecruiters {
+                board,
+                query: query.clone(),
+                limit: api_limit,
+                offset: 0,
+            }
+        }
+        "workday" => {
+            let board = require_board(board_raw, "workday")?;
+            DiscoveryTarget::parse_workday_board(
+                &board,
+                query.clone().unwrap_or_default(),
+                api_limit,
+            )?
+        }
+        "usajobs" => {
+            let q = query
+                .clone()
+                .or(board_raw)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    CliError::InvalidArgs("discover --ats usajobs requires --query <kw>".to_owned())
+                })?;
+            DiscoveryTarget::Usajobs {
+                query: q,
+                location: locations.first().cloned(),
+                results_per_page: api_limit,
+            }
+        }
+        other => {
+            return Err(CliError::InvalidArgs(format!(
+                "unsupported --ats provider {other:?}; expected greenhouse, ashby, lever, smartrecruiters, workday, or usajobs"
+            )));
+        }
+    };
+
+    let filter = DiscoveryFilter {
+        query,
+        locations,
+        remote_only,
+        excluded_req_ids,
+        limit,
+        verify_liveness,
+        ..DiscoveryFilter::default()
+    };
+
+    Ok(Command::Discover {
+        target,
+        filter,
+        db_path,
+    })
+}
+
+fn require_board(board: Option<String>, ats: &str) -> Result<String, CliError> {
+    board
+        .map(|b| b.trim().to_owned())
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| {
+            CliError::InvalidArgs(format!("discover --ats {ats} requires --board <slug>"))
+        })
+}
+
+/// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
+    let transport = UreqTransport::new();
+    execute_with_transport(command, &transport)
+}
+
+/// Executes a parsed `Command` using a caller-supplied `HttpTransport` (enabling deterministic offline tests).
+pub fn execute_with_transport(
+    command: Command,
+    transport: &dyn HttpTransport,
+) -> Result<CommandOutcome, CliError> {
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
         Command::Import { json_path, db_path } => {
@@ -431,5 +629,184 @@ pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
                 report.stats_path.display()
             )))
         }
+        Command::VerifyResume { pdf_path } => {
+            let inspection = inspect_pdf_file(&pdf_path)?;
+            verify_one_page_resume(&inspection.report).map_err(ResumeVerificationError::from)?;
+            Ok(CommandOutcome::Ok(format!(
+                "VERIFY RESUME PASS: path={} pages={} dimensions={}x{}pts chars={} bytes={} sha256={}",
+                inspection.path.display(),
+                inspection.report.page_count,
+                inspection.report.dimensions.width,
+                inspection.report.dimensions.height,
+                inspection.report.extracted_chars,
+                inspection.file_bytes,
+                inspection.sha256
+            )))
+        }
+        Command::Discover {
+            target,
+            filter,
+            db_path,
+        } => {
+            let report = discover_opportunities(transport, &target, &filter)?;
+            let mut db_summary = String::new();
+            if let Some(ref db_path) = db_path {
+                let mut store = SqliteStore::open(db_path)?;
+                let mut inserted = 0_usize;
+                let mut updated = 0_usize;
+                for opp in &report.opportunities {
+                    match store.upsert_opportunity(opp)? {
+                        UpsertOutcome::Inserted => inserted += 1,
+                        UpsertOutcome::Updated => updated += 1,
+                    }
+                }
+                let _ = write!(
+                    db_summary,
+                    " | db_upserted: inserted={inserted} updated={updated}"
+                );
+            }
+
+            let mut out = String::new();
+            let _ = writeln!(
+                out,
+                "DISCOVER OK: ats={} matched={} fetched={} excluded_req={} excluded_filter={} excluded_liveness={}{}",
+                report.provider.as_str(),
+                report.opportunities.len(),
+                report.fetched_raw,
+                report.excluded_by_req_id,
+                report.excluded_by_filter,
+                report.excluded_by_liveness,
+                db_summary
+            );
+            for opp in &report.opportunities {
+                let _ = writeln!(
+                    out,
+                    "  - {} | req={} | {} | {} | {}",
+                    opp.id, opp.req_id, opp.role, opp.location, opp.url
+                );
+            }
+            Ok(CommandOutcome::Ok(out.trim_end().to_owned()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use hunt_ats::HttpTransport;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    struct MockTransport {
+        responses: BTreeMap<String, Value>,
+    }
+
+    impl HttpTransport for MockTransport {
+        fn get_json(&self, url: &str, _headers: &[(&str, &str)]) -> Result<Value, AtsError> {
+            self.responses
+                .get(url)
+                .cloned()
+                .ok_or_else(|| AtsError::HttpStatus {
+                    method: "GET",
+                    url: url.to_owned(),
+                    status: 404,
+                })
+        }
+
+        fn post_json(
+            &self,
+            url: &str,
+            _body: &Value,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, AtsError> {
+            self.responses
+                .get(url)
+                .cloned()
+                .ok_or_else(|| AtsError::HttpStatus {
+                    method: "POST",
+                    url: url.to_owned(),
+                    status: 404,
+                })
+        }
+
+        fn head_status(&self, _url: &str) -> Result<u16, AtsError> {
+            Ok(200)
+        }
+    }
+
+    #[test]
+    fn discover_subcommand_filters_exclusions_and_persists_to_sqlite() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let db_path = std::env::temp_dir().join(format!(
+            "hunt-cli-discover-{}-{nanos}.db",
+            std::process::id()
+        ));
+
+        let args: Vec<String> = [
+            "discover",
+            "--ats",
+            "greenhouse",
+            "--board",
+            "anthropic",
+            "--query",
+            "systems",
+            "--exclude-req",
+            "GH-2",
+            "--limit",
+            "5",
+            "--db",
+            db_path.to_str().expect("utf8 db path"),
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+        let cmd = parse_args(&args).expect("parse discover args");
+
+        let mut responses = BTreeMap::new();
+        responses.insert(
+            "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=true".to_owned(),
+            json!({
+                "jobs": [
+                    {
+                        "id": 1,
+                        "requisition_id": "GH-1",
+                        "title": "Rust Systems Engineer",
+                        "absolute_url": "https://job-boards.greenhouse.io/anthropic/jobs/1",
+                        "location": { "name": "San Francisco, CA" },
+                        "departments": [{ "name": "Systems" }],
+                        "content": "<p>Build fast systems</p>"
+                    },
+                    {
+                        "id": 2,
+                        "requisition_id": "GH-2",
+                        "title": "Duplicate Systems Engineer",
+                        "absolute_url": "https://job-boards.greenhouse.io/anthropic/jobs/2",
+                        "location": { "name": "San Francisco, CA" },
+                        "departments": [{ "name": "Systems" }],
+                        "content": "<p>Already applied</p>"
+                    }
+                ]
+            }),
+        );
+        let transport = MockTransport { responses };
+
+        let outcome = execute_with_transport(cmd, &transport).expect("execute discover");
+        let CommandOutcome::Ok(output) = outcome else {
+            panic!("expected Ok outcome");
+        };
+        assert!(output.contains("DISCOVER OK: ats=greenhouse matched=1 fetched=2 excluded_req=1"));
+        assert!(output.contains("inserted=1 updated=0"));
+
+        let store = SqliteStore::open(&db_path).expect("reopen db");
+        let stored = store.list_opportunities().expect("list opps");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].req_id, "GH-1");
+
+        let _ = fs::remove_file(&db_path);
     }
 }

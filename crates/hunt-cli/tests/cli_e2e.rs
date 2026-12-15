@@ -292,3 +292,46 @@ fn hunt_cli_import_stats_contracts_policy_and_publish_end_to_end() {
     assert!(out_dir.join("applications.json").is_file());
     assert!(out_dir.join("stats.json").is_file());
 }
+
+#[test]
+fn hunt_cli_verify_resume_and_discover_reject_invalid_inputs_cleanly() {
+    let tmp = TempDirGuard::new("hunt-cli-ats-err");
+    let missing_pdf = tmp.path.join("does-not-exist.pdf");
+
+    // verify-resume fails closed on missing PDF with exit code 1
+    let verify_missing = hunt_bin()
+        .arg("verify-resume")
+        .arg(&missing_pdf)
+        .output()
+        .expect("run hunt verify-resume missing");
+    assert_eq!(verify_missing.status.code(), Some(1));
+    let verify_stderr = String::from_utf8_lossy(&verify_missing.stderr);
+    assert!(
+        verify_stderr.contains("resume verification failed"),
+        "stderr: {verify_stderr}"
+    );
+
+    // discover rejects unsupported ATS provider cleanly
+    let bad_ats = hunt_bin()
+        .args(["discover", "--ats", "unknown-ats", "--board", "demo"])
+        .output()
+        .expect("run hunt discover bad ats");
+    assert_eq!(bad_ats.status.code(), Some(1));
+    let bad_ats_stderr = String::from_utf8_lossy(&bad_ats.stderr);
+    assert!(
+        bad_ats_stderr.contains("unsupported --ats provider"),
+        "stderr: {bad_ats_stderr}"
+    );
+
+    // discover rejects malformed workday board spec cleanly
+    let bad_wd = hunt_bin()
+        .args(["discover", "--ats", "workday", "--board", "nvidia"])
+        .output()
+        .expect("run hunt discover bad workday");
+    assert_eq!(bad_wd.status.code(), Some(1));
+    let bad_wd_stderr = String::from_utf8_lossy(&bad_wd.stderr);
+    assert!(
+        bad_wd_stderr.contains("<tenant>:<wdN>:<site>"),
+        "stderr: {bad_wd_stderr}"
+    );
+}
