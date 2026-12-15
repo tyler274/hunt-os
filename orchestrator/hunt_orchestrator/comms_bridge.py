@@ -28,9 +28,14 @@ from hunt_orchestrator.events import (
 
 # Keep local-parts and domain separated so structured matching is explicit and zero-PII clean.
 LINKEDIN_BRIDGE_DOMAIN = "linkedin.com"
-_LINKEDIN_INMAIL_LOCAL_PARTS: frozenset[str] = frozenset({"inmail-hit-reply"})
+_LINKEDIN_INMAIL_LOCAL_PARTS: frozenset[str] = frozenset(
+    {"inmail-hit-reply", "hit-reply"}
+)
 _LINKEDIN_CHAT_LOCAL_PARTS: frozenset[str] = frozenset(
     {"messages-noreply", "messaging-digest-noreply"}
+)
+_LINKEDIN_THREAD_URL_RE = re.compile(
+    r"https://(?:www\.)?linkedin\.com/messaging/thread/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+"
 )
 
 _GREENHOUSE_CONTEXT_RE = re.compile(
@@ -130,6 +135,16 @@ class InboundMessage:
     received_at_epoch: int
     company_hint: str | None = None
     is_linkedin_email_bridge: bool = False
+    linkedin_thread_url: str | None = None
+
+
+def extract_linkedin_thread_url(text: str) -> str | None:
+    """Extract a LinkedIn messaging thread URL when present in message body text."""
+    match = _LINKEDIN_THREAD_URL_RE.search(text or "")
+    if not match:
+        return None
+    cleaned = match.group(0).rstrip(".,;:)>]\"'")
+    return cleaned or None
 
 
 def _split_email_address(raw_header: str) -> tuple[str, str]:
@@ -206,6 +221,7 @@ def normalize_inbound_email(
         reply_to = sender_addr or None
 
     company_hint = _extract_company_hint(subject, body, sender_addr)
+    linkedin_thread_url = extract_linkedin_thread_url(body)
 
     return InboundMessage(
         message_id=message_id.strip(),
@@ -220,6 +236,35 @@ def normalize_inbound_email(
         received_at_epoch=received_at_epoch,
         company_hint=company_hint,
         is_linkedin_email_bridge=is_linkedin_bridge,
+        linkedin_thread_url=linkedin_thread_url,
+    )
+
+
+def build_reply_draft_from_inbound(
+    inbound: InboundMessage,
+    *,
+    draft_id: str,
+    body: str,
+    company_slug: str | None = None,
+    opportunity_id: str | None = None,
+) -> ReplyDraft:
+    """Create a properly threaded ``ReplyDraft`` targeting an inbound message."""
+    recipient = inbound.reply_to or inbound.sender_address
+    subject = inbound.subject if inbound.subject.lower().startswith("re:") else f"Re: {inbound.subject}"
+    refs = list(inbound.references)
+    if inbound.message_id and inbound.message_id not in refs:
+        refs.append(inbound.message_id)
+    return ReplyDraft(
+        draft_id=draft_id,
+        channel=inbound.channel,
+        recipient=recipient,
+        subject=subject,
+        body=body,
+        in_reply_to=inbound.message_id or inbound.in_reply_to,
+        references=tuple(refs),
+        thread_id=inbound.linkedin_thread_url,
+        company_slug=company_slug,
+        opportunity_id=opportunity_id,
     )
 
 

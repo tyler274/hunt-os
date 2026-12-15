@@ -6,6 +6,7 @@ use hunt_domain::{CommunicationChannel, EmailEvent, RecruiterChannel};
 use serde::{Deserialize, Serialize};
 
 const LINKEDIN_DOMAIN: &str = "linkedin.com";
+const LINKEDIN_HIT_REPLY_LOCAL: &str = "hit-reply";
 const LINKEDIN_INMAIL_LOCAL: &str = "inmail-hit-reply";
 const LINKEDIN_MESSAGES_LOCAL: &str = "messages-noreply";
 const LINKEDIN_DIGEST_LOCAL: &str = "messaging-digest-noreply";
@@ -33,6 +34,7 @@ pub struct ClassifiedMessage {
     pub company_hint: Option<String>,
     pub req_id_hint: Option<String>,
     pub reply_to_address: Option<String>,
+    pub linkedin_thread_url: Option<String>,
     pub counterpart_label: String,
     pub is_recruiter_thread: bool,
 }
@@ -68,7 +70,10 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
     let channel = if is_linkedin {
         if from_local == LINKEDIN_INMAIL_LOCAL
             || reply_local == LINKEDIN_INMAIL_LOCAL
+            || from_local == LINKEDIN_HIT_REPLY_LOCAL
+            || reply_local == LINKEDIN_HIT_REPLY_LOCAL
             || subject_lower.contains("inmail")
+            || subject_lower.starts_with("message replied:")
         {
             CommunicationChannel::LinkedInInMail
         } else if from_local == LINKEDIN_MESSAGES_LOCAL
@@ -88,6 +93,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
 
     let req_id_hint = extract_req_id(&combined);
     let company_hint = extract_company_hint(raw, &from_domain);
+    let linkedin_thread_url = extract_linkedin_thread_url(&combined);
     let counterpart_label = extract_counterpart_label(raw, &company_hint);
 
     // 1. Greenhouse / ATS 8-character alphanumeric verification code
@@ -101,6 +107,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
         };
@@ -128,6 +135,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr.or_else(|| Some(raw.from_address.trim().to_owned())),
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: true,
         };
@@ -145,6 +153,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: true,
         };
@@ -162,6 +171,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
         };
@@ -175,6 +185,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
         };
@@ -190,6 +201,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
         };
@@ -205,6 +217,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             company_hint,
             req_id_hint,
             reply_to_address: reply_addr,
+            linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
         };
@@ -233,6 +246,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
         company_hint,
         req_id_hint,
         reply_to_address: reply_addr.or_else(|| Some(raw.from_address.trim().to_owned())),
+        linkedin_thread_url,
         counterpart_label,
         is_recruiter_thread: true,
     }
@@ -437,6 +451,28 @@ fn extract_company_hint(raw: &RawInboundMessage, from_domain: &str) -> Option<St
         }
     }
 
+    None
+}
+
+fn extract_linkedin_thread_url(text: &str) -> Option<String> {
+    const PREFIXES: &[&str] = &[
+        "https://www.linkedin.com/messaging/thread/",
+        "https://linkedin.com/messaging/thread/",
+    ];
+    for prefix in PREFIXES {
+        if let Some(start) = text.find(prefix) {
+            let slice = &text[start..];
+            let end = slice
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | ',')
+                })
+                .unwrap_or(slice.len());
+            let candidate = slice[..end].trim_end_matches('.');
+            if candidate.len() > prefix.len() {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
     None
 }
 

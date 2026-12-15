@@ -577,4 +577,33 @@ mod tests {
             "urn:li:messagingThread:12345"
         );
     }
+
+    #[test]
+    fn linkedin_hit_reply_classifies_as_inmail_and_extracts_thread_url() {
+        let hit_reply_addr = synthetic_addr("hit-reply", "linkedin.com");
+        let raw = RawInboundMessage {
+            message_id: "li-hit-reply-001".to_owned(),
+            from_address: format!("Recruiter Lead <{hit_reply_addr}>"),
+            reply_to: Some(hit_reply_addr.clone()),
+            subject: "Message replied: Core Systems Role at Acme Systems".to_owned(),
+            snippet: "Thanks for replying — let us schedule a quick intro.".to_owned(),
+            body_text: "View thread at https://www.linkedin.com/messaging/thread/2-abc123XYZ/ to respond directly.".to_owned(),
+            received_at: "2026-12-15T10:00:00Z".to_owned(),
+            received_at_epoch: 1_797_357_600,
+            headers: BTreeMap::new(),
+        };
+
+        let classified = classify_inbound_message(&raw);
+        assert_eq!(classified.channel, CommunicationChannel::LinkedInInMail);
+        assert!(classified.is_recruiter_thread);
+        assert_eq!(classified.company_hint.as_deref(), Some("Acme Systems"));
+        assert_eq!(
+            classified.reply_to_address.as_deref(),
+            Some(hit_reply_addr.as_str())
+        );
+        assert_eq!(
+            classified.linkedin_thread_url.as_deref(),
+            Some("https://www.linkedin.com/messaging/thread/2-abc123XYZ/")
+        );
+    }
 }

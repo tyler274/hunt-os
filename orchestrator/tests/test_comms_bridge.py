@@ -23,7 +23,9 @@ from hunt_orchestrator import (
     ReplyApprovalToken,
     ReplyDraft,
     SafetyPauseHalted,
+    build_reply_draft_from_inbound,
     extract_greenhouse_security_code,
+    extract_linkedin_thread_url,
     normalize_inbound_email,
 )
 
@@ -56,6 +58,65 @@ class InboundNormalizationTests(unittest.TestCase):
         )
         self.assertEqual(msg.sender_display_label, "Technical Recruiter via LinkedIn")
         self.assertEqual(msg.company_hint, "Acme Silicon")
+
+    def test_linkedin_hit_reply_thread_url_extraction_and_reply_drafting(self) -> None:
+        hit_reply_sender = _linkedin_addr("hit-reply")
+        thread_url = "https://www.linkedin.com/messaging/thread/2-Y29udmVyc2F0aW9uLTEyMzQ1/"
+        msg = normalize_inbound_email(
+            message_id="<li-hit-reply-42@example.com>",
+            from_header=f"Staff Recruiter via LinkedIn <{hit_reply_sender}>",
+            reply_to_header=f"Staff Recruiter <{hit_reply_sender}>",
+            in_reply_to="<li-root-01@example.com>",
+            references="<li-root-01@example.com>",
+            subject="Message replied: Systems Engineer opportunity at Example Labs",
+            body=(
+                "Thanks for the note! View and reply on LinkedIn: "
+                f"{thread_url}."
+            ),
+            received_at_epoch=1_797_310_000,
+        )
+
+        self.assertEqual(msg.channel, ChannelKind.LINKEDIN_INMAIL)
+        self.assertTrue(msg.is_linkedin_email_bridge)
+        self.assertEqual(msg.reply_to, hit_reply_sender)
+        self.assertEqual(msg.linkedin_thread_url, thread_url)
+        self.assertEqual(extract_linkedin_thread_url(msg.body), thread_url)
+        self.assertEqual(msg.company_hint, "Example Labs")
+
+        draft = build_reply_draft_from_inbound(
+            msg,
+            draft_id="draft-hit-reply-01",
+            body="Happy to chat Thursday afternoon.",
+            company_slug="example-labs",
+            opportunity_id="example-labs-101",
+        )
+        self.assertEqual(draft.channel, ChannelKind.LINKEDIN_INMAIL)
+        self.assertEqual(draft.recipient, hit_reply_sender)
+        self.assertEqual(draft.in_reply_to, "<li-hit-reply-42@example.com>")
+        self.assertEqual(
+            draft.references,
+            ("<li-root-01@example.com>", "<li-hit-reply-42@example.com>"),
+        )
+        self.assertEqual(draft.thread_id, thread_url)
+        self.assertTrue(draft.subject.startswith("Re: "))
+
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: Sequence[str], _env: Mapping[str, str]) -> tuple[int, str, str]:
+            calls.append(list(cmd))
+            return 0, json.dumps({"id": "gmail-li-reply-7"}), ""
+
+        bridge = GmailCliReplyBridge(secrets=EnvSecretProvider({}), runner=fake_runner)
+        dispatcher = GatedReplyDispatcher(adapter=bridge)
+        staged = dispatcher.create_draft(draft)
+        self.assertEqual(staged["status"], "draft_created")
+        self.assertIn("--in-reply-to", calls[0])
+        self.assertIn("<li-hit-reply-42@example.com>", calls[0])
+
+        token = ReplyApprovalToken.approve_draft(draft, approved_at="2026-12-15T16:30:00Z")
+        receipt = dispatcher.dispatch_reply(draft, token)
+        self.assertEqual(receipt.external_message_id, "gmail-li-reply-7")
+        self.assertEqual(calls[1][:3], ["gmail", "mutate", "send"])
 
     def test_linkedin_chat_digest_and_standard_email_classification(self) -> None:
         chat_sender = _linkedin_addr("messages-noreply")
