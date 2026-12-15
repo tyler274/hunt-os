@@ -656,6 +656,280 @@ class ApplyRunnerTests(unittest.TestCase):
             self.assertNotIn(secret, row["last_message"])
             self.assertNotIn(secret, stdout_text)
 
+    def test_workday_and_icims_url_resolution_and_dry_run_preflight(self) -> None:
+        for url in (
+            "https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/job/123",
+            "https://intel.wd1.myworkdayjobs.com/External/job/456",
+            "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/789",
+            "https://careers.amd.com/careers-home/jobs/12345",
+        ):
+            adapter = ar.resolve_adapter("", url)
+            self.assertIsNotNone(adapter, f"Expected WorkdayAdapter for {url}")
+            assert adapter is not None
+            self.assertEqual(adapter.ats_name, ar.ATS_WORKDAY)
+
+        icims_adapter = ar.resolve_adapter("", "https://careers-acme.icims.com/jobs/42/job")
+        self.assertIsNotNone(icims_adapter)
+        assert icims_adapter is not None
+        self.assertEqual(icims_adapter.ats_name, ar.ATS_ICIMS)
+
+    def test_workday_existing_bitwarden_login_fills_form_stops_before_submit_and_never_leaks_secret(
+        self,
+    ) -> None:
+        from hunt_orchestrator.bitwarden import BitwardenVault
+        from tests.test_bitwarden import _FakeBwRunner
+
+        pw_secret = "W0rkd@y#ExistingSecret!99"
+        session_secret = "bw-session-super-secret-value"
+        bw_runner = _FakeBwRunner(
+            status_value="unlocked",
+            items=[
+                {
+                    "id": "bw-zeiss-1",
+                    "type": 1,
+                    "name": "ZEISS Workday",
+                    "login": {
+                        "username": "candidate.synthetic@example.test",
+                        "password": pw_secret,
+                        "uris": [{"uri": "https://zeissgroup.wd3.myworkdayjobs.com"}],
+                    },
+                }
+            ],
+        )
+        vault = BitwardenVault(env={"BW_SESSION": session_secret}, runner=bw_runner)
+
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            """
+            INSERT INTO opportunities VALUES (
+                'opp-zeiss-wd', 'zeiss', 'ZEISS', 'Senior Rust Engineer',
+                'WD-101', 'workday', 'rust_systems', '{"kind":"full_time"}',
+                'Remote US', 1, 'resume-rust.pdf',
+                'https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/job/101',
+                'wave-1', 'queued', NULL, 'none', ''
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        _insert_run_and_item(
+            self.db_path,
+            run_id="run-wd-existing",
+            item_id="item-wd-1",
+            opportunity_id="opp-zeiss-wd",
+            ats="workday",
+            apply_url="https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/job/101",
+            mode="submit_verified",
+        )
+
+        auth_page = ar.PageSnapshot(
+            url="https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/login",
+            title="Sign In - Workday",
+            body_text="Sign In to your account",
+            fields=(
+                ar.FormField("wd_email", "email", "Email Address", "email", required=True),
+                ar.FormField("wd_pass", "password", "Password", "password", required=True),
+            ),
+            submit_selector="button[data-automation-id='signInSubmitButton']",
+        )
+        form_page = ar.PageSnapshot(
+            url="https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/job/101/apply",
+            title="Apply - ZEISS",
+            fields=_standard_gh_fields(),
+        )
+        driver = _FakeBrowserDriver(initial_page=auth_page, after_submit=form_page)
+
+        out = io.StringIO()
+        rc = ar.main(
+            [
+                "--db",
+                str(self.db_path),
+                "--run-id",
+                "run-wd-existing",
+                "--mode",
+                "submit_verified",
+                "--profile",
+                str(self.profile_path),
+                "--resume-dir",
+                str(self.resume_dir),
+            ],
+            stdout=out,
+            driver_factory=lambda: driver,
+            vault=vault,
+        )
+        self.assertEqual(rc, 0)
+        # Submitted auth form once, NEVER auto-clicked final application Submit (auto_submit defaults False)
+        self.assertEqual(driver.submitted_count, 1)
+        self.assertIn(("wd_pass", pw_secret), driver.filled)
+        self.assertIn(("q_work_auth", "Yes"), driver.filled)
+
+        row = self._query_one(
+            "SELECT status, last_message FROM apply_run_items WHERE id = ?",
+            ("item-wd-1",),
+        )
+        self.assertEqual(row["status"], "draft_ready")
+        self.assertIn("auto_submit required", row["last_message"])
+
+        # ZERO secret leakage in stdout NDJSON or SQLite DB!
+        stdout_text = out.getvalue()
+        for secret in (pw_secret, session_secret, "candidate.synthetic@example.test"):
+            self.assertNotIn(secret, stdout_text)
+            self.assertNotIn(secret, row["last_message"])
+
+    def test_workday_account_creation_saves_in_bitwarden_and_pauses_on_email_verification(
+        self,
+    ) -> None:
+        from hunt_orchestrator.bitwarden import BitwardenVault
+        from tests.test_bitwarden import _FakeBwRunner
+
+        gen_pw = "Cr3at3d!NewWorkday#2026Zz"
+        bw_runner = _FakeBwRunner(status_value="unlocked", items=[], generated_password=gen_pw)
+        vault = BitwardenVault(env={"BW_SESSION": "synthetic-bw-session"}, runner=bw_runner)
+
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            """
+            INSERT INTO opportunities VALUES (
+                'opp-intel-wd', 'intel', 'Intel', 'Principal GPU Compiler Engineer',
+                'WD-202', 'workday', 'gpu_cuda', '{"kind":"full_time"}',
+                'Hillsboro, OR', 0, 'resume-rust.pdf',
+                'https://intel.wd1.myworkdayjobs.com/External/job/202',
+                'wave-1', 'queued', NULL, 'none', ''
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        _insert_run_and_item(
+            self.db_path,
+            run_id="run-wd-create",
+            item_id="item-wd-create",
+            opportunity_id="opp-intel-wd",
+            ats="workday",
+            apply_url="https://intel.wd1.myworkdayjobs.com/External/job/202",
+            mode="draft_only",
+        )
+
+        create_page = ar.PageSnapshot(
+            url="https://intel.wd1.myworkdayjobs.com/External/createAccount",
+            title="Create Account - Workday",
+            body_text="Create Account",
+            fields=(
+                ar.FormField("wd_email", "email", "Email Address", "email", required=True),
+                ar.FormField("wd_pass", "password", "Password", "password", required=True),
+                ar.FormField("wd_verify", "verifyPassword", "Verify New Password", "password", required=True),
+            ),
+        )
+        verify_email_page = ar.PageSnapshot(
+            url="https://intel.wd1.myworkdayjobs.com/External/verifyEmail",
+            title="Verify Your Email",
+            body_text="Please verify your email using the verification code sent to your email.",
+        )
+        driver = _FakeBrowserDriver(initial_page=create_page, after_submit=verify_email_page)
+
+        out = io.StringIO()
+        rc = ar.main(
+            [
+                "--db",
+                str(self.db_path),
+                "--run-id",
+                "run-wd-create",
+                "--mode",
+                "draft_only",
+                "--profile",
+                str(self.profile_path),
+                "--resume-dir",
+                str(self.resume_dir),
+                "--allow-account-creation",
+            ],
+            stdout=out,
+            driver_factory=lambda: driver,
+            vault=vault,
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(bw_runner.synced)
+        self.assertEqual(len(bw_runner.items), 1)
+        self.assertIn(("wd_pass", gen_pw), driver.filled)
+        self.assertIn(("wd_verify", gen_pw), driver.filled)
+
+        row = self._query_one(
+            "SELECT status, last_message FROM apply_run_items WHERE id = ?",
+            ("item-wd-create",),
+        )
+        self.assertEqual(row["status"], "code_required")
+        self.assertNotIn(gen_pw, out.getvalue())
+        self.assertNotIn(gen_pw, row["last_message"])
+
+    def test_workday_locked_vault_fails_closed_with_needs_input(self) -> None:
+        from hunt_orchestrator.bitwarden import BitwardenVault
+        from tests.test_bitwarden import _FakeBwRunner
+
+        bw_runner = _FakeBwRunner(status_value="locked")
+        vault = BitwardenVault(env={}, runner=bw_runner)
+
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            """
+            INSERT INTO opportunities VALUES (
+                'opp-amd-wd', 'amd', 'AMD', 'Senior ROCm Systems Engineer',
+                'WD-303', 'workday', 'gpu_cuda', '{"kind":"full_time"}',
+                'Austin, TX', 0, 'resume-rust.pdf',
+                'https://careers.amd.com/careers-home/jobs/303',
+                'wave-1', 'queued', NULL, 'none', ''
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        _insert_run_and_item(
+            self.db_path,
+            run_id="run-wd-locked",
+            item_id="item-wd-locked",
+            opportunity_id="opp-amd-wd",
+            ats="workday",
+            apply_url="https://careers.amd.com/careers-home/jobs/303",
+            mode="draft_only",
+        )
+        auth_page = ar.PageSnapshot(
+            url="https://careers.amd.com/careers-home/login",
+            title="Sign In",
+            fields=(
+                ar.FormField("email", "email", "Email", "email", required=True),
+                ar.FormField("pass", "password", "Password", "password", required=True),
+            ),
+        )
+        driver = _FakeBrowserDriver(initial_page=auth_page)
+
+        out = io.StringIO()
+        rc = ar.main(
+            [
+                "--db",
+                str(self.db_path),
+                "--run-id",
+                "run-wd-locked",
+                "--mode",
+                "draft_only",
+                "--profile",
+                str(self.profile_path),
+                "--resume-dir",
+                str(self.resume_dir),
+            ],
+            stdout=out,
+            driver_factory=lambda: driver,
+            vault=vault,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(driver.submitted_count, 0)
+        row = self._query_one(
+            "SELECT status, last_message FROM apply_run_items WHERE id = ?",
+            ("item-wd-locked",),
+        )
+        self.assertEqual(row["status"], "needs_input")
+        self.assertIn("bw unlock", row["last_message"])
+
 
 if __name__ == "__main__":
     unittest.main()

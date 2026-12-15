@@ -43,8 +43,31 @@ from pathlib import Path
 from typing import Any, Protocol, TextIO
 from urllib.parse import urlparse
 
+from hunt_orchestrator.bitwarden import (
+    BitwardenError,
+    BitwardenLockedError,
+    BitwardenUnavailableError,
+    BitwardenVault,
+    VaultStatus,
+    normalize_domain,
+)
+
 
 DEFAULT_PROFILE_PATH = Path.home() / ".hunt-os" / "profile.local.json"
+
+ATS_GREENHOUSE = "greenhouse"
+ATS_ASHBY = "ashby"
+ATS_LEVER = "lever"
+ATS_WORKDAY = "workday"
+ATS_ICIMS = "icims"
+
+SUPPORTED_ATS_ADAPTERS: tuple[str, ...] = (
+    ATS_GREENHOUSE,
+    ATS_ASHBY,
+    ATS_LEVER,
+    ATS_WORKDAY,
+    ATS_ICIMS,
+)
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\d)")
@@ -74,6 +97,9 @@ _SECURITY_CODE_SIGNALS: tuple[str, ...] = (
     "8-character code",
     "confirm your email address",
     "email verification code",
+    "verify your email",
+    "email verification link",
+    "verify your account",
 )
 
 _CONFIRMATION_TEXT_SIGNALS: tuple[str, ...] = (
@@ -521,6 +547,7 @@ class BaseAtsAdapter:
 
     ats_name: str = "generic"
     confirmation_url_markers: tuple[str, ...] = ("/confirmation", "/thank-you", "/thanks")
+    requires_explicit_auto_submit: bool = False
 
     def matches_url(self, url: str) -> bool:
         return False
@@ -613,7 +640,7 @@ class BaseAtsAdapter:
 class GreenhouseAdapter(BaseAtsAdapter):
     """Adapter for Greenhouse (`job-boards.greenhouse.io`, `boards.greenhouse.io`)."""
 
-    ats_name = "greenhouse"
+    ats_name = ATS_GREENHOUSE
     confirmation_url_markers = ("/confirmation", "confirmation=true")
 
     def matches_url(self, url: str) -> bool:
@@ -624,7 +651,7 @@ class GreenhouseAdapter(BaseAtsAdapter):
 class AshbyAdapter(BaseAtsAdapter):
     """Adapter for Ashby (`jobs.ashbyhq.com`)."""
 
-    ats_name = "ashby"
+    ats_name = ATS_ASHBY
     confirmation_url_markers = ("/confirmation", "/application-submitted", "/submitted")
 
     def matches_url(self, url: str) -> bool:
@@ -635,7 +662,7 @@ class AshbyAdapter(BaseAtsAdapter):
 class LeverAdapter(BaseAtsAdapter):
     """Adapter for Lever (`jobs.lever.co`)."""
 
-    ats_name = "lever"
+    ats_name = ATS_LEVER
     confirmation_url_markers = ("/thanks", "/confirmation")
 
     def matches_url(self, url: str) -> bool:
@@ -643,10 +670,272 @@ class LeverAdapter(BaseAtsAdapter):
         return "lever.co" in host
 
 
+@dataclass(frozen=True)
+class WorkdayAuthOutcome:
+    """Result of Bitwarden-backed Workday sign-in or account creation (strictly secret-free)."""
+
+    authenticated: bool
+    page: PageSnapshot
+    pause_status: ItemStatus | None = None
+    message: str = ""
+    created_account: bool = False
+    vault_item_id: str | None = None
+
+
+class WorkdayAdapter(BaseAtsAdapter):
+    """Adapter for Workday (`*.myworkdayjobs.com`, `*.myworkdaysite.com`, `careers.amd.com`).
+
+    Integrates optional `BitwardenVault` for existing portal lookup and opt-in
+    strong password creation. Always fails closed on bot checks, email verification,
+    locked vaults, or missing fields, and never auto-clicks final Submit unless
+    `auto_submit=True` is explicitly requested.
+    """
+
+    ats_name = ATS_WORKDAY
+    confirmation_url_markers = (
+        "/confirmation",
+        "/thank-you",
+        "/thankyou",
+        "/application-submitted",
+        "/submitted",
+    )
+    requires_explicit_auto_submit = True
+
+    _WORKDAY_HOSTS: tuple[str, ...] = (
+        "myworkdayjobs.com",
+        "myworkdaysite.com",
+        "careers.amd.com",
+    )
+    _AUTH_SIGNALS: tuple[str, ...] = (
+        "sign in",
+        "create account",
+        "verify new password",
+        "already have an account",
+        "forgot your password",
+    )
+    _CREATE_ACCOUNT_SIGNALS: tuple[str, ...] = (
+        "create account",
+        "verify new password",
+        "confirm password",
+        "re-enter password",
+    )
+
+    def matches_url(self, url: str) -> bool:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        if any(host == h or host.endswith(f".{h}") for h in self._WORKDAY_HOSTS):
+            return True
+        return "/wday/" in path
+
+    def is_auth_page(self, page: PageSnapshot) -> bool:
+        has_password_field = any(f.field_type == "password" for f in page.fields)
+        if has_password_field:
+            return True
+        haystack = f"{page.title}\n{page.body_text}".lower()
+        return any(sig in haystack for sig in self._AUTH_SIGNALS) and any(
+            f.field_type in ("email", "text")
+            and ("email" in _normalize_text(f"{f.label} {f.name} {f.field_id}"))
+            for f in page.fields
+        )
+
+    def is_create_account_page(self, page: PageSnapshot) -> bool:
+        password_fields = [f for f in page.fields if f.field_type == "password"]
+        if len(password_fields) >= 2:
+            return True
+        haystack = f"{page.title}\n{page.body_text}".lower()
+        return any(sig in haystack for sig in self._CREATE_ACCOUNT_SIGNALS)
+
+    def authenticate_with_vault(
+        self,
+        *,
+        driver: BrowserDriver,
+        page: PageSnapshot,
+        profile: CandidateProfile,
+        vault: BitwardenVault | None,
+        allow_account_creation: bool = False,
+    ) -> WorkdayAuthOutcome:
+        """Handles Workday sign-in or opt-in account creation via Bitwarden CLI.
+
+        Secrets exist only as local variables during Playwright `fill_field` and are
+        never stored in the returned `WorkdayAuthOutcome` or emitted to logs.
+        """
+        bot_reason = self.detect_bot_check(page)
+        if bot_reason is not None:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.BOT_CHECK,
+                message=bot_reason,
+            )
+
+        if self.detect_security_code_prompt(page):
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.CODE_REQUIRED,
+                message="Workday email verification required before continuing.",
+            )
+
+        if vault is None:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message="Workday sign-in required — configure and unlock Bitwarden CLI (`bw`) to authenticate.",
+            )
+
+        vault_status = vault.status()
+        if not vault_status.installed or vault_status.status == VaultStatus.UNAVAILABLE:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=vault_status.hint,
+            )
+        if vault_status.status != VaultStatus.UNLOCKED:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=vault_status.hint,
+            )
+
+        domain = normalize_domain(page.url)
+        candidate_email = profile.email.strip()
+        if not domain or not candidate_email:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message="Workday sign-in requires a valid portal domain and configured profile email.",
+            )
+
+        email_field = next(
+            (
+                f
+                for f in page.fields
+                if f.field_type in ("email", "text")
+                and any(
+                    cue in _normalize_text(f"{f.label} {f.name} {f.field_id}")
+                    for cue in ("email", "username", "user name", "login")
+                )
+            ),
+            None,
+        )
+        password_fields = [f for f in page.fields if f.field_type == "password"]
+        if email_field is None or not password_fields:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=f"Workday auth form on {domain} is missing recognizable email/password fields.",
+            )
+
+        try:
+            existing_ref = vault.find_login(domain, email=candidate_email)
+        except (BitwardenLockedError, BitwardenUnavailableError, BitwardenError) as exc:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=f"Bitwarden lookup failed for {domain}: {exc}",
+            )
+
+        if existing_ref is not None:
+            try:
+                transient_pw = vault.get_password(existing_ref.item_id)
+            except (BitwardenLockedError, BitwardenUnavailableError, BitwardenError) as exc:
+                return WorkdayAuthOutcome(
+                    authenticated=False,
+                    page=page,
+                    pause_status=ItemStatus.NEEDS_INPUT,
+                    message=f"Bitwarden password fetch failed for {domain}: {exc}",
+                )
+            try:
+                driver.fill_field(email_field, existing_ref.username or candidate_email)
+                driver.fill_field(password_fields[0], transient_pw)
+                next_page = driver.submit_form(page.submit_selector)
+            finally:
+                transient_pw = ""
+            return WorkdayAuthOutcome(
+                authenticated=True,
+                page=next_page,
+                message=f"Signed into Workday portal {domain} via Bitwarden item '{existing_ref.name}'.",
+                created_account=False,
+                vault_item_id=existing_ref.item_id,
+            )
+
+        if not allow_account_creation:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=(
+                    f"No Bitwarden login found for {domain}; enable allow_account_creation "
+                    "to generate and save a new portal credential."
+                ),
+            )
+
+        try:
+            created_cred = vault.create_login(
+                name=f"Workday - {domain}",
+                url=f"https://{domain}",
+                username=candidate_email,
+            )
+        except (BitwardenLockedError, BitwardenUnavailableError, BitwardenError) as exc:
+            return WorkdayAuthOutcome(
+                authenticated=False,
+                page=page,
+                pause_status=ItemStatus.NEEDS_INPUT,
+                message=f"Bitwarden account creation failed for {domain}: {exc}",
+            )
+
+        try:
+            driver.fill_field(email_field, candidate_email)
+            pw_value = created_cred.reveal_password()
+            # Populate both password and verify/confirm password fields when present.
+            for pw_field in password_fields[:2]:
+                driver.fill_field(pw_field, pw_value)
+            pw_value = ""
+            next_page = driver.submit_form(page.submit_selector)
+            item_id = created_cred.item_id
+        finally:
+            created_cred.clear()
+
+        return WorkdayAuthOutcome(
+            authenticated=True,
+            page=next_page,
+            message=f"Created and saved new Workday Bitwarden login for {domain} (item {item_id}).",
+            created_account=True,
+            vault_item_id=item_id,
+        )
+
+
+class IcimsAdapter(BaseAtsAdapter):
+    """Adapter for iCIMS (`*.icims.com`) portals with fail-closed gates."""
+
+    ats_name = ATS_ICIMS
+    confirmation_url_markers = (
+        "/confirmation",
+        "/thankyou",
+        "/thank-you",
+        "/submitted",
+        "submitted=1",
+    )
+    requires_explicit_auto_submit = True
+
+    def matches_url(self, url: str) -> bool:
+        host = (urlparse(url).hostname or "").lower()
+        return host == "icims.com" or host.endswith(".icims.com")
+
+
 ADAPTER_REGISTRY: Mapping[str, BaseAtsAdapter] = {
-    "greenhouse": GreenhouseAdapter(),
-    "ashby": AshbyAdapter(),
-    "lever": LeverAdapter(),
+    ATS_GREENHOUSE: GreenhouseAdapter(),
+    ATS_ASHBY: AshbyAdapter(),
+    ATS_LEVER: LeverAdapter(),
+    ATS_WORKDAY: WorkdayAdapter(),
+    ATS_ICIMS: IcimsAdapter(),
 }
 
 
@@ -1066,6 +1355,9 @@ class ApplyOrchestrator:
         resume_dir: Path | None = None,
         driver_factory: Callable[[], BrowserDriver] | None = None,
         stdout: TextIO | None = None,
+        vault: BitwardenVault | None = None,
+        allow_account_creation: bool = False,
+        auto_submit: bool = False,
     ) -> None:
         self._repo = repo
         self._profile = profile
@@ -1073,6 +1365,9 @@ class ApplyOrchestrator:
         self._resume_dir = resume_dir
         self._driver_factory = driver_factory
         self._stdout = stdout if stdout is not None else sys.stdout
+        self._vault = vault
+        self._allow_account_creation = allow_account_creation
+        self._auto_submit = auto_submit
 
     def _emit(self, event_name: str, run_id: str, **fields: Any) -> None:
         payload: dict[str, Any] = {
@@ -1312,6 +1607,90 @@ class ApplyOrchestrator:
                 page=page,
             )
 
+        if isinstance(adapter, WorkdayAdapter) and adapter.is_auth_page(page):
+            auth_outcome = adapter.authenticate_with_vault(
+                driver=driver,
+                page=page,
+                profile=self._profile,
+                vault=self._vault,
+                allow_account_creation=self._allow_account_creation,
+            )
+            if not auth_outcome.authenticated:
+                pause_st = auth_outcome.pause_status or ItemStatus.NEEDS_INPUT
+                safe_msg = redact_pii(auth_outcome.message, self._profile)
+                self._repo.update_item(
+                    item.id,
+                    status=pause_st,
+                    last_message=safe_msg,
+                )
+                self._emit(
+                    "item_paused",
+                    run_id,
+                    item_id=item.id,
+                    opportunity_id=item.opportunity_id,
+                    status=pause_st.value,
+                    reason=safe_msg,
+                )
+                return pause_st
+
+            self._emit(
+                "portal_authenticated",
+                run_id,
+                item_id=item.id,
+                opportunity_id=item.opportunity_id,
+                ats=adapter.ats_name,
+                created_account=auth_outcome.created_account,
+                vault_item_id=auth_outcome.vault_item_id,
+            )
+            page = auth_outcome.page
+
+            post_auth_bot = adapter.detect_bot_check(page)
+            if post_auth_bot is not None:
+                safe_reason = redact_pii(post_auth_bot, self._profile)
+                self._repo.update_item(
+                    item.id,
+                    status=ItemStatus.BOT_CHECK,
+                    last_message=safe_reason,
+                )
+                self._emit(
+                    "item_paused",
+                    run_id,
+                    item_id=item.id,
+                    opportunity_id=item.opportunity_id,
+                    status=ItemStatus.BOT_CHECK.value,
+                    reason=safe_reason,
+                )
+                return ItemStatus.BOT_CHECK
+
+            if adapter.detect_security_code_prompt(page):
+                return self._handle_security_code_stage(
+                    run_id=run_id,
+                    item=item,
+                    adapter=adapter,
+                    driver=driver,
+                    page=page,
+                )
+
+            if adapter.is_auth_page(page):
+                safe_msg = (
+                    "Workday portal remained on sign-in screen after authentication — "
+                    "verify portal credentials in Bitwarden."
+                )
+                self._repo.update_item(
+                    item.id,
+                    status=ItemStatus.NEEDS_INPUT,
+                    last_message=safe_msg,
+                )
+                self._emit(
+                    "item_paused",
+                    run_id,
+                    item_id=item.id,
+                    opportunity_id=item.opportunity_id,
+                    status=ItemStatus.NEEDS_INPUT.value,
+                    reason=safe_msg,
+                )
+                return ItemStatus.NEEDS_INPUT
+
         fill_result = adapter.fill_form(driver, page, matcher, resume_path)
         self._repo.increment_answer_hits(fill_result.matched_answer_ids)
 
@@ -1338,15 +1717,22 @@ class ApplyOrchestrator:
             )
             return ItemStatus.NEEDS_INPUT
 
-        if self._mode in (ApplyMode.DRY_RUN, ApplyMode.DRAFT_ONLY):
+        if self._mode in (ApplyMode.DRY_RUN, ApplyMode.DRAFT_ONLY) or (
+            adapter.requires_explicit_auto_submit and not self._auto_submit
+        ):
             st = (
                 ItemStatus.DRY_RUN_READY
                 if self._mode == ApplyMode.DRY_RUN
                 else ItemStatus.DRAFT_READY
             )
+            suffix = (
+                " — stopped before Submit (explicit auto_submit required)"
+                if adapter.requires_explicit_auto_submit and not self._auto_submit
+                else " — stopped before Submit"
+            )
             msg = (
                 f"Verified draft ready ({fill_result.filled_count} fields filled, "
-                f"resume: {fill_result.attached_resume or 'none'}) — stopped before Submit"
+                f"resume: {fill_result.attached_resume or 'none'}){suffix}"
             )
             self._repo.update_item(
                 item.id,
@@ -1532,6 +1918,7 @@ def main(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     driver_factory: Callable[[], BrowserDriver] | None = None,
+    vault: BitwardenVault | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
         prog="hunt_orchestrator.apply_runner",
@@ -1562,6 +1949,18 @@ def main(
         metavar=("ITEM_ID", "CODE"),
         help="Provide an email security code for a paused code_required item before resuming.",
     )
+    parser.add_argument(
+        "--allow-account-creation",
+        action="store_true",
+        default=False,
+        help="Allow WorkdayAdapter to generate and save a new Bitwarden login when none exists.",
+    )
+    parser.add_argument(
+        "--auto-submit",
+        action="store_true",
+        default=False,
+        help="Explicitly allow final Submit click on Workday/iCIMS portals in submit_verified mode.",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     out_stream = stdout if stdout is not None else sys.stdout
@@ -1589,6 +1988,9 @@ def main(
             resume_dir=resume_dir,
             driver_factory=driver_factory,
             stdout=out_stream,
+            vault=vault if vault is not None else BitwardenVault(),
+            allow_account_creation=bool(args.allow_account_creation),
+            auto_submit=bool(args.auto_submit),
         )
         orchestrator.run(args.run_id, provided_codes=provided_codes)
         return 0

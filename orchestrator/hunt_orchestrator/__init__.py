@@ -1,5 +1,15 @@
 """HuntOS Google Antigravity SDK orchestration sidecar."""
 
+from hunt_orchestrator.bitwarden import (
+    BitwardenError,
+    BitwardenLockedError,
+    BitwardenStatus,
+    BitwardenUnavailableError,
+    BitwardenVault,
+    PortalCredentialRef,
+    TransientPortalCredential,
+    VaultStatus,
+)
 from hunt_orchestrator.comms_bridge import (
     LINKEDIN_BRIDGE_DOMAIN,
     ChannelKind,
@@ -69,6 +79,11 @@ from hunt_orchestrator.runner import (
 __all__ = [
     "AgentRole",
     "BackendConfig",
+    "BitwardenError",
+    "BitwardenLockedError",
+    "BitwardenStatus",
+    "BitwardenUnavailableError",
+    "BitwardenVault",
     "CONFIRMATION_REQUIRED_MCP_TOOLS",
     "ChannelKind",
     "CommsBridgeError",
@@ -98,6 +113,7 @@ __all__ = [
     "OrchestratorConfig",
     "OutboundReplyAdapter",
     "PauseReason",
+    "PortalCredentialRef",
     "READ_ONLY_MCP_TOOLS",
     "ReplyApprovalToken",
     "ReplyDraft",
@@ -114,6 +130,8 @@ __all__ = [
     "TokenUsageEvent",
     "ToolCallEvent",
     "ToolResultEvent",
+    "TransientPortalCredential",
+    "VaultStatus",
     "VertexExpressConfig",
     "VertexStandardConfig",
     "build_reply_draft_from_inbound",
