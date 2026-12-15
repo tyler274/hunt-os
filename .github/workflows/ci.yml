@@ -344,7 +344,7 @@ jobs:
   nix-devshell:
     name: Nix flake & devShell verification
     needs: [scope, fast-gates]
-    if: needs.scope.outputs.nix == 'true' && env.ACT == ''
+    if: needs.scope.outputs.nix == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -354,10 +354,12 @@ jobs:
           persist-credentials: false
 
       - name: Install Determinate Nix
+        if: env.ACT == ''
         uses: DeterminateSystems/nix-installer-action@v22
 
       - name: Enable Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@v13
+        if: env.ACT == ''
+        uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
           use-flakehub: false
 
