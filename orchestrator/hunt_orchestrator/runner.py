@@ -15,6 +15,15 @@ from hunt_orchestrator.config import (
     OrchestratorConfig,
     SdkUnavailableError,
 )
+from hunt_orchestrator.events import (
+    EventStreamEmitter,
+    SafetyGateEnforcer,
+    ThoughtEvent,
+    TokenUsageEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
+from hunt_orchestrator.mcp_client import HuntMcpStdioClient
 
 
 class AgentRole(str, Enum):
@@ -248,6 +257,28 @@ class HuntOrchestrator:
             approval_handler=approval_handler,
         )
 
+    def open_mcp_client(
+        self,
+        role: AgentRole,
+        *,
+        db_path: str = ":memory:",
+        binary: str | None = None,
+        fact_graph: str | None = None,
+        emitter: EventStreamEmitter | None = None,
+        safety_gate: SafetyGateEnforcer | None = None,
+    ) -> HuntMcpStdioClient:
+        """Create a role-scoped ``HuntMcpStdioClient`` wired to telemetry and safety gates."""
+        spec = self.role_spec(role)
+        resolved_bin = binary or self._config.mcp_server.command
+        return HuntMcpStdioClient.from_db(
+            db_path=db_path,
+            binary=resolved_bin,
+            fact_graph=fact_graph,
+            role=spec.name,
+            emitter=emitter,
+            safety_gate=safety_gate,
+        )
+
     async def run_role(
         self,
         role: AgentRole,
@@ -270,3 +301,125 @@ class HuntOrchestrator:
         async with Agent(config=sdk_config) as agent:
             response = await agent.chat(prompt)
             return str(await response.text())
+
+    async def run_role_with_stream(
+        self,
+        role: AgentRole,
+        prompt: str,
+        *,
+        emitter: EventStreamEmitter,
+        approval_handler: ApprovalHandler | None = None,
+        safety_gate: SafetyGateEnforcer | None = None,
+    ) -> str:
+        """Execute a role workflow and stream typed NDJSON telemetry to ``emitter``."""
+        if not prompt.strip():
+            raise ConfigValidationError("prompt must be non-empty")
+
+        spec = self.role_spec(role)
+        enforcer = safety_gate or SafetyGateEnforcer()
+        emitter.emit(ThoughtEvent(role=spec.name, text=f"Starting {spec.name} workflow."))
+
+        try:
+            from google.antigravity import Agent
+        except ImportError as exc:
+            raise SdkUnavailableError(
+                "Install 'google-antigravity' to execute live HuntOS agent workflows."
+            ) from exc
+
+        sdk_config = self.build_role_sdk_config(role, approval_handler=approval_handler)
+        async with Agent(config=sdk_config) as agent:
+            response = await agent.chat(prompt)
+            return await stream_sdk_response(
+                response,
+                role=spec.name,
+                emitter=emitter,
+                safety_gate=enforcer,
+            )
+
+
+async def stream_sdk_response(
+    response: Any,
+    *,
+    role: str,
+    emitter: EventStreamEmitter,
+    safety_gate: SafetyGateEnforcer | None = None,
+) -> str:
+    """Emit structured telemetry from an SDK (or test-double) response object.
+
+    Inspects thoughts, tool calls, tool results, and token usage when exposed by the
+    response object, checks every tool result against ``SafetyGateEnforcer``, and returns
+    the final text output.
+    """
+    enforcer = safety_gate or SafetyGateEnforcer()
+
+    thoughts = getattr(response, "thoughts", None)
+    if thoughts is not None:
+        if hasattr(thoughts, "__aiter__"):
+            async for chunk in thoughts:
+                text = str(chunk).strip()
+                if text:
+                    emitter.emit(ThoughtEvent(role=role, text=text))
+        elif isinstance(thoughts, (list, tuple)):
+            for chunk in thoughts:
+                text = str(chunk).strip()
+                if text:
+                    emitter.emit(ThoughtEvent(role=role, text=text))
+
+    tool_calls = getattr(response, "tool_calls", None)
+    if isinstance(tool_calls, (list, tuple)):
+        for call in tool_calls:
+            tool_name = str(getattr(call, "name", None) or (call.get("name") if isinstance(call, Mapping) else "unknown"))
+            raw_args = getattr(call, "arguments", None)
+            if raw_args is None and isinstance(call, Mapping):
+                raw_args = call.get("arguments", {})
+            args_map = raw_args if isinstance(raw_args, Mapping) else {}
+            emitter.emit(
+                ToolCallEvent(
+                    role=role,
+                    tool_name=tool_name,
+                    arguments_redacted=dict(args_map),
+                )
+            )
+
+            result_val = getattr(call, "result", None)
+            if result_val is None and isinstance(call, Mapping):
+                result_val = call.get("result")
+            if result_val is not None:
+                ok = bool(getattr(call, "ok", True)) if not isinstance(call, Mapping) else bool(call.get("ok", True))
+                summary = str(result_val)[:160]
+                emitter.emit(
+                    ToolResultEvent(
+                        role=role,
+                        tool_name=tool_name,
+                        ok=ok,
+                        summary=summary,
+                    )
+                )
+                enforcer.check_or_halt(result_val, role=role, emitter=emitter)
+
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        if isinstance(usage, Mapping):
+            inp = int(usage.get("input_tokens", 0))
+            out = int(usage.get("output_tokens", 0))
+            tot = int(usage.get("total_tokens", inp + out))
+        else:
+            inp = int(getattr(usage, "input_tokens", 0))
+            out = int(getattr(usage, "output_tokens", 0))
+            tot = int(getattr(usage, "total_tokens", inp + out))
+        emitter.emit(
+            TokenUsageEvent(
+                role=role,
+                input_tokens=inp,
+                output_tokens=out,
+                total_tokens=tot,
+            )
+        )
+
+    text_attr = getattr(response, "text", None)
+    if callable(text_attr):
+        maybe_text = text_attr()
+        if hasattr(maybe_text, "__await__"):
+            return str(await maybe_text)
+        return str(maybe_text)
+    return str(text_attr or "")

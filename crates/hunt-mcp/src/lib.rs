@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
 
+pub mod server;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
 use hunt_ats::{verify_one_page_resume, ResumeArtifactReport, ResumeGateError};
 use hunt_domain::{CompanyPolicy, OpportunityId, PolicyViolation};
 use hunt_store::{validate_public_record, LedgerRecord, PiiViolation};
+use serde_json::{json, Value};
+
+pub use server::{McpServer, McpServerError};
 
 /// High-level authorization boundary of an MCP tool exposed to the orchestrator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,15 +19,17 @@ pub enum ToolCapability {
     LocalLedgerMutation,
     ArtifactVerification,
     HumanGatedDraft,
+    OutboundDispatch,
 }
 
-/// Typed descriptor for one HuntOS MCP tool.
+/// Typed descriptor for one HuntOS MCP tool matching the Python-identifier contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpToolSpec {
     pub name: &'static str,
     pub description: &'static str,
     pub capability: ToolCapability,
     pub requires_human_approval: bool,
+    pub input_schema: Value,
 }
 
 /// Errors raised when constructing or querying the MCP tool registry.
@@ -72,45 +79,311 @@ impl ToolRegistry {
         self.tools.values().collect()
     }
 
-    /// Constructs the canonical HuntOS MCP tool registry.
+    /// Constructs the canonical 18-tool HuntOS MCP registry matching
+    /// `orchestrator/hunt_orchestrator/config.py`.
     pub fn default_hunt_tools() -> Result<Self, RegistryError> {
         let mut registry = Self::new();
-        for spec in [
-            McpToolSpec {
-                name: "hunt.query_opportunities",
-                description: "Query public read-only ATS boards with location and Req ID exclusion filters.",
-                capability: ToolCapability::ReadOnlyQuery,
-                requires_human_approval: false,
-            },
-            McpToolSpec {
-                name: "hunt.check_company_policy",
-                description: "Evaluate rolling application caps, duplicates, and active recruiter locks before drafting.",
-                capability: ToolCapability::ReadOnlyQuery,
-                requires_human_approval: false,
-            },
-            McpToolSpec {
-                name: "hunt.verify_resume_pdf",
-                description: "Verify compiled resume PDFs meet the strict 1-page US Letter clean-text gate.",
-                capability: ToolCapability::ArtifactVerification,
-                requires_human_approval: false,
-            },
-            McpToolSpec {
-                name: "hunt.upsert_application",
-                description: "Upsert a zero-PII opportunity record into the local ledger and rebuild stats.",
-                capability: ToolCapability::LocalLedgerMutation,
-                requires_human_approval: false,
-            },
-            McpToolSpec {
-                name: "hunt.prepare_application_draft",
-                description: "Stage verified resume artifacts and prepare an application draft up to the human Review gate.",
-                capability: ToolCapability::HumanGatedDraft,
-                requires_human_approval: true,
-            },
-        ] {
+        for spec in canonical_tool_specs() {
             registry.register(spec)?;
         }
         Ok(registry)
     }
+}
+
+fn canonical_tool_specs() -> Vec<McpToolSpec> {
+    vec![
+        // 11 Read-Only Tools (requires_human_approval: false)
+        McpToolSpec {
+            name: "list_opportunities",
+            description: "List tracked W-2 and B2B consulting opportunities from the local SQLite ledger.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "company_slug": { "type": "string" },
+                    "status": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "get_opportunity",
+            description: "Fetch a single tracked opportunity by its canonical OpportunityId.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["opportunity_id"],
+                "properties": {
+                    "opportunity_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "check_company_policy",
+            description: "Evaluate rolling application caps, duplicate opportunity IDs, and active recruiter locks before drafting.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug", "opportunity_id"],
+                "properties": {
+                    "company_slug": { "type": "string" },
+                    "opportunity_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "check_recruiter_lock",
+            description: "Check whether a company currently has an active recruiter exclusivity lock.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug"],
+                "properties": {
+                    "company_slug": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "check_candidate_home_dedupe",
+            description: "Check whether a company and Req ID already exist in the local application ledger.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug", "req_id"],
+                "properties": {
+                    "company_slug": { "type": "string" },
+                    "req_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "search_ats_openings",
+            description: "Query public read-only ATS boards (Greenhouse, Ashby, Lever, Workday CXS, SmartRecruiters, USAJOBS).",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["ats"],
+                "properties": {
+                    "ats": {
+                        "type": "string",
+                        "enum": ["greenhouse", "ashby", "lever", "workday", "smartrecruiters", "usajobs"]
+                    },
+                    "board": { "type": "string" },
+                    "query": { "type": "string" },
+                    "locations": { "type": "array", "items": { "type": "string" } },
+                    "exclude_req_ids": { "type": "array", "items": { "type": "string" } },
+                    "remote_only": { "type": "boolean" },
+                    "verify_liveness": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "verify_opening_liveness",
+            description: "Check HTTPS liveness status code for a public job posting URL.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "get_fact_graph",
+            description: "Return the verified FactGraph of candidate skills, employers, projects, and grounded claims.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "verify_resume_pdf",
+            description: "Verify a compiled resume PDF satisfies the 1-page US Letter clean-text gate and compute its SHA-256.",
+            capability: ToolCapability::ArtifactVerification,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["pdf_path"],
+                "properties": {
+                    "pdf_path": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "list_inbox_events",
+            description: "List persisted inbound recruiting email events for a company slug.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug"],
+                "properties": {
+                    "company_slug": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "get_interview_pack",
+            description: "Fetch the persisted InterviewPack for an opportunity.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["opportunity_id"],
+                "properties": {
+                    "opportunity_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        // 7 Human-Gated Mutating Tools (requires_human_approval: true)
+        McpToolSpec {
+            name: "upsert_opportunity",
+            description: "Insert or update a canonical Opportunity in SQLite (requires explicit human_approved=true).",
+            capability: ToolCapability::LocalLedgerMutation,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["opportunity"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "opportunity": { "type": "object" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "compile_tailored_resume",
+            description: "Compile a tailored resume variant via Tectonic/Typst after FactGraph verification and base immutability checks.",
+            capability: ToolCapability::HumanGatedDraft,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["compiler", "source_path", "output_pdf", "base_source_path", "claims"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "compiler": { "type": "string", "enum": ["tectonic", "typst"] },
+                    "source_path": { "type": "string" },
+                    "output_pdf": { "type": "string" },
+                    "base_source_path": { "type": "string" },
+                    "claims": {
+                        "type": "object",
+                        "properties": {
+                            "employers": { "type": "array", "items": { "type": "string" } },
+                            "projects": { "type": "array", "items": { "type": "string" } },
+                            "skills": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "prepare_application_draft",
+            description: "Verify company policy and optional resume artifact, preparing an application draft halted at Stop-Before-Submit.",
+            capability: ToolCapability::HumanGatedDraft,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug", "opportunity_id"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "company_slug": { "type": "string" },
+                    "opportunity_id": { "type": "string" },
+                    "resume_path": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "record_application_submission",
+            description: "Record a verified application submission after enforcing CompanyPolicy and RecruiterLock.",
+            capability: ToolCapability::LocalLedgerMutation,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["company_slug", "opportunity_id", "applied_date"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "company_slug": { "type": "string" },
+                    "opportunity_id": { "type": "string" },
+                    "applied_date": { "type": "string" },
+                    "submitted_via": { "type": "string" },
+                    "notes": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "reconcile_email_event",
+            description: "Persist an inbound EmailEventRecord and optionally apply its suggested lifecycle status transition.",
+            capability: ToolCapability::LocalLedgerMutation,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["record"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "record": { "type": "object" },
+                    "apply_status_transition": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "save_interview_pack",
+            description: "Persist an InterviewPack bound to an opportunity and its submitted resume artifact.",
+            capability: ToolCapability::LocalLedgerMutation,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["pack"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "pack": { "type": "object" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
+            name: "send_outbound_message",
+            description: "Dispatch an outbound recruiter message only when both human_approved=true and ReplyApprovalState::Approved hold.",
+            capability: ToolCapability::OutboundDispatch,
+            requires_human_approval: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["message", "sent_at"],
+                "properties": {
+                    "human_approved": { "type": "boolean" },
+                    "message": { "type": "object" },
+                    "sent_at": { "type": "string" },
+                    "external_message_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+    ]
 }
 
 /// Delegates submission policy checks to `hunt-domain`.
@@ -137,22 +410,55 @@ pub fn check_public_export_gate(record: &LedgerRecord) -> Result<(), PiiViolatio
 mod tests {
     use super::*;
 
+    const EXPECTED_READ_ONLY: [&str; 11] = [
+        "list_opportunities",
+        "get_opportunity",
+        "check_company_policy",
+        "check_recruiter_lock",
+        "check_candidate_home_dedupe",
+        "search_ats_openings",
+        "verify_opening_liveness",
+        "get_fact_graph",
+        "verify_resume_pdf",
+        "list_inbox_events",
+        "get_interview_pack",
+    ];
+
+    const EXPECTED_HUMAN_GATED: [&str; 7] = [
+        "upsert_opportunity",
+        "compile_tailored_resume",
+        "prepare_application_draft",
+        "record_application_submission",
+        "reconcile_email_event",
+        "save_interview_pack",
+        "send_outbound_message",
+    ];
+
     #[test]
-    fn default_registry_contains_core_tools_and_enforces_human_gate() {
+    fn default_registry_contains_all_18_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 5);
+        assert_eq!(registry.list().len(), 18);
 
-        let draft_tool = registry
-            .get("hunt.prepare_application_draft")
-            .expect("draft tool present");
-        assert!(draft_tool.requires_human_approval);
-        assert_eq!(draft_tool.capability, ToolCapability::HumanGatedDraft);
+        for name in EXPECTED_READ_ONLY {
+            let spec = registry.get(name).expect("read-only tool registered");
+            assert!(!spec.requires_human_approval, "{name} must be read-only");
+            assert!(
+                spec.input_schema.get("type") == Some(&Value::String("object".to_owned())),
+                "{name} schema must be object"
+            );
+        }
 
-        let query_tool = registry
-            .get("hunt.query_opportunities")
-            .expect("query tool present");
-        assert!(!query_tool.requires_human_approval);
-        assert_eq!(query_tool.capability, ToolCapability::ReadOnlyQuery);
+        for name in EXPECTED_HUMAN_GATED {
+            let spec = registry.get(name).expect("mutating tool registered");
+            assert!(
+                spec.requires_human_approval,
+                "{name} must require human approval"
+            );
+            assert!(
+                spec.input_schema.get("type") == Some(&Value::String("object".to_owned())),
+                "{name} schema must be object"
+            );
+        }
     }
 
     #[test]
@@ -160,23 +466,21 @@ mod tests {
         let mut registry = ToolRegistry::default_hunt_tools().expect("valid registry");
         let dup = registry
             .register(McpToolSpec {
-                name: "hunt.verify_resume_pdf",
+                name: "verify_resume_pdf",
                 description: "duplicate",
                 capability: ToolCapability::ArtifactVerification,
                 requires_human_approval: false,
+                input_schema: json!({ "type": "object" }),
             })
             .expect_err("duplicate must fail");
-        assert_eq!(
-            dup,
-            RegistryError::DuplicateToolName("hunt.verify_resume_pdf")
-        );
+        assert_eq!(dup, RegistryError::DuplicateToolName("verify_resume_pdf"));
 
         let missing = registry
-            .get("hunt.nonexistent")
+            .get("nonexistent_tool")
             .expect_err("unknown tool must fail");
         assert_eq!(
             missing,
-            RegistryError::UnknownTool("hunt.nonexistent".to_owned())
+            RegistryError::UnknownTool("nonexistent_tool".to_owned())
         );
     }
 }
