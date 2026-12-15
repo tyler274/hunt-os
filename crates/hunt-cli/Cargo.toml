@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 hunt-ats = { workspace = true }
+hunt-comms = { workspace = true }
 hunt-domain = { workspace = true }
 hunt-store = { workspace = true }
 thiserror = { workspace = true }

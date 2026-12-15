@@ -197,8 +197,21 @@ name = "hunt-cli"
 version = "0.1.0"
 dependencies = [
  "hunt-ats",
+ "hunt-comms",
  "hunt-domain",
  "hunt-store",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "hunt-comms"
+version = "0.1.0"
+dependencies = [
+ "hunt-ats",
+ "hunt-domain",
+ "hunt-store",
+ "serde",
  "serde_json",
  "thiserror",
 ]

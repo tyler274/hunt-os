@@ -1,0 +1,454 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use hunt_domain::{CommunicationChannel, EmailEvent, RecruiterChannel};
+use serde::{Deserialize, Serialize};
+
+const LINKEDIN_DOMAIN: &str = "linkedin.com";
+const LINKEDIN_INMAIL_LOCAL: &str = "inmail-hit-reply";
+const LINKEDIN_MESSAGES_LOCAL: &str = "messages-noreply";
+const LINKEDIN_DIGEST_LOCAL: &str = "messaging-digest-noreply";
+
+/// Sanitized inbound message normalized from Gmail, IMAP, or LinkedIn notifications.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawInboundMessage {
+    pub message_id: String,
+    pub from_address: String,
+    pub reply_to: Option<String>,
+    pub subject: String,
+    pub snippet: String,
+    pub body_text: String,
+    pub received_at: String,
+    pub received_at_epoch: u64,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Deterministic classification output for an inbound email or LinkedIn notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifiedMessage {
+    pub event: EmailEvent,
+    pub channel: CommunicationChannel,
+    pub company_hint: Option<String>,
+    pub req_id_hint: Option<String>,
+    pub reply_to_address: Option<String>,
+    pub counterpart_label: String,
+    pub is_recruiter_thread: bool,
+}
+
+/// Classifies a sanitized inbound message into a typed `EmailEvent`, `CommunicationChannel`,
+/// company/req hints, and recruiter-thread routing metadata.
+pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
+    let combined = format!("{} {} {}", raw.subject, raw.snippet, raw.body_text);
+    let combined_lower = combined.to_ascii_lowercase();
+    let subject_lower = raw.subject.to_ascii_lowercase();
+
+    let (from_local, from_domain) = split_email_parts(&raw.from_address);
+    let reply_addr = raw
+        .reply_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            header_ci(&raw.headers, "reply-to")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned);
+    let (reply_local, reply_domain) = reply_addr
+        .as_deref()
+        .map(split_email_parts)
+        .unwrap_or_default();
+
+    let is_linkedin = is_domain(&from_domain, LINKEDIN_DOMAIN)
+        || is_domain(&reply_domain, LINKEDIN_DOMAIN)
+        || header_ci(&raw.headers, "x-linkedin-class").is_some();
+
+    let channel = if is_linkedin {
+        if from_local == LINKEDIN_INMAIL_LOCAL
+            || reply_local == LINKEDIN_INMAIL_LOCAL
+            || subject_lower.contains("inmail")
+        {
+            CommunicationChannel::LinkedInInMail
+        } else if from_local == LINKEDIN_MESSAGES_LOCAL
+            || from_local == LINKEDIN_DIGEST_LOCAL
+            || subject_lower.contains("sent you a message")
+            || subject_lower.contains("new message")
+            || header_ci(&raw.headers, "x-linkedin-class")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("messaging"))
+        {
+            CommunicationChannel::LinkedInChat
+        } else {
+            CommunicationChannel::LinkedInInMail
+        }
+    } else {
+        CommunicationChannel::Email
+    };
+
+    let req_id_hint = extract_req_id(&combined);
+    let company_hint = extract_company_hint(raw, &from_domain);
+    let counterpart_label = extract_counterpart_label(raw, &company_hint);
+
+    // 1. Greenhouse / ATS 8-character alphanumeric verification code
+    if let Some(code) = extract_verification_code(&combined, &combined_lower) {
+        return ClassifiedMessage {
+            event: EmailEvent::VerificationCode {
+                code,
+                received_at_epoch: raw.received_at_epoch,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: false,
+        };
+    }
+
+    // 2. LinkedIn InMail / Chat recruiter outreach
+    if is_linkedin {
+        let summary = if raw.snippet.trim().is_empty() {
+            raw.subject.trim().to_owned()
+        } else {
+            raw.snippet.trim().to_owned()
+        };
+        let rec_channel =
+            if combined_lower.contains("agency") || combined_lower.contains("search firm") {
+                RecruiterChannel::AgencyOutreach
+            } else {
+                RecruiterChannel::InternalRecruiter
+            };
+        return ClassifiedMessage {
+            event: EmailEvent::RecruiterOutreach {
+                channel: rec_channel,
+                summary,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr.or_else(|| Some(raw.from_address.trim().to_owned())),
+            counterpart_label,
+            is_recruiter_thread: true,
+        };
+    }
+
+    // 3. Interview invites (Ashby scheduler, Zoom, Calendly, Meet, recruiter/technical screen)
+    if is_interview_invite(&combined_lower) {
+        let stage = infer_interview_stage(&combined_lower);
+        return ClassifiedMessage {
+            event: EmailEvent::InterviewInvite {
+                stage,
+                scheduled_at: None,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: true,
+        };
+    }
+
+    // 4. Assessments / Take-homes
+    if is_assessment(&combined_lower) {
+        let provider = infer_assessment_provider(&combined_lower);
+        return ClassifiedMessage {
+            event: EmailEvent::Assessment {
+                provider,
+                due_date: None,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: false,
+        };
+    }
+
+    // 5. Workday requisition closure
+    if is_req_closed(&combined_lower) {
+        return ClassifiedMessage {
+            event: EmailEvent::ReqClosed,
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: false,
+        };
+    }
+
+    // 6. Rejections
+    if is_rejection(&combined_lower) {
+        return ClassifiedMessage {
+            event: EmailEvent::Rejection {
+                reason: Some(raw.subject.trim().to_owned()),
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: false,
+        };
+    }
+
+    // 7. ATS Submission Receipts
+    if is_submission_receipt(&combined_lower) {
+        return ClassifiedMessage {
+            event: EmailEvent::SubmissionReceipt {
+                confirmation_id: req_id_hint.clone(),
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            counterpart_label,
+            is_recruiter_thread: false,
+        };
+    }
+
+    // 8. Default: recruiter outreach thread over email
+    let rec_channel = if combined_lower.contains("agency") || combined_lower.contains("search firm")
+    {
+        RecruiterChannel::AgencyOutreach
+    } else if combined_lower.contains("referral") {
+        RecruiterChannel::EmployeeReferral
+    } else {
+        RecruiterChannel::InternalRecruiter
+    };
+    let summary = if raw.snippet.trim().is_empty() {
+        raw.subject.trim().to_owned()
+    } else {
+        raw.snippet.trim().to_owned()
+    };
+    ClassifiedMessage {
+        event: EmailEvent::RecruiterOutreach {
+            channel: rec_channel,
+            summary,
+        },
+        channel,
+        company_hint,
+        req_id_hint,
+        reply_to_address: reply_addr.or_else(|| Some(raw.from_address.trim().to_owned())),
+        counterpart_label,
+        is_recruiter_thread: true,
+    }
+}
+
+fn split_email_parts(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    let candidate = if let (Some(start), Some(end)) = (trimmed.find('<'), trimmed.rfind('>')) {
+        if start < end {
+            &trimmed[start + 1..end]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    match candidate.split_once('@') {
+        Some((local, domain)) => (
+            local.trim().to_ascii_lowercase(),
+            domain.trim().to_ascii_lowercase(),
+        ),
+        None => (candidate.to_ascii_lowercase(), String::new()),
+    }
+}
+
+fn is_domain(domain: &str, target: &str) -> bool {
+    domain == target || domain.ends_with(&format!(".{target}"))
+}
+
+fn header_ci<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn extract_verification_code(combined: &str, combined_lower: &str) -> Option<String> {
+    let is_code_email = combined_lower.contains("security code")
+        || combined_lower.contains("verification code")
+        || combined_lower.contains("enter the code")
+        || combined_lower.contains("confirm your application");
+    if !is_code_email {
+        return None;
+    }
+
+    for token in combined.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if cleaned.len() == 8
+            && cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
+            && cleaned.bytes().any(|b| b.is_ascii_alphabetic())
+            && cleaned.bytes().any(|b| b.is_ascii_digit())
+        {
+            return Some(cleaned.to_owned());
+        }
+    }
+    None
+}
+
+fn is_interview_invite(lower: &str) -> bool {
+    lower.contains("you.ashbyhq.com")
+        || lower.contains("calendly.com")
+        || lower.contains("zoom.us")
+        || lower.contains("meet.google.com")
+        || lower.contains("interview invitation")
+        || lower.contains("invite you to interview")
+        || lower.contains("schedule your interview")
+        || lower.contains("recruiter screen")
+        || lower.contains("technical screen")
+        || lower.contains("book a time for your interview")
+}
+
+fn infer_interview_stage(lower: &str) -> String {
+    if lower.contains("technical screen") {
+        "Technical Screen".to_owned()
+    } else if lower.contains("onsite") || lower.contains("virtual loop") {
+        "Onsite Loop".to_owned()
+    } else if lower.contains("hiring manager") {
+        "Hiring Manager Screen".to_owned()
+    } else {
+        "Recruiter Screen".to_owned()
+    }
+}
+
+fn is_assessment(lower: &str) -> bool {
+    lower.contains("hackerrank")
+        || lower.contains("codesignal")
+        || lower.contains("codility")
+        || lower.contains("take-home")
+        || lower.contains("coding assessment")
+        || lower.contains("technical assessment")
+}
+
+fn infer_assessment_provider(lower: &str) -> String {
+    if lower.contains("codesignal") {
+        "CodeSignal".to_owned()
+    } else if lower.contains("hackerrank") {
+        "HackerRank".to_owned()
+    } else if lower.contains("codility") {
+        "Codility".to_owned()
+    } else {
+        "Take-Home".to_owned()
+    }
+}
+
+fn is_req_closed(lower: &str) -> bool {
+    lower.contains("requisition has been closed")
+        || lower.contains("requisition closed")
+        || lower.contains("position has been closed")
+        || lower.contains("no longer accepting applications")
+        || lower.contains("role has been closed")
+}
+
+fn is_rejection(lower: &str) -> bool {
+    lower.contains("not moving forward")
+        || lower.contains("will not be moving forward")
+        || lower.contains("decided to move forward with other candidates")
+        || lower.contains("pursue other candidates")
+        || lower.contains("unfortunately, we will not")
+        || lower.contains("unable to offer you")
+        || lower.contains("position has been filled")
+}
+
+fn is_submission_receipt(lower: &str) -> bool {
+    lower.contains("thank you for applying")
+        || lower.contains("thanks for applying")
+        || lower.contains("application received")
+        || lower.contains("we received your application")
+        || lower.contains("application has been submitted")
+        || lower.contains("application confirmation")
+}
+
+fn extract_req_id(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let cleaned =
+            token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        if cleaned.len() >= 6 && cleaned.len() <= 36 {
+            let upper = cleaned.to_ascii_uppercase();
+            if (upper.starts_with("JR") && upper[2..].bytes().all(|b| b.is_ascii_digit()))
+                || (upper.starts_with("REQ-") && upper.len() >= 6)
+                || (upper.starts_with("R-") && upper[2..].bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Some(cleaned.to_owned());
+            }
+        }
+    }
+    let markers = ["Req ID:", "Requisition ID:", "Job ID:", "Position ID:"];
+    for marker in markers {
+        if let Some(pos) = text.find(marker) {
+            let after = text[pos + marker.len()..].trim_start();
+            if let Some(tok) = after.split_whitespace().next() {
+                let cleaned =
+                    tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                if cleaned.len() >= 3 {
+                    return Some(cleaned.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_company_hint(raw: &RawInboundMessage, from_domain: &str) -> Option<String> {
+    if let Some(hdr) = header_ci(&raw.headers, "x-hunt-company") {
+        let trimmed = hdr.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+
+    for marker in [" at ", " with ", " from "] {
+        if let Some(pos) = raw.subject.find(marker) {
+            let rest = raw.subject[pos + marker.len()..].trim();
+            let candidate = rest
+                .split(['—', '-', '|', ':', '(', '!'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !candidate.is_empty() && candidate.len() <= 48 {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+
+    const GENERIC_DOMAINS: &[&str] = &[
+        "example.com",
+        "example.org",
+        "example.net",
+        "example.test",
+        "linkedin.com",
+        "greenhouse.io",
+        "ashbyhq.com",
+        "lever.co",
+        "myworkday.com",
+        "myworkdayjobs.com",
+        "smartrecruiters.com",
+    ];
+    if !from_domain.is_empty() && !GENERIC_DOMAINS.iter().any(|g| is_domain(from_domain, g)) {
+        if let Some(first_label) = from_domain.split('.').next() {
+            if !first_label.is_empty() {
+                return Some(first_label.to_owned());
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_counterpart_label(raw: &RawInboundMessage, company_hint: &Option<String>) -> String {
+    if let Some(display) = raw.from_address.split('<').next() {
+        let cleaned = display.trim().trim_matches('"');
+        if !cleaned.is_empty() && !cleaned.contains('@') {
+            return cleaned.to_owned();
+        }
+    }
+    if let Some(company) = company_hint {
+        return format!("{company} Recruiting");
+    }
+    "Recruiting Team".to_owned()
+}

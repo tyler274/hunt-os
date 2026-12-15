@@ -5,8 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CompanyPolicy, CompanySlug, EmailEvent, EmailEventRecord,
-    InterviewPack, Opportunity, OpportunityId, OpportunityKind, RecruiterChannel, RecruiterLock,
+    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
+    EmailEventRecord, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
+    RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
     RoleTrack, RollingCap, SubmittedVia,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -80,6 +81,34 @@ CREATE TABLE IF NOT EXISTS interview_packs (
 );
 "#;
 
+const MIGRATION_V2_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS recruiter_threads (
+    thread_id TEXT PRIMARY KEY,
+    company_slug TEXT NOT NULL,
+    opportunity_id TEXT,
+    channel TEXT NOT NULL,
+    counterpart_label TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recruiter_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES recruiter_threads(thread_id) ON DELETE CASCADE,
+    company_slug TEXT NOT NULL,
+    opportunity_id TEXT,
+    sender_label TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    subject TEXT,
+    body TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    approval_state_json TEXT NOT NULL,
+    seq INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recruiter_messages_thread_seq
+    ON recruiter_messages (thread_id, seq);
+"#;
+
 /// Local-first SQLite store for HuntOS opportunities, policies, email events, and interview packs.
 #[derive(Debug)]
 pub struct SqliteStore {
@@ -121,7 +150,49 @@ impl SqliteStore {
                 [],
             )
             .map_err(StoreError::Sqlite)?;
+
+        self.conn
+            .execute_batch(MIGRATION_V2_TABLES)
+            .map_err(StoreError::Sqlite)?;
+
+        if !self.table_has_column("email_events", "message_id")? {
+            self.conn
+                .execute("ALTER TABLE email_events ADD COLUMN message_id TEXT", [])
+                .map_err(StoreError::Sqlite)?;
+        }
+        self.conn
+            .execute(
+                r#"
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_email_events_message_id
+                    ON email_events (message_id)
+                    WHERE message_id IS NOT NULL AND message_id <> ''
+                "#,
+                [],
+            )
+            .map_err(StoreError::Sqlite)?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (2)",
+                [],
+            )
+            .map_err(StoreError::Sqlite)?;
         Ok(())
+    }
+
+    fn table_has_column(&self, table: &str, column: &str) -> Result<bool, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(StoreError::Sqlite)?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(StoreError::Sqlite)?;
+        for name in names {
+            if name.map_err(StoreError::Sqlite)? == column {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns the highest applied migration version.
@@ -451,6 +522,368 @@ impl SqliteStore {
             )
             .map_err(StoreError::Sqlite)?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Returns `true` if an inbound email with `message_id` has already been ingested.
+    pub fn has_email_message_id(&self, message_id: &str) -> Result<bool, StoreError> {
+        let trimmed = message_id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM email_events WHERE message_id = ?1 LIMIT 1",
+                params![trimmed],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+        Ok(exists.is_some())
+    }
+
+    /// Persists an inbound email reconciliation event deduplicated by `message_id`.
+    /// Returns `Ok(None)` without mutating the database when `message_id` was already ingested.
+    pub fn record_email_event_dedup(
+        &mut self,
+        message_id: &str,
+        record: &EmailEventRecord,
+    ) -> Result<Option<i64>, StoreError> {
+        let trimmed = message_id.trim();
+        if !trimmed.is_empty() && self.has_email_message_id(trimmed)? {
+            return Ok(None);
+        }
+        let payload_json = serde_json::to_string(&record.event).map_err(StoreError::Json)?;
+        let received_i64 = i64::try_from(record.received_at_epoch).unwrap_or(i64::MAX);
+        let msg_id_opt = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO email_events (opportunity_id, company_slug, received_at_epoch, event_kind, payload_json, message_id)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                params![
+                    record.opportunity_id.as_ref().map(OpportunityId::as_str),
+                    record.company_slug.as_str(),
+                    received_i64,
+                    record.event.kind_str(),
+                    &payload_json,
+                    msg_id_opt,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+        Ok(Some(self.conn.last_insert_rowid()))
+    }
+
+    /// Transitions an opportunity's lifecycle status while guaranteeing its original `applied_date`
+    /// is never cleared or mutated (preserving historical daily submission velocity).
+    pub fn reconcile_opportunity_status_preserving_applied_date(
+        &mut self,
+        opp_id: &OpportunityId,
+        next_status: ApplicationStatus,
+        note_suffix: Option<&str>,
+    ) -> Result<Opportunity, StoreError> {
+        let mut opp = self.get_opportunity(opp_id)?;
+        let original_applied_date = opp.applied_date.clone();
+        opp.status = next_status;
+        if let Some(suffix) = note_suffix.map(str::trim).filter(|s| !s.is_empty()) {
+            if !opp.notes.contains(suffix) {
+                if opp.notes.is_empty() {
+                    opp.notes = suffix.to_owned();
+                } else {
+                    opp.notes.push_str(" | ");
+                    opp.notes.push_str(suffix);
+                }
+            }
+        }
+        opp.applied_date = original_applied_date;
+        self.upsert_opportunity(&opp)?;
+        Ok(opp)
+    }
+
+    /// Inserts or updates a unified recruiter thread and its messages in SQLite.
+    pub fn upsert_recruiter_thread(&mut self, thread: &RecruiterThread) -> Result<(), StoreError> {
+        let channel_str = serde_json::to_string(&thread.channel).map_err(StoreError::Json)?;
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO recruiter_threads (
+                    thread_id, company_slug, opportunity_id, channel, counterpart_label
+                ) VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    company_slug = excluded.company_slug,
+                    opportunity_id = COALESCE(excluded.opportunity_id, recruiter_threads.opportunity_id),
+                    channel = excluded.channel,
+                    counterpart_label = excluded.counterpart_label
+                "#,
+                params![
+                    &thread.thread_id,
+                    thread.company_slug.as_str(),
+                    thread.opportunity_id.as_ref().map(OpportunityId::as_str),
+                    &channel_str,
+                    &thread.counterpart_label,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        for msg in &thread.messages {
+            self.append_recruiter_message(&thread.thread_id, msg)?;
+        }
+        Ok(())
+    }
+
+    /// Appends or updates a message inside an existing recruiter thread.
+    pub fn append_recruiter_message(
+        &mut self,
+        thread_id: &str,
+        msg: &RecruiterMessage,
+    ) -> Result<(), StoreError> {
+        let thread_exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT thread_id FROM recruiter_threads WHERE thread_id = ?1",
+                params![thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+        if thread_exists.is_none() {
+            return Err(StoreError::ThreadNotFound(thread_id.to_owned()));
+        }
+
+        let existing_seq: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT seq FROM recruiter_messages WHERE id = ?1",
+                params![&msg.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+
+        let seq = match existing_seq {
+            Some(s) => s,
+            None => self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM recruiter_messages WHERE thread_id = ?1",
+                    params![thread_id],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Sqlite)?,
+        };
+
+        let channel_json = serde_json::to_string(&msg.channel).map_err(StoreError::Json)?;
+        let direction_json = serde_json::to_string(&msg.direction).map_err(StoreError::Json)?;
+        let approval_json = serde_json::to_string(&msg.approval_state).map_err(StoreError::Json)?;
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO recruiter_messages (
+                    id, thread_id, company_slug, opportunity_id, sender_label,
+                    channel, direction, subject, body, timestamp, approval_state_json, seq
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                ON CONFLICT(id) DO UPDATE SET
+                    company_slug = excluded.company_slug,
+                    opportunity_id = excluded.opportunity_id,
+                    sender_label = excluded.sender_label,
+                    channel = excluded.channel,
+                    direction = excluded.direction,
+                    subject = excluded.subject,
+                    body = excluded.body,
+                    timestamp = excluded.timestamp,
+                    approval_state_json = excluded.approval_state_json
+                "#,
+                params![
+                    &msg.id,
+                    thread_id,
+                    msg.company_slug.as_str(),
+                    msg.opportunity_id.as_ref().map(OpportunityId::as_str),
+                    &msg.sender_label,
+                    &channel_json,
+                    &direction_json,
+                    msg.subject.as_deref(),
+                    &msg.body,
+                    &msg.timestamp,
+                    &approval_json,
+                    seq,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+        Ok(())
+    }
+
+    /// Updates the `ReplyApprovalState` of a persisted recruiter message.
+    pub fn update_recruiter_message_state(
+        &mut self,
+        thread_id: &str,
+        message_id: &str,
+        state: &ReplyApprovalState,
+    ) -> Result<(), StoreError> {
+        let approval_json = serde_json::to_string(state).map_err(StoreError::Json)?;
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE recruiter_messages SET approval_state_json = ?1 WHERE thread_id = ?2 AND id = ?3",
+                params![&approval_json, thread_id, message_id],
+            )
+            .map_err(StoreError::Sqlite)?;
+        if updated == 0 {
+            return Err(StoreError::MessageNotFound {
+                thread_id: thread_id.to_owned(),
+                message_id: message_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Fetches a unified recruiter thread and all its messages in chronological sequence order.
+    pub fn get_recruiter_thread(&self, thread_id: &str) -> Result<RecruiterThread, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                r#"
+                SELECT thread_id, company_slug, opportunity_id, channel, counterpart_label
+                FROM recruiter_threads
+                WHERE thread_id = ?1
+                "#,
+                params![thread_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)?;
+
+        let Some((tid, comp_str, opp_opt, channel_json, counterpart_label)) = row else {
+            return Err(StoreError::ThreadNotFound(thread_id.to_owned()));
+        };
+
+        let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
+        let opportunity_id = match opp_opt {
+            Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
+            None => None,
+        };
+        let channel: CommunicationChannel =
+            serde_json::from_str(&channel_json).map_err(StoreError::Json)?;
+        let messages = self.list_messages_for_thread(&tid)?;
+
+        Ok(RecruiterThread {
+            thread_id: tid,
+            company_slug,
+            opportunity_id,
+            channel,
+            counterpart_label,
+            messages,
+        })
+    }
+
+    /// Lists all persisted recruiter threads across Email and LinkedIn channels.
+    pub fn list_recruiter_threads(&self) -> Result<Vec<RecruiterThread>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT thread_id FROM recruiter_threads ORDER BY company_slug ASC, thread_id ASC",
+            )
+            .map_err(StoreError::Sqlite)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(StoreError::Sqlite)?;
+
+        let mut threads = Vec::new();
+        for id_res in ids {
+            let tid = id_res.map_err(StoreError::Sqlite)?;
+            threads.push(self.get_recruiter_thread(&tid)?);
+        }
+        Ok(threads)
+    }
+
+    fn list_messages_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<RecruiterMessage>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT id, company_slug, opportunity_id, sender_label, channel, direction,
+                       subject, body, timestamp, approval_state_json
+                FROM recruiter_messages
+                WHERE thread_id = ?1
+                ORDER BY seq ASC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+
+        let rows = stmt
+            .query_map(params![thread_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut messages = Vec::new();
+        for item in rows {
+            let (
+                id,
+                comp_str,
+                opp_opt,
+                sender_label,
+                channel_json,
+                direction_json,
+                subject,
+                body,
+                timestamp,
+                approval_json,
+            ) = item.map_err(StoreError::Sqlite)?;
+
+            let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
+            let opportunity_id = match opp_opt {
+                Some(raw) => Some(OpportunityId::parse(raw).map_err(StoreError::Domain)?),
+                None => None,
+            };
+            let channel: CommunicationChannel =
+                serde_json::from_str(&channel_json).map_err(StoreError::Json)?;
+            let direction: MessageDirection =
+                serde_json::from_str(&direction_json).map_err(StoreError::Json)?;
+            let approval_state: ReplyApprovalState =
+                serde_json::from_str(&approval_json).map_err(StoreError::Json)?;
+
+            messages.push(RecruiterMessage {
+                id,
+                company_slug,
+                opportunity_id,
+                sender_label,
+                channel,
+                direction,
+                subject,
+                body,
+                timestamp,
+                approval_state,
+            });
+        }
+        Ok(messages)
     }
 
     pub fn list_email_events(
