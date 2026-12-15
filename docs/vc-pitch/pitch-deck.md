@@ -1,13 +1,15 @@
-# HuntOS — Seed Pitch Deck
+# HuntOS — Reignbow Arbiter · Seed Pitch Deck
 
-> **The Local-First Autonomous Operating System for Full-Time Job Hunts & Independent B2B Engineering Consulting**
+> **The Local-First Autonomous Operating System for Full-Time Job Hunts & Independent B2B Engineering Consulting**  
+> *Path of the Hunt — Precision targeting, zero spray-and-pray, celestial clarity.*
 
 ---
 
-## Slide 1 — HuntOS
+## Slide 1 — HuntOS (Reignbow Arbiter)
 
 **The Local-First Autonomous Operating System for Full-Time Job Hunts & Independent B2B Engineering Consulting**
 
+- **Path of the Hunt Philosophy**: Precision targeting over blind spam—every submission verified against a canonical Fact Graph and fail-closed policy engine
 - Built in `#![forbid(unsafe_code)]` Rust + Google Antigravity SDK
 - One unified pipeline for W-2 career transitions and $120–$250/hr independent B2B engineering studios
 - Zero cloud PII custody · Compiler-checked policy guardrails · Fact-grounded 1-page resume compilation

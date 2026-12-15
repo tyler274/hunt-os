@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="HuntOS WebCrypto Vault Shield">
+  <defs>
+    <linearGradient id="shieldFace" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#16223b"/>
+      <stop offset="50%" stop-color="#0c1324"/>
+      <stop offset="100%" stop-color="#070b14"/>
+    </linearGradient>
+    <linearGradient id="shieldGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="45%" stop-color="#f5c451"/>
+      <stop offset="100%" stop-color="#b47812"/>
+    </linearGradient>
+    <linearGradient id="shieldPrism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38e8ff"/>
+      <stop offset="35%" stop-color="#818cf8"/>
+      <stop offset="68%" stop-color="#e879f9"/>
+      <stop offset="100%" stop-color="#f5c451"/>
+    </linearGradient>
+    <linearGradient id="shieldCyan" x1="50%" y1="100%" x2="50%" y2="0%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#38e8ff"/>
+      <stop offset="100%" stop-color="#e0fcff"/>
+    </linearGradient>
+    <filter id="vaultGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer Cryptographic Halo -->
+  <circle cx="256" cy="256" r="228" fill="none" stroke="url(#shieldPrism)" stroke-opacity="0.25" stroke-width="2" stroke-dasharray="8 10"/>
+
+  <!-- Faceted Obsidian-and-Gold Hexagonal Shield -->
+  <polygon points="256,36 444,122 444,322 256,476 68,322 68,122" fill="url(#shieldFace)" stroke="url(#shieldGold)" stroke-width="10" stroke-linejoin="round"/>
+
+  <!-- Crystalline Facet Planes -->
+  <polygon points="256,36 444,122 256,256" fill="#1e2f52" opacity="0.45"/>
+  <polygon points="256,36 68,122 256,256" fill="#0f1a31" opacity="0.65"/>
+  <polygon points="256,476 444,322 256,256" fill="#060912" opacity="0.72"/>
+  <polygon points="256,476 68,322 256,256" fill="#121c33" opacity="0.5"/>
+
+  <!-- Iridescent Prism Inner Bevel -->
+  <polygon points="256,64 418,138 418,308 256,446 94,308 94,138" fill="none" stroke="url(#shieldPrism)" stroke-opacity="0.68" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Luminous Cyan-Gold Arrow-Key Core -->
+  <g filter="url(#vaultGlow)">
+    <circle cx="256" cy="238" r="58" fill="#070b14" stroke="url(#shieldGold)" stroke-width="5"/>
+    <path d="M 256 190 L 284 238 L 266 238 L 266 318 L 246 318 L 246 238 L 228 238 Z" fill="url(#shieldCyan)"/>
+    <circle cx="256" cy="242" r="10" fill="#f5c451"/>
+  </g>
+</svg>

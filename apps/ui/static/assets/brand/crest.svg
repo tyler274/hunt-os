@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="HuntOS Reignbow Arbiter Crest">
+  <defs>
+    <linearGradient id="crestGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="48%" stop-color="#f5c451"/>
+      <stop offset="100%" stop-color="#b47812"/>
+    </linearGradient>
+    <linearGradient id="crestCyan" x1="50%" y1="100%" x2="50%" y2="0%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#38e8ff"/>
+      <stop offset="100%" stop-color="#e0fcff"/>
+    </linearGradient>
+    <linearGradient id="crestPrism" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#38e8ff"/>
+      <stop offset="34%" stop-color="#818cf8"/>
+      <stop offset="68%" stop-color="#e879f9"/>
+      <stop offset="100%" stop-color="#f5c451"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Thin Prismatic Celestial Halo Arc -->
+  <path d="M 86 238 A 170 170 0 0 1 426 238" fill="none" stroke="url(#crestPrism)" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#f5c451" stroke-opacity="0.28" stroke-width="1.5" stroke-dasharray="4 10"/>
+
+  <!-- Cardinal Astrolabe Ticks -->
+  <g stroke="#f5c451" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round">
+    <line x1="256" y1="36" x2="256" y2="58"/>
+    <line x1="256" y1="454" x2="256" y2="476"/>
+    <line x1="36" y1="256" x2="58" y2="256"/>
+    <line x1="454" y1="256" x2="476" y2="256"/>
+  </g>
+
+  <!-- Symmetrical Vertical Gold Bow Limbs -->
+  <path d="M 92 318 C 122 248 164 218 228 206 L 242 226 C 184 238 148 266 118 326 Z" fill="url(#crestGold)"/>
+  <path d="M 420 318 C 390 248 348 218 284 206 L 270 226 C 328 238 364 266 394 326 Z" fill="url(#crestGold)"/>
+
+  <!-- Bowstring Tension V -->
+  <polyline points="104,316 256,368 408,316" fill="none" stroke="#f5c451" stroke-opacity="0.82" stroke-width="3.5" stroke-linejoin="round"/>
+
+  <!-- Central Geometric Lux-Arrow Monogram -->
+  <line x1="256" y1="416" x2="256" y2="112" stroke="url(#crestCyan)" stroke-width="10" stroke-linecap="round"/>
+  <polygon points="256,64 222,134 256,116 290,134" fill="url(#crestCyan)"/>
+  <polygon points="256,368 228,408 256,396 284,408" fill="#38e8ff" opacity="0.9"/>
+  <polygon points="256,214 238,242 256,270 274,242" fill="url(#crestGold)"/>
+</svg>

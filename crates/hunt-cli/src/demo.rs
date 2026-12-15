@@ -167,7 +167,7 @@ pub fn export_demo_bundle(
         DEMO_UPDATED_AT,
     )?;
 
-    let ui_assets_copied = copy_ui_assets(out_dir, ui_dir)?;
+    let ui_assets_copied = crate::copy_ui_bundle(out_dir, ui_dir)?;
 
     Ok(DemoExportSummary {
         out_dir: out_dir.to_path_buf(),
@@ -254,41 +254,6 @@ fn prepare_live_demo_config(opts: &DemoOptions) -> Result<LocalServerConfig, Cli
         interview_opportunity_id: DEMO_INTERVIEW_OPP_ID.to_owned(),
     });
     Ok(config)
-}
-
-fn copy_ui_assets(out_dir: &Path, ui_dir: Option<&Path>) -> Result<usize, CliError> {
-    let effective = match ui_dir {
-        Some(explicit) => {
-            if !explicit.is_dir() {
-                return Err(CliError::InvalidArgs(format!(
-                    "--ui-dir {} does not exist or is not a directory",
-                    explicit.display()
-                )));
-            }
-            Some(explicit.to_path_buf())
-        }
-        None => {
-            let default_ui = Path::new("apps/ui/static");
-            if default_ui.is_dir() {
-                Some(default_ui.to_path_buf())
-            } else {
-                None
-            }
-        }
-    };
-
-    let mut copied = 0_usize;
-    if let Some(src_dir) = effective {
-        for asset in ["index.html", "styles.css", "app.js"] {
-            let src = src_dir.join(asset);
-            if src.is_file() {
-                let dst = out_dir.join(asset);
-                fs::copy(&src, &dst).map_err(|source| CliError::ReadFile { path: src, source })?;
-                copied += 1;
-            }
-        }
-    }
-    Ok(copied)
 }
 
 fn demo_fact_graph() -> FactGraph {

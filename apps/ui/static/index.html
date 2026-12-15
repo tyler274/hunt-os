@@ -3,22 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HuntOS — Job Search Telemetry &amp; Encrypted Vault</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'">
+  <title>HuntOS — Reignbow Arbiter · Path of the Hunt</title>
   <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f17'/%3E%3Cpath d='M5 18h5l3-8 4 13 3-8h7' fill='none' stroke='%2310b981' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="./assets/brand/favicon.svg">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <header class="topbar">
+    <div class="prism-hairline" aria-hidden="true"></div>
+    <div class="topbar-hero-scrim" aria-hidden="true"></div>
     <div class="container topbar-inner">
       <div class="brand">
-        <div class="brand-row">
-          <span class="beacon" aria-hidden="true"></span>
-          <h1>HuntOS</h1>
-          <span id="last-updated" class="pill tabular">Loading…</span>
-          <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
+        <div class="brand-lockup">
+          <img class="brand-mark" src="./assets/brand/logo-mark.svg" alt="HuntOS Reignbow Arbiter mark" width="42" height="42">
+          <div>
+            <div class="brand-row">
+              <h1>Hunt<span class="brand-accent">OS</span></h1>
+              <span class="arbiter-badge">Reignbow Arbiter · Path of the Hunt</span>
+              <span id="last-updated" class="pill tabular">Loading…</span>
+              <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
+            </div>
+            <p id="campaign-subtitle" class="subtitle">Local-First Job Search Operating System</p>
+          </div>
         </div>
-        <p id="campaign-subtitle" class="subtitle">Local-First Job Search Operating System</p>
       </div>
 
       <div class="topbar-actions">
@@ -296,9 +304,12 @@
     <section id="panel-vault" class="tab-panel hidden">
       <div class="card vault-card">
         <div class="card-head">
-          <div>
-            <h2>Encrypted Sync Vault (WebCrypto AES-256-GCM)</h2>
-            <p class="card-desc">Decrypts <code>./data/encrypted-vault.json</code> locally in browser memory via PBKDF2-SHA256 + AES-256-GCM — zero backend servers</p>
+          <div class="vault-title-lockup">
+            <img class="vault-shield-icon" src="./assets/brand/vault-shield.svg" alt="HuntOS WebCrypto Vault Shield" width="54" height="54">
+            <div>
+              <h2>Encrypted Sync Vault (WebCrypto AES-256-GCM)</h2>
+              <p class="card-desc">Decrypts <code>./data/encrypted-vault.json</code> locally in browser memory via PBKDF2-SHA256 + AES-256-GCM — zero backend servers</p>
+            </div>
           </div>
           <button id="vault-lock-btn" class="btn hidden" type="button">Lock Vault</button>
         </div>
@@ -340,7 +351,7 @@
   </main>
 
   <footer class="container footer">
-    <span>HuntOS · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
+    <span>HuntOS — Reignbow Arbiter · Path of the Hunt · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
     <span id="footer-meta" class="tabular"></span>
   </footer>
 

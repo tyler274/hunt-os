@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -605,26 +606,49 @@ fn hunt_cli_publish_pages_bundles_ui_and_decryptable_encrypted_vault() {
     assert!(!tmp.path.join("should-not-write").exists());
 }
 
-fn tcp_http_request(addr: SocketAddr, request: &str) -> (u16, String) {
+fn tcp_http_request_raw(
+    addr: SocketAddr,
+    request: &str,
+) -> (u16, BTreeMap<String, String>, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).expect("connect loopback server");
     stream
         .write_all(request.as_bytes())
         .expect("write http request");
     stream.flush().expect("flush http request");
 
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).expect("read http response");
-    let (head, body) = raw
-        .split_once("\r\n\r\n")
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read http response");
+    let split_idx = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .expect("valid HTTP response framing");
-    let status_line = head.lines().next().expect("status line");
+    let head = std::str::from_utf8(&raw[..split_idx]).expect("utf8 HTTP headers");
+    let body = raw[split_idx + 4..].to_vec();
+
+    let mut lines = head.lines();
+    let status_line = lines.next().expect("status line");
     let status_code = status_line
         .split_whitespace()
         .nth(1)
         .expect("status code")
         .parse::<u16>()
         .expect("numeric status code");
-    (status_code, body.to_owned())
+
+    let mut headers = BTreeMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    (status_code, headers, body)
+}
+
+fn tcp_http_request(addr: SocketAddr, request: &str) -> (u16, String) {
+    let (status_code, _headers, body) = tcp_http_request_raw(addr, request);
+    (
+        status_code,
+        String::from_utf8(body).expect("utf8 HTTP response body"),
+    )
 }
 
 #[test]
@@ -1310,4 +1334,273 @@ fn hunt_demo_live_server_serves_demo_endpoints_vault_and_live_policy_blocks() {
         .contains("rolling cap"));
 
     handle.shutdown();
+}
+
+#[test]
+fn hunt_serve_nested_brand_assets_mime_types_headers_and_traversal_defense() {
+    let tmp = TempDirGuard::new("hunt-cli-brand-assets");
+    let db_path = tmp.path.join("hunt.db");
+    let ui_dir = tmp.path.join("ui");
+    let brand_dir = ui_dir.join("assets").join("brand");
+    fs::create_dir_all(&brand_dir).expect("create nested brand dir");
+
+    let svg_bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>"#;
+    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let jpg_bytes: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    let ico_bytes: &[u8] = &[0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
+    let json_bytes = br#"{"brand":"HuntOS"}"#;
+
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><title>HuntOS</title>",
+    )
+    .expect("index");
+    fs::write(ui_dir.join("styles.css"), "body { background: #070b14; }").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('reignbow');").expect("js");
+    fs::write(ui_dir.join("favicon.ico"), ico_bytes).expect("ico");
+    fs::write(brand_dir.join("logo-mark.svg"), svg_bytes).expect("svg");
+    fs::write(brand_dir.join("hunt-os-icon.png"), png_bytes).expect("png");
+    fs::write(brand_dir.join("hunt-os-hero.jpg"), jpg_bytes).expect("jpg");
+    fs::write(brand_dir.join("hunt-os-hero.jpeg"), jpg_bytes).expect("jpeg");
+    fs::write(brand_dir.join("manifest.json"), json_bytes).expect("json");
+
+    // Host secret file outside `ui_dir` to prove traversal and symlinks cannot escape.
+    let outside_secret = tmp.path.join("outside-secret.txt");
+    fs::write(&outside_secret, "TOP-SECRET-HOST-SENTINEL").expect("secret");
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_secret, brand_dir.join("escape.svg"))
+        .expect("create escaping symlink");
+
+    let handle = start_local_server(LocalServerConfig::new(db_path, Some(ui_dir), 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    let expected_assets: [(&str, &str, &[u8]); 9] = [
+        (
+            "/",
+            "text/html; charset=utf-8",
+            b"<!doctype html><title>HuntOS</title>",
+        ),
+        (
+            "/styles.css",
+            "text/css; charset=utf-8",
+            b"body { background: #070b14; }",
+        ),
+        (
+            "/app.js",
+            "application/javascript; charset=utf-8",
+            b"console.log('reignbow');",
+        ),
+        ("/favicon.ico", "image/x-icon", ico_bytes),
+        (
+            "/assets/brand/logo-mark.svg",
+            "image/svg+xml; charset=utf-8",
+            svg_bytes,
+        ),
+        ("/assets/brand/hunt-os-icon.png", "image/png", png_bytes),
+        ("/assets/brand/hunt-os-hero.jpg", "image/jpeg", jpg_bytes),
+        ("/assets/brand/hunt-os-hero.jpeg", "image/jpeg", jpg_bytes),
+        (
+            "/assets/brand/manifest.json",
+            "application/json; charset=utf-8",
+            json_bytes,
+        ),
+    ];
+
+    for (path, expected_mime, expected_body) in expected_assets {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (status, headers, body) = tcp_http_request_raw(addr, &req);
+        assert_eq!(status, 200, "path={path}");
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some(expected_mime),
+            "path={path} headers={headers:?}"
+        );
+        assert_eq!(
+            headers.get("x-content-type-options").map(String::as_str),
+            Some("nosniff"),
+            "path={path} headers={headers:?}"
+        );
+        assert_eq!(
+            headers.get("cache-control").map(String::as_str),
+            Some("no-store"),
+            "path={path} headers={headers:?}"
+        );
+        assert_eq!(body.as_slice(), expected_body, "path={path}");
+    }
+
+    let blocked_paths = [
+        "/assets/../../Cargo.toml",
+        "/assets/%2e%2e/Cargo.toml",
+        "/assets/%2e%2e%2f%2e%2e%2fCargo.toml",
+        "/assets/brand/%2e%2e/%2e%2e/outside-secret.txt",
+        "/assets/brand/..%5c..%5coutside-secret.txt",
+        "/assets/brand/logo-mark.svg%00.png",
+        "//etc/hosts",
+        "/%2fetc/hosts",
+        "/assets/brand",
+    ];
+    for path in blocked_paths {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (status, headers, body) = tcp_http_request_raw(addr, &req);
+        assert!(
+            status == 403 || status == 404,
+            "traversal path {path} must fail closed, got {status}"
+        );
+        assert_eq!(
+            headers.get("x-content-type-options").map(String::as_str),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+        let body_text = String::from_utf8_lossy(&body);
+        assert!(
+            !body_text.contains("TOP-SECRET-HOST-SENTINEL") && !body_text.contains("[workspace]"),
+            "path {path} leaked host content: {body_text}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let (status, _headers, body) = tcp_http_request_raw(
+            addr,
+            "GET /assets/brand/escape.svg HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert_eq!(status, 403, "escaping symlink must fail closed with 403");
+        let body_text = String::from_utf8_lossy(&body);
+        assert!(!body_text.contains("TOP-SECRET-HOST-SENTINEL"));
+    }
+
+    handle.shutdown();
+}
+
+#[test]
+fn hunt_publish_pages_and_demo_export_recursively_copy_nested_brand_assets() {
+    let tmp = TempDirGuard::new("hunt-cli-recursive-assets");
+    let db_path = tmp.path.join("hunt.db");
+    let ui_dir = tmp.path.join("ui");
+    let brand_dir = ui_dir.join("assets").join("brand");
+    let nested_dir = brand_dir.join("sub");
+    fs::create_dir_all(&nested_dir).expect("create nested assets dirs");
+
+    let svg_bytes = br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10z"/></svg>"#;
+    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0xDE, 0xAD];
+    let jpg_bytes: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0xBE, 0xEF];
+    let nested_svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>"#;
+
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+    fs::write(ui_dir.join("styles.css"), "body{}").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('ok');").expect("js");
+    fs::write(brand_dir.join("logo-mark.svg"), svg_bytes).expect("svg");
+    fs::write(brand_dir.join("hunt-os-icon.png"), png_bytes).expect("png");
+    fs::write(brand_dir.join("hunt-os-hero.jpg"), jpg_bytes).expect("jpg");
+    fs::write(nested_dir.join("crest.svg"), nested_svg).expect("nested svg");
+
+    {
+        let _store = SqliteStore::open(&db_path).expect("init empty db");
+    }
+
+    // 1. hunt publish-pages recursively copies ui_dir/assets -> out/assets
+    let pages_out = tmp.path.join("pages-dist");
+    let publish = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--out",
+            pages_out.to_str().expect("utf8 pages out"),
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+        ])
+        .output()
+        .expect("run hunt publish-pages");
+    assert!(
+        publish.status.success(),
+        "publish-pages failed: {}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    let publish_stdout = String::from_utf8_lossy(&publish.stdout);
+    assert!(
+        publish_stdout.contains("ui_assets_copied=7"),
+        "stdout: {publish_stdout}"
+    );
+    assert_eq!(
+        fs::read(pages_out.join("assets/brand/logo-mark.svg")).expect("read copied svg"),
+        svg_bytes
+    );
+    assert_eq!(
+        fs::read(pages_out.join("assets/brand/hunt-os-icon.png")).expect("read copied png"),
+        png_bytes
+    );
+    assert_eq!(
+        fs::read(pages_out.join("assets/brand/hunt-os-hero.jpg")).expect("read copied jpg"),
+        jpg_bytes
+    );
+    assert_eq!(
+        fs::read(pages_out.join("assets/brand/sub/crest.svg")).expect("read nested svg"),
+        nested_svg
+    );
+
+    // 2. hunt demo --export-only recursively copies ui_dir/assets -> out/assets
+    let demo_out = tmp.path.join("demo-dist");
+    let demo = hunt_bin()
+        .args([
+            "demo",
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+            "--export-only",
+            demo_out.to_str().expect("utf8 demo out"),
+        ])
+        .output()
+        .expect("run hunt demo --export-only");
+    assert!(
+        demo.status.success(),
+        "hunt demo --export-only failed: {}",
+        String::from_utf8_lossy(&demo.stderr)
+    );
+    assert_eq!(
+        fs::read(demo_out.join("assets/brand/logo-mark.svg")).expect("read demo svg"),
+        svg_bytes
+    );
+    assert_eq!(
+        fs::read(demo_out.join("assets/brand/hunt-os-icon.png")).expect("read demo png"),
+        png_bytes
+    );
+    assert_eq!(
+        fs::read(demo_out.join("assets/brand/hunt-os-hero.jpg")).expect("read demo jpg"),
+        jpg_bytes
+    );
+    assert_eq!(
+        fs::read(demo_out.join("assets/brand/sub/crest.svg")).expect("read demo nested svg"),
+        nested_svg
+    );
+
+    // 3. Fail-closed refusal on symlinked asset during recursive export
+    #[cfg(unix)]
+    {
+        let secret = tmp.path.join("host-secret.txt");
+        fs::write(&secret, "NEVER-EXPORT-ME").expect("secret");
+        std::os::unix::fs::symlink(&secret, brand_dir.join("leak.svg")).expect("symlink");
+
+        let blocked_out = tmp.path.join("blocked-demo-dist");
+        let blocked = hunt_bin()
+            .args([
+                "demo",
+                "--ui-dir",
+                ui_dir.to_str().expect("utf8 ui"),
+                "--export-only",
+                blocked_out.to_str().expect("utf8 blocked out"),
+            ])
+            .output()
+            .expect("run demo export with symlink");
+        assert_eq!(
+            blocked.status.code(),
+            Some(1),
+            "symlinked asset must fail closed"
+        );
+        assert!(!blocked_out.join("assets/brand/leak.svg").exists());
+    }
 }
