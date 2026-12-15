@@ -2567,6 +2567,199 @@ td.col-action { text-align: right; white-space: nowrap; }
   font-size: 12px;
 }
 
+/* Global Hybrid Full-Text + Vector Search Palette (Cmd/Ctrl+K) */
+.global-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(56, 232, 255, 0.34);
+  background: var(--surface-alt);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.global-search-trigger:hover {
+  border-color: var(--c-gold);
+  background: var(--hover);
+}
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.global-search-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(4, 7, 15, 0.74);
+  backdrop-filter: blur(6px);
+}
+
+.global-search-modal {
+  position: fixed;
+  top: 10vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(740px, calc(100vw - 24px));
+  max-height: 78vh;
+  z-index: 95;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(56, 232, 255, 0.42);
+  background: var(--surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(245, 196, 81, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.gsearch-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(90deg, rgba(56, 232, 255, 0.06), rgba(245, 196, 81, 0.05));
+}
+
+.gsearch-icon {
+  font-size: 18px;
+  color: var(--c-cyan);
+  line-height: 1;
+}
+
+.gsearch-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  outline: none;
+}
+
+.gsearch-kinds {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+
+.gsearch-meta {
+  padding: 6px 14px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+.gsearch-results {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 120px;
+}
+
+.gsearch-hit {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.gsearch-hit:hover,
+.gsearch-hit.is-active {
+  border-color: var(--c-gold);
+  background: linear-gradient(90deg, rgba(245, 196, 81, 0.12), rgba(56, 232, 255, 0.08));
+}
+
+.gsearch-hit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gsearch-hit-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.gsearch-hit-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.gsearch-hit-snippet {
+  font-size: 12px;
+  color: var(--faint);
+  line-height: 1.4;
+}
+
+.gsearch-mode-hybrid {
+  background: linear-gradient(135deg, var(--c-cyan-soft), rgba(129, 140, 248, 0.22));
+  color: var(--c-cyan);
+  border: 1px solid rgba(56, 232, 255, 0.48);
+}
+
+.gsearch-mode-lexical {
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+  border: 1px solid rgba(245, 196, 81, 0.48);
+}
+
+.gsearch-mode-semantic {
+  background: rgba(129, 140, 248, 0.18);
+  color: var(--c-prior);
+  border: 1px solid rgba(129, 140, 248, 0.48);
+}
+
+.gsearch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+@media (max-width: 520px) {
+  .global-search-trigger .search-trigger-label,
+  .global-search-trigger .kbd-hint {
+    display: none;
+  }
+}
+
 /* B2B Contracts */
 .contracts-strip { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .contracts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }

@@ -130,7 +130,7 @@ has_wasm_target() {
 
 run_wasm_clippy() {
   if has_wasm_target; then
-    cargo clippy -p hunt-domain -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p hunt-domain -p hunt-search -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
   else
     echo "dev-check.sh: wasm32-unknown-unknown target not installed" >&2
     if [ "${HUNT_REQUIRE_WASM:-1}" = "1" ]; then

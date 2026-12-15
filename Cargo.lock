@@ -2014,6 +2014,7 @@ dependencies = [
  "hunt-comms",
  "hunt-desktop",
  "hunt-domain",
+ "hunt-search",
  "hunt-store",
  "serde_json",
  "thiserror 2.0.21",
@@ -2071,6 +2072,14 @@ dependencies = [
  "hunt-store",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hunt-search"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "thiserror 2.0.21",
 ]
 

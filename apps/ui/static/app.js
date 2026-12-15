@@ -111,6 +111,14 @@
     applyProfileOpen: false,
     applyProfileLoaded: false,
     applyCodeDrafts: new Map(),
+    globalSearchOpen: false,
+    globalSearchQuery: '',
+    globalSearchKind: 'all',
+    globalSearchHits: [],
+    globalSearchSelectedIdx: 0,
+    globalSearchDebounceTimer: null,
+    globalSearchAbortController: null,
+    globalSearchPrevFocus: null,
     practiceScreenshotOpen: false,
     swarmPendingPrompt: '',
     vaultEnvelopeChecked: false,
@@ -736,6 +744,362 @@
     } catch (_) {
     } finally {
       state.liveSyncInFlight = false;
+    }
+  }
+
+  // --- Global Hybrid Full-Text + Vector Search Command Palette (Cmd/Ctrl+K) -
+  const GLOBAL_SEARCH_KINDS = [
+    { key: 'all', label: 'All' },
+    { key: 'opportunity', label: 'Applications' },
+    { key: 'answer', label: 'Answer Vault' },
+    { key: 'b2b_lead', label: 'B2B Leads' },
+    { key: 'assessment', label: 'Deadlines' },
+    { key: 'thread', label: 'Threads' },
+    { key: 'practice', label: 'Practice Lab' },
+  ];
+
+  const GLOBAL_SEARCH_KIND_LABELS = {
+    opportunity: 'Application',
+    answer: 'Answer Vault',
+    b2b_lead: 'B2B Lead',
+    assessment: 'Deadline',
+    thread: 'Thread',
+    practice: 'Practice Lab',
+  };
+
+  const GLOBAL_SEARCH_MODE_META = {
+    hybrid: { label: 'Hybrid BM25+Vec', cls: 'gsearch-mode-hybrid' },
+    lexical: { label: 'Lexical', cls: 'gsearch-mode-lexical' },
+    semantic: { label: 'Semantic', cls: 'gsearch-mode-semantic' },
+  };
+
+  function openGlobalSearch() {
+    if (state.globalSearchOpen) return;
+    state.globalSearchPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.globalSearchOpen = true;
+    closeMobileDrawer();
+    $('global-search-backdrop')?.classList.remove('hidden');
+    $('global-search-modal')?.classList.remove('hidden');
+    document.body.classList.add('drawer-open');
+    renderGlobalSearchKinds();
+    const input = $('global-search-input');
+    if (input) {
+      input.value = state.globalSearchQuery;
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
+    }
+    executeGlobalSearch();
+  }
+
+  function closeGlobalSearch() {
+    if (!state.globalSearchOpen) return;
+    state.globalSearchOpen = false;
+    if (state.globalSearchDebounceTimer) {
+      clearTimeout(state.globalSearchDebounceTimer);
+      state.globalSearchDebounceTimer = null;
+    }
+    if (state.globalSearchAbortController) {
+      state.globalSearchAbortController.abort();
+      state.globalSearchAbortController = null;
+    }
+    $('global-search-backdrop')?.classList.add('hidden');
+    $('global-search-modal')?.classList.add('hidden');
+    document.body.classList.remove('drawer-open');
+    if (state.globalSearchPrevFocus && typeof state.globalSearchPrevFocus.focus === 'function') {
+      state.globalSearchPrevFocus.focus();
+    }
+    state.globalSearchPrevFocus = null;
+  }
+
+  function renderGlobalSearchKinds() {
+    const wrap = $('global-search-kinds');
+    if (!wrap) return;
+    wrap.replaceChildren();
+    for (const item of GLOBAL_SEARCH_KINDS) {
+      const btn = createEl(
+        'button',
+        `status-pill-btn${state.globalSearchKind === item.key ? ' is-active' : ''}`,
+        item.label
+      );
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', state.globalSearchKind === item.key ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        state.globalSearchKind = item.key;
+        state.globalSearchSelectedIdx = 0;
+        renderGlobalSearchKinds();
+        executeGlobalSearch();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  function scheduleGlobalSearch() {
+    if (state.globalSearchDebounceTimer) {
+      clearTimeout(state.globalSearchDebounceTimer);
+    }
+    state.globalSearchDebounceTimer = setTimeout(() => {
+      state.globalSearchDebounceTimer = null;
+      executeGlobalSearch();
+    }, 120);
+  }
+
+  function runStaticFallbackSearch(query, kind) {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const q = String(query || '').trim().toLowerCase();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const hits = [];
+
+    if (kind === 'all' || kind === 'opportunity') {
+      for (const app of state.applications) {
+        if (!app) continue;
+        const haystack = [app.company, app.role, app.reqId, app.track, app.ats, app.location, app.resume, app.notes, app.status]
+          .join(' ')
+          .toLowerCase();
+        let score = 0;
+        if (!tokens.length) {
+          score = app.status === 'interview' ? 3 : app.status === 'submitted' ? 2 : 1;
+        } else {
+          let matched = 0;
+          for (const tok of tokens) {
+            if (haystack.includes(tok)) matched += 1;
+          }
+          if (matched === 0) continue;
+          score = matched / tokens.length + (haystack.includes(q) ? 1 : 0);
+        }
+        hits.push({
+          id: app.id || `${app.company || ''}-${app.reqId || ''}`,
+          kind: 'opportunity',
+          title: `${app.company || 'Company'} — ${app.role || 'Role'}`,
+          subtitle: [app.track, app.ats, app.location].filter(Boolean).join(' · '),
+          tab: 'ledger',
+          score,
+          match_mode: 'lexical',
+          snippet: app.notes || app.resume || app.reqId || '',
+          badge: STATUS_META[app.status]?.label || app.status || '',
+        });
+      }
+    }
+
+    hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    const sliced = hits.slice(0, 20);
+    const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    return {
+      engine: 'Local Static Index',
+      took_ms: Number(elapsed.toFixed(1)),
+      total: hits.length,
+      hits: sliced,
+    };
+  }
+
+  async function executeGlobalSearch() {
+    const query = String(state.globalSearchQuery || '').trim();
+    const kind = state.globalSearchKind || 'all';
+    const metaEl = $('global-search-engine-meta');
+
+    if (state.mode !== 'local_live') {
+      const res = runStaticFallbackSearch(query, kind);
+      state.globalSearchHits = res.hits;
+      state.globalSearchSelectedIdx = 0;
+      if (metaEl) {
+        metaEl.textContent = `${res.engine} · ${res.took_ms}ms · ${res.total} match${res.total === 1 ? '' : 'es'}`;
+      }
+      renderGlobalSearchResults();
+      return;
+    }
+
+    if (state.globalSearchAbortController) {
+      state.globalSearchAbortController.abort();
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    state.globalSearchAbortController = controller;
+
+    if (metaEl) {
+      metaEl.textContent = query
+        ? `Searching HuntOS hybrid index for "${truncate(query, 36)}"…`
+        : 'Hybrid BM25 + Vector RRF · Showing recent & top entities…';
+    }
+
+    try {
+      const url = `/api/search?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&limit=20`;
+      const resp = await fetch(url, {
+        cache: 'no-cache',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (controller && controller.signal.aborted) return;
+
+      const hits = Array.isArray(data.hits) ? data.hits : [];
+      state.globalSearchHits = hits;
+      state.globalSearchSelectedIdx = 0;
+      const total = Number(data.total ?? hits.length);
+      const tookMs = data.took_ms !== undefined && data.took_ms !== null ? `${data.took_ms}ms` : '';
+      const engine = data.engine || 'BM25 + Vector RRF';
+      if (metaEl) {
+        metaEl.textContent = [engine, tookMs, `${total} match${total === 1 ? '' : 'es'}`].filter(Boolean).join(' · ');
+      }
+      renderGlobalSearchResults();
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      const fallback = runStaticFallbackSearch(query, kind);
+      state.globalSearchHits = fallback.hits;
+      state.globalSearchSelectedIdx = 0;
+      if (metaEl) {
+        metaEl.textContent = `Fallback Local Index · ${fallback.took_ms}ms · ${fallback.total} matches`;
+      }
+      renderGlobalSearchResults();
+    }
+  }
+
+  function renderGlobalSearchResults() {
+    const listEl = $('global-search-results');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const hits = Array.isArray(state.globalSearchHits) ? state.globalSearchHits : [];
+    if (!hits.length) {
+      listEl.appendChild(
+        createEl(
+          'div',
+          'vault-item',
+          state.globalSearchQuery
+            ? `No matches found for "${state.globalSearchQuery}" in this filter.`
+            : 'Type a company, skill, ATS question, B2B lead, or coding problem to search across HuntOS.'
+        )
+      );
+      return;
+    }
+
+    if (state.globalSearchSelectedIdx >= hits.length) state.globalSearchSelectedIdx = 0;
+    if (state.globalSearchSelectedIdx < 0) state.globalSearchSelectedIdx = hits.length - 1;
+
+    let activeEl = null;
+
+    hits.forEach((hit, idx) => {
+      const isSelected = idx === state.globalSearchSelectedIdx;
+      const row = createEl('button', `gsearch-hit${isSelected ? ' is-active' : ''}`);
+      row.type = 'button';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      row.addEventListener('mouseenter', () => {
+        if (state.globalSearchSelectedIdx !== idx) {
+          state.globalSearchSelectedIdx = idx;
+          listEl.querySelectorAll('.gsearch-hit').forEach((el, i) => {
+            el.classList.toggle('is-active', i === idx);
+            el.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+          });
+        }
+      });
+      row.addEventListener('click', () => jumpToGlobalSearchHit(hit));
+
+      const head = createEl('div', 'gsearch-hit-head');
+      const left = createEl('div', 'role-meta');
+      const kindKey = String(hit.kind || 'opportunity').toLowerCase();
+      left.appendChild(createEl('span', 'chip', GLOBAL_SEARCH_KIND_LABELS[kindKey] || kindKey));
+      if (hit.badge) left.appendChild(createEl('span', 'chip', hit.badge));
+      head.appendChild(left);
+
+      const modeKey = String(hit.match_mode || 'hybrid').toLowerCase();
+      const modeMeta = GLOBAL_SEARCH_MODE_META[modeKey] || GLOBAL_SEARCH_MODE_META.hybrid;
+      head.appendChild(createEl('span', `policy-badge ${modeMeta.cls}`, modeMeta.label));
+      row.appendChild(head);
+
+      row.appendChild(createEl('div', 'gsearch-hit-title', hit.title || hit.id || 'Result'));
+      if (hit.subtitle) {
+        row.appendChild(createEl('div', 'gsearch-hit-sub', hit.subtitle));
+      }
+      if (hit.snippet) {
+        row.appendChild(createEl('div', 'gsearch-hit-snippet', truncate(hit.snippet, 160)));
+      }
+
+      if (isSelected) activeEl = row;
+      listEl.appendChild(row);
+    });
+
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function jumpToGlobalSearchHit(hit) {
+    if (!hit || typeof hit !== 'object') return;
+    closeGlobalSearch();
+    const kind = String(hit.kind || '').toLowerCase();
+
+    if (kind === 'opportunity') {
+      const matched = state.applications.find((a) => a && a.id === hit.id);
+      const query = matched
+        ? (matched.reqId || matched.role || matched.company || '')
+        : String(hit.title || '').split('—')[0].trim();
+      state.filters = { search: query, status: 'all', track: '', ats: '', company: '' };
+      if ($('search-input')) $('search-input').value = query;
+      state.page = 1;
+      saveUiState();
+      switchTab('ledger');
+      renderAll();
+      return;
+    }
+
+    if (kind === 'answer') {
+      const matched = state.candidateAnswers.find((a) => a && a.id === hit.id);
+      const q = matched?.question_pattern || hit.title || '';
+      state.answersFilters = { search: q, category: 'all', status: 'all' };
+      if ($('answers-search')) $('answers-search').value = q;
+      if ($('answers-category-filter')) $('answers-category-filter').value = 'all';
+      if ($('answers-status-filter')) $('answers-status-filter').value = 'all';
+      saveUiState();
+      switchTab('answers');
+      renderAnswersView();
+      return;
+    }
+
+    if (kind === 'b2b_lead') {
+      const matched = state.b2bLeads.find((l) => l && l.id === hit.id);
+      const q = matched?.organization || hit.title || '';
+      state.b2bFilters = { search: q, vertical: 'all', stage: 'all' };
+      if ($('b2b-search')) $('b2b-search').value = q;
+      if ($('b2b-vertical-filter')) $('b2b-vertical-filter').value = 'all';
+      if ($('b2b-stage-filter')) $('b2b-stage-filter').value = 'all';
+      saveUiState();
+      switchTab('contracts');
+      renderB2bCrmSection();
+      return;
+    }
+
+    if (kind === 'assessment') {
+      switchTab('overview');
+      renderDeadlinesSection();
+      const sec = $('overview-deadlines-section');
+      if (sec) requestAnimationFrame(() => sec.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      return;
+    }
+
+    if (kind === 'thread') {
+      if (hit.id) state.selectedThreadId = hit.id;
+      saveUiState();
+      switchTab('threads');
+      renderThreadsView();
+      return;
+    }
+
+    if (kind === 'practice') {
+      state.practiceFilter = 'all';
+      if (hit.id) state.selectedPracticeId = hit.id;
+      state.practiceHintsOpen = false;
+      saveUiState();
+      switchTab('practice');
+      renderPracticeView();
+      if (hit.id) fetchPracticeAttempts(hit.id);
+      return;
+    }
+
+    if (hit.tab && VALID_TAB_SET.has(hit.tab)) {
+      switchTab(hit.tab);
     }
   }
 
@@ -7418,6 +7782,53 @@
     });
 
     $('apply-launch-btn').addEventListener('click', createAndLaunchApplyBatch);
+
+    // Global Hybrid Search Command Palette (Cmd/Ctrl+K)
+    $('global-search-trigger').addEventListener('click', openGlobalSearch);
+    $('global-search-close').addEventListener('click', closeGlobalSearch);
+    $('global-search-backdrop').addEventListener('click', closeGlobalSearch);
+
+    $('global-search-input').addEventListener('input', (e) => {
+      state.globalSearchQuery = e.target.value;
+      state.globalSearchSelectedIdx = 0;
+      scheduleGlobalSearch();
+    });
+
+    $('global-search-input').addEventListener('keydown', (e) => {
+      const hits = state.globalSearchHits || [];
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeGlobalSearch();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (hits.length) {
+          state.globalSearchSelectedIdx = (state.globalSearchSelectedIdx + 1) % hits.length;
+          renderGlobalSearchResults();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (hits.length) {
+          state.globalSearchSelectedIdx = (state.globalSearchSelectedIdx - 1 + hits.length) % hits.length;
+          renderGlobalSearchResults();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (hits[state.globalSearchSelectedIdx]) {
+          jumpToGlobalSearchHit(hits[state.globalSearchSelectedIdx]);
+        }
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (state.globalSearchOpen) closeGlobalSearch();
+        else openGlobalSearch();
+      } else if (e.key === 'Escape' && state.globalSearchOpen) {
+        e.preventDefault();
+        closeGlobalSearch();
+      }
+    });
 
     // Interactive Demo Tour Bar controls
     $('demo-dismiss-btn').addEventListener('click', () => {
