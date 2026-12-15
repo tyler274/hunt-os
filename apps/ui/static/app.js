@@ -1,0 +1,1050 @@
+(() => {
+  'use strict';
+
+  const PAGE_SIZE = 30;
+  const THEME_KEY = 'huntos-theme';
+
+  // Apply persisted theme immediately without inline scripts (CSP script-src 'self' safe).
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') {
+      document.documentElement.setAttribute('data-theme', saved);
+    }
+  } catch (_) {}
+
+  const STATUS_META = {
+    interview: { label: 'Interview', order: 0 },
+    submitted: { label: 'Submitted', order: 1 },
+    ready_to_submit: { label: 'Ready to Submit', order: 2 },
+    action_needed: { label: 'Action Needed', order: 3 },
+    already_applied_prior: { label: 'Prior Active', order: 4 },
+    queued: { label: 'Queued', order: 5 },
+    declined: { label: 'Declined', order: 6 },
+  };
+
+  const STATUS_ORDER = [
+    'interview',
+    'submitted',
+    'ready_to_submit',
+    'action_needed',
+    'already_applied_prior',
+    'queued',
+    'declined',
+  ];
+
+  const state = {
+    activeTab: 'overview',
+    meta: {
+      campaignName: 'Local-First Job Search Operating System',
+      updatedAt: '',
+      dailyGoal: 100,
+    },
+    applications: [],
+    stats: null,
+    vaultEnvelope: null,
+    vaultUnlockedData: null,
+    filters: {
+      search: '',
+      status: 'all',
+      track: '',
+      ats: '',
+      company: '',
+    },
+    sort: { key: 'appliedDate', dir: 'desc' },
+    page: 1,
+    showAll: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeUrl(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+  }
+
+  function truncate(text, max) {
+    const s = String(text ?? '');
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  }
+
+  function isContractB2B(app) {
+    return Boolean(app && app.kind && app.kind.kind === 'contract_b2b');
+  }
+
+  // --- Tooltip -------------------------------------------------------------
+  const tooltipEl = $('tooltip');
+
+  function showTooltip(ev, html) {
+    if (!tooltipEl) return;
+    tooltipEl.innerHTML = html;
+    tooltipEl.classList.remove('hidden');
+    moveTooltip(ev);
+  }
+
+  function moveTooltip(ev) {
+    if (!tooltipEl || tooltipEl.classList.contains('hidden')) return;
+    const rect = tooltipEl.getBoundingClientRect();
+    let x = ev.clientX + 12;
+    let y = ev.clientY + 12;
+    if (x + rect.width > window.innerWidth - 8) x = Math.max(8, ev.clientX - rect.width - 12);
+    if (y + rect.height > window.innerHeight - 8) y = Math.max(8, ev.clientY - rect.height - 12);
+    tooltipEl.style.left = `${x}px`;
+    tooltipEl.style.top = `${y}px`;
+  }
+
+  function hideTooltip() {
+    if (tooltipEl) tooltipEl.classList.add('hidden');
+  }
+
+  function bindTooltip(el, getHtml) {
+    el.addEventListener('mouseenter', (e) => showTooltip(e, getHtml()));
+    el.addEventListener('mousemove', moveTooltip);
+    el.addEventListener('mouseleave', hideTooltip);
+  }
+
+  // --- Stats Computation (Resilient Fallback) ------------------------------
+  function computeStats(apps, meta, pre) {
+    const dailyGoal = Number(pre?.totals?.dailyGoal || meta.dailyGoal || 100);
+    const statusCounts = {
+      interview: 0,
+      submitted: 0,
+      ready_to_submit: 0,
+      action_needed: 0,
+      already_applied_prior: 0,
+      queued: 0,
+      declined: 0,
+    };
+
+    const allCompanies = new Set();
+    const submittedCompanies = new Set();
+    const dateMap = new Map();
+    const compMap = new Map();
+    const trackMap = new Map();
+    const atsMap = new Map();
+    let fullTimeTotal = 0;
+    let contractB2BTotal = 0;
+
+    for (const app of apps) {
+      const st = STATUS_META[app.status] ? app.status : 'queued';
+      statusCounts[st] += 1;
+
+      if (isContractB2B(app)) contractB2BTotal += 1;
+      else fullTimeTotal += 1;
+
+      const isActiveSub = st === 'submitted' || st === 'interview';
+      const isCampaignDec = st === 'declined' && app.submittedVia !== 'prior' && Boolean(app.appliedDate);
+      const company = app.company || 'Unknown';
+      allCompanies.add(company);
+      if (isActiveSub) submittedCompanies.add(company);
+
+      if ((isActiveSub || isCampaignDec) && app.appliedDate) {
+        dateMap.set(app.appliedDate, (dateMap.get(app.appliedDate) || 0) + 1);
+      }
+
+      if (!compMap.has(company)) {
+        compMap.set(company, { company, interview: 0, submitted: 0, prior: 0, readyAction: 0, queued: 0, total: 0 });
+      }
+      const c = compMap.get(company);
+      c.total += 1;
+      if (st === 'interview') c.interview += 1;
+      else if (st === 'submitted') c.submitted += 1;
+      else if (st === 'already_applied_prior') c.prior += 1;
+      else if (st === 'ready_to_submit' || st === 'action_needed') c.readyAction += 1;
+      else if (st === 'queued') c.queued += 1;
+
+      const track = app.track || 'Other';
+      if (!trackMap.has(track)) trackMap.set(track, { track, submitted: 0, total: 0 });
+      const t = trackMap.get(track);
+      t.total += 1;
+      if (isActiveSub) t.submitted += 1;
+
+      const ats = app.ats || 'Custom';
+      if (!atsMap.has(ats)) {
+        atsMap.set(ats, { ats, autoSubmitted: 0, oneClickUser: 0, manualQueued: 0, total: 0 });
+      }
+      const a = atsMap.get(ats);
+      a.total += 1;
+      if (isActiveSub && app.submittedVia === 'agent_auto') a.autoSubmitted += 1;
+      else if (isActiveSub || st === 'ready_to_submit') a.oneClickUser += 1;
+      else a.manualQueued += 1;
+    }
+
+    const dates = Array.from(dateMap.keys()).sort();
+    let cum = 0;
+    const computedByDate = dates.map((date) => {
+      const submitted = dateMap.get(date) || 0;
+      cum += submitted;
+      return { date, submitted, cumulative: cum };
+    });
+
+    const todayDate =
+      pre?.totals?.todayDate ||
+      (dates.length ? dates[dates.length - 1] : (meta.updatedAt || '').slice(0, 10)) ||
+      new Date().toISOString().slice(0, 10);
+
+    const totals = {
+      all: apps.length,
+      interviews: statusCounts.interview,
+      submitted: statusCounts.submitted + statusCounts.interview,
+      submittedCampaign: cum || statusCounts.submitted + statusCounts.interview,
+      submittedToday: dateMap.get(todayDate) || 0,
+      readyToSubmit: statusCounts.ready_to_submit,
+      actionNeeded: statusCounts.action_needed,
+      alreadyAppliedPrior: statusCounts.already_applied_prior,
+      queued: statusCounts.queued,
+      declined: statusCounts.declined,
+      uniqueCompaniesTotal: allCompanies.size,
+      uniqueCompaniesSubmitted: submittedCompanies.size,
+      dailyGoal,
+      todayDate,
+      ...(pre?.totals || {}),
+    };
+
+    const byKind = pre?.byKind || {
+      fullTimeTotal,
+      contractB2bTotal: contractB2BTotal,
+    };
+
+    const byDate = Array.isArray(pre?.byDate) && pre.byDate.length ? pre.byDate : computedByDate;
+    const byCompany = Array.from(compMap.values()).sort((a, b) => b.total - a.total || a.company.localeCompare(b.company));
+    const byTrack = Array.from(trackMap.values()).sort((a, b) => b.total - a.total || a.track.localeCompare(b.track));
+    const byAts = Array.from(atsMap.values()).sort((a, b) => b.total - a.total || a.ats.localeCompare(b.ats));
+
+    return { totals, byKind, byDate, byCompany, byTrack, byAts, statusCounts };
+  }
+
+  // --- Data & Vault Loading ------------------------------------------------
+  async function loadData() {
+    const [appsRes, statsRes, vaultRes] = await Promise.allSettled([
+      fetch('./data/applications.json', { cache: 'no-cache' }).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      }),
+      fetch('./data/stats.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('./data/encrypted-vault.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    if (vaultRes.status === 'fulfilled' && vaultRes.value) {
+      state.vaultEnvelope = vaultRes.value;
+      updateVaultAvailabilityUi();
+    } else {
+      updateVaultAvailabilityUi();
+    }
+
+    if (appsRes.status !== 'fulfilled') {
+      const banner = $('banner');
+      banner.textContent =
+        'Unable to load ./data/applications.json. Serve this directory over HTTP (e.g., python3 -m http.server -d docs 8080) or publish via `hunt publish-pages`.';
+      banner.classList.remove('hidden');
+      $('ledger-tbody').innerHTML = '<tr><td colspan="9" class="empty-cell">No ledger data loaded.</td></tr>';
+      return;
+    }
+
+    const ledger = appsRes.value || {};
+    const preStats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+    state.meta = {
+      campaignName: ledger.campaignName || state.meta.campaignName,
+      updatedAt: ledger.updatedAt || preStats?.updatedAt || '',
+      dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
+    };
+    state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
+    state.stats = computeStats(state.applications, state.meta, preStats);
+
+    populateDropdowns();
+    renderAll();
+  }
+
+  // --- WebCrypto AES-256-GCM Client-Side Vault Decrypt ---------------------
+  function base64ToBytes(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function decryptVaultEnvelope(envelope, passphrase) {
+    if (!envelope || typeof envelope !== 'object') {
+      throw new Error('No encrypted vault envelope loaded.');
+    }
+    if (!passphrase || !passphrase.length) {
+      throw new Error('Passphrase is required.');
+    }
+    if (envelope.version !== 1 || envelope.kdf !== 'PBKDF2-SHA256' || envelope.cipher !== 'AES-256-GCM') {
+      throw new Error('Unsupported encrypted vault envelope format.');
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error('WebCrypto subtle API requires HTTPS or localhost.');
+    }
+
+    const salt = base64ToBytes(envelope.salt_b64);
+    const iv = base64ToBytes(envelope.iv_b64);
+    const ciphertext = base64ToBytes(envelope.ciphertext_b64);
+    const iterations = Number(envelope.iterations || 210000);
+
+    const enc = new TextEncoder();
+    const keyMaterial = await window.crypto.subtle.importKey(
+      'raw',
+      enc.encode(passphrase),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+
+    const aesKey = await window.crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+
+    let plainBuf;
+    try {
+      plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ciphertext);
+    } catch (_) {
+      throw new Error('Decryption failed: invalid passphrase or tampered ciphertext.');
+    }
+
+    const plainText = new TextDecoder().decode(plainBuf);
+    return JSON.parse(plainText);
+  }
+
+  function updateVaultAvailabilityUi() {
+    const pill = $('vault-status-pill');
+    const dot = $('vault-tab-dot');
+    const avail = $('vault-availability');
+
+    if (state.vaultUnlockedData) {
+      pill.textContent = 'Vault Unlocked';
+      pill.className = 'pill pill-vault-unlocked';
+      dot.classList.remove('hidden');
+      $('vault-locked-view').classList.add('hidden');
+      $('vault-unlocked-view').classList.remove('hidden');
+      $('vault-lock-btn').classList.remove('hidden');
+      renderUnlockedVault();
+      return;
+    }
+
+    $('vault-locked-view').classList.remove('hidden');
+    $('vault-unlocked-view').classList.add('hidden');
+    $('vault-lock-btn').classList.add('hidden');
+
+    if (state.vaultEnvelope) {
+      pill.textContent = 'Vault Detected (Locked)';
+      pill.className = 'pill pill-vault-ready';
+      dot.classList.remove('hidden');
+      avail.textContent = `Encrypted vault detected (v${state.vaultEnvelope.version}, ${state.vaultEnvelope.kdf}, ${state.vaultEnvelope.iterations} iterations, ${state.vaultEnvelope.cipher}). Enter passphrase to decrypt locally.`;
+    } else {
+      pill.textContent = 'Public Mode';
+      pill.className = 'pill';
+      dot.classList.add('hidden');
+      avail.textContent = 'No ./data/encrypted-vault.json published on this host. You may load a local encrypted-vault.json file below to decrypt offline.';
+    }
+  }
+
+  function renderUnlockedVault() {
+    const data = state.vaultUnlockedData || {};
+    const threads = data.recruiter_threads || data.recruiterThreads || data.threads || [];
+    const packs = data.interview_packs || data.interviewPacks || [];
+    const opps = data.opportunities || data.applications || [];
+
+    const threadsEl = $('vault-threads');
+    if (!threads.length) {
+      threadsEl.innerHTML = '<div class="vault-item">No recruiter threads stored in this vault snapshot.</div>';
+    } else {
+      threadsEl.innerHTML = threads
+        .map((th) => {
+          const msgs = Array.isArray(th.messages) ? th.messages : [];
+          return `
+            <article class="vault-item">
+              <div class="vault-item-head">
+                <span>${esc(th.company_slug || th.companySlug || 'Company')} · ${esc(th.counterpart_label || th.counterpartLabel || 'Recruiter')}</span>
+                <span class="chip">${esc(th.channel || 'email')}</span>
+              </div>
+              ${msgs
+                .map((m) => {
+                  const st = m.approval_state?.state || m.approvalState?.state || 'recorded';
+                  return `<div class="vault-msg"><strong>${esc(m.direction || '')} [${esc(st)}]</strong>: ${esc(m.body || '')}</div>`;
+                })
+                .join('')}
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+    const packsEl = $('vault-prep-packs');
+    if (!packs.length) {
+      packsEl.innerHTML = '<div class="vault-item">No interview prep packs stored in this vault snapshot.</div>';
+    } else {
+      packsEl.innerHTML = packs
+        .map((pk) => {
+          const topics = Array.isArray(pk.prep_topics || pk.prepTopics) ? pk.prep_topics || pk.prepTopics : [];
+          return `
+            <article class="vault-item">
+              <div class="vault-item-head">
+                <span>${esc(pk.company_slug || pk.companySlug || '')} / ${esc(pk.opportunity_id || pk.opportunityId || '')}</span>
+                <span class="chip">${esc(pk.resume_artifact || pk.resumeArtifact || '')}</span>
+              </div>
+              <div>${esc(pk.jd_summary || pk.jdSummary || '')}</div>
+              <div class="vault-msg">${topics.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')}</div>
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+    const notesEl = $('vault-private-notes');
+    const withNotes = opps.filter((o) => o && o.notes);
+    if (!withNotes.length) {
+      notesEl.innerHTML = '<div class="vault-item">No private opportunity notes in vault.</div>';
+    } else {
+      notesEl.innerHTML = withNotes
+        .slice(0, 40)
+        .map(
+          (o) => `
+            <article class="vault-item">
+              <div class="vault-item-head">
+                <span>${esc(o.company_name || o.company || '')} — ${esc(o.role || '')}</span>
+                <span class="chip">${esc(o.status || '')}</span>
+              </div>
+              <div>${esc(o.notes || '')}</div>
+            </article>
+          `
+        )
+        .join('');
+    }
+  }
+
+  // --- Rendering -----------------------------------------------------------
+  function renderAll() {
+    renderHeaderAndKpis();
+    renderCharts();
+    renderLedger();
+    renderContracts();
+  }
+
+  function renderHeaderAndKpis() {
+    $('campaign-subtitle').textContent = state.meta.campaignName;
+    $('last-updated').textContent = state.meta.updatedAt
+      ? `Updated ${state.meta.updatedAt.slice(0, 16).replace('T', ' ')}`
+      : 'Local Snapshot';
+
+    const t = state.stats.totals;
+    const k = state.stats.byKind;
+    $('footer-meta').textContent = `${t.all} records · ${t.uniqueCompaniesTotal} companies`;
+
+    const sub = t.submittedCampaign ?? t.submitted ?? 0;
+    const pctPipeline = Math.round((sub / Math.max(1, t.all - (t.declined || 0))) * 100);
+    $('kpi-submitted').textContent = String(sub);
+    $('kpi-submitted-pct').textContent = `${pctPipeline}% of pipeline`;
+    $('kpi-submitted-sub').textContent = `${t.uniqueCompaniesSubmitted} unique companies (${t.uniqueCompaniesTotal} total)`;
+
+    const interviews = Number(t.interviews || 0);
+    const ivPill = $('kpi-interview-pill');
+    ivPill.textContent = `★ Interviews: ${interviews}`;
+    ivPill.classList.toggle('hidden', interviews <= 0);
+
+    const goal = Math.max(1, Number(t.dailyGoal || 100));
+    const today = Number(t.submittedToday || 0);
+    const goalPct = Math.min(100, Math.round((today / goal) * 100));
+    $('kpi-goal-date').textContent = t.todayDate || '—';
+    $('kpi-today').textContent = String(today);
+    $('kpi-goal-denom').textContent = `/ ${goal}`;
+    $('kpi-goal-bar').style.width = `${goalPct}%`;
+    $('kpi-goal-sub').textContent = `${goalPct}% of daily target`;
+
+    const r = 20;
+    const circ = 2 * Math.PI * r;
+    const off = circ * (1 - goalPct / 100);
+    $('kpi-goal-ring').innerHTML = `
+      <svg viewBox="0 0 50 50" width="50" height="50">
+        <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--surface-alt)" stroke-width="5"/>
+        <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--c-cyan)" stroke-width="5"
+          stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"
+          transform="rotate(-90 25 25)"/>
+        <text x="25" y="28.5" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">${goalPct}%</text>
+      </svg>`;
+
+    const ready = Number(t.readyToSubmit || 0);
+    const action = Number(t.actionNeeded || 0);
+    $('kpi-action').textContent = String(ready + action);
+    $('kpi-action-sub').textContent = `${ready} ready · ${action} action needed`;
+
+    const w2 = Number(k.fullTimeTotal ?? k.full_time_total ?? t.all);
+    const b2b = Number(k.contractB2bTotal ?? k.contract_b2b_total ?? 0);
+    $('kpi-kind-split').textContent = `${w2} / ${b2b}`;
+    $('kpi-kind-sub').textContent = `${w2} W-2 Full-Time · ${b2b} B2B Contracts`;
+
+    $('kpi-queued').textContent = String(t.queued || 0);
+  }
+
+  function renderCharts() {
+    renderVelocityChart();
+    renderFunnelChart();
+    renderStackedBarChart({
+      container: $('chart-tracks'),
+      legendEl: $('legend-tracks'),
+      rows: state.stats.byTrack.map((r) => ({ label: r.track, submitted: r.submitted, remaining: Math.max(0, r.total - r.submitted), total: r.total })),
+      segments: [
+        { key: 'submitted', label: 'Submitted', color: 'var(--c-submitted)' },
+        { key: 'remaining', label: 'Queued / Active', color: 'var(--c-queued)' },
+      ],
+      labelWidth: 162,
+      selected: state.filters.track,
+      onSelect: (val) => {
+        state.filters.track = state.filters.track === val ? '' : val;
+        state.page = 1;
+        switchTab('ledger');
+        renderAll();
+      },
+    });
+    renderStackedBarChart({
+      container: $('chart-ats'),
+      legendEl: $('legend-ats'),
+      rows: state.stats.byAts.map((r) => ({ label: r.ats, auto: r.autoSubmitted, oneClick: r.oneClickUser, manual: r.manualQueued, total: r.total })),
+      segments: [
+        { key: 'auto', label: 'Auto-Submitted', color: 'var(--c-submitted)' },
+        { key: 'oneClick', label: '1-Click / User', color: 'var(--c-ready)' },
+        { key: 'manual', label: 'Manual / Queued', color: 'var(--c-queued)' },
+      ],
+      labelWidth: 118,
+      mono: true,
+      selected: state.filters.ats,
+      onSelect: (val) => {
+        state.filters.ats = state.filters.ats === val ? '' : val;
+        state.page = 1;
+        switchTab('ledger');
+        renderAll();
+      },
+    });
+    renderStackedBarChart({
+      container: $('chart-companies'),
+      legendEl: $('legend-companies'),
+      rows: state.stats.byCompany.slice(0, 15).map((r) => ({
+        label: r.company,
+        interview: r.interview,
+        submitted: r.submitted,
+        prior: r.prior,
+        readyAction: r.readyAction,
+        queued: r.queued,
+        total: r.total,
+      })),
+      segments: [
+        { key: 'interview', label: 'Interview', color: 'var(--c-interview)' },
+        { key: 'submitted', label: 'Submitted', color: 'var(--c-submitted)' },
+        { key: 'prior', label: 'Prior', color: 'var(--c-prior)' },
+        { key: 'readyAction', label: 'Ready/Action', color: 'var(--c-ready)' },
+        { key: 'queued', label: 'Queued', color: 'var(--c-queued)' },
+      ],
+      labelWidth: 150,
+      selected: state.filters.company,
+      onSelect: (val) => {
+        state.filters.company = state.filters.company === val ? '' : val;
+        state.page = 1;
+        switchTab('ledger');
+        renderAll();
+      },
+    });
+  }
+
+  function renderVelocityChart() {
+    const box = $('chart-velocity');
+    const data = state.stats.byDate || [];
+    const goal = Number(state.stats.totals.dailyGoal || 100);
+    $('legend-velocity').innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background:var(--c-submitted)"></span>Daily</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:var(--c-cyan)"></span>Cumulative</span>
+      <span class="legend-item"><span class="legend-swatch" style="background:var(--c-ready)"></span>Goal (${goal})</span>
+    `;
+    if (!data.length) {
+      box.innerHTML = '<div class="chart-empty">No dated submissions recorded yet.</div>';
+      return;
+    }
+
+    const W = 640;
+    const H = 220;
+    const pad = { top: 24, right: 48, bottom: 32, left: 40 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const maxD = Math.max(goal, ...data.map((d) => d.submitted), 1);
+    const maxC = Math.max(...data.map((d) => d.cumulative), 1);
+    const step = plotW / data.length;
+    const barW = Math.min(48, Math.max(16, step * 0.45));
+    const goalY = pad.top + plotH - (goal / maxD) * plotH;
+
+    let bars = '';
+    const pts = [];
+    data.forEach((d, i) => {
+      const cx = pad.left + step * i + step / 2;
+      const bh = Math.max(3, (d.submitted / maxD) * plotH);
+      const by = pad.top + plotH - bh;
+      const cy = pad.top + plotH - (d.cumulative / maxC) * plotH;
+      pts.push([cx, cy]);
+      bars += `
+        <g class="vel-col" data-idx="${i}">
+          <rect x="${(cx - barW / 2).toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="var(--c-submitted)" opacity="0.88"/>
+          <text x="${cx.toFixed(1)}" y="${(by - 5).toFixed(1)}" text-anchor="middle" class="svg-val">${d.submitted}</text>
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="var(--surface)" stroke="var(--c-cyan)" stroke-width="2"/>
+          <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" class="svg-axis">${esc(d.date.slice(5))}</text>
+        </g>`;
+    });
+
+    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
+    box.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily velocity chart">
+        <line x1="${pad.left}" y1="${goalY.toFixed(1)}" x2="${W - pad.right}" y2="${goalY.toFixed(1)}" stroke="var(--c-ready)" stroke-width="1.3" stroke-dasharray="4 4"/>
+        ${pts.length > 1 ? `<path d="${line}" fill="none" stroke="var(--c-cyan)" stroke-width="2.2"/>` : ''}
+        ${bars}
+      </svg>`;
+
+    box.querySelectorAll('.vel-col').forEach((g) => {
+      const d = data[Number(g.getAttribute('data-idx'))];
+      if (!d) return;
+      bindTooltip(g, () => `<strong>${esc(d.date)}</strong><br>Daily: ${d.submitted}<br>Cumulative: ${d.cumulative}`);
+    });
+  }
+
+  function renderFunnelChart() {
+    const t = state.stats.totals;
+    const stages = [
+      { label: 'Queued', val: t.queued || 0, color: 'var(--c-queued)' },
+      { label: 'Ready', val: (t.readyToSubmit || 0) + (t.actionNeeded || 0), color: 'var(--c-ready)' },
+      { label: 'Submitted', val: t.submitted || 0, color: 'var(--c-submitted)' },
+      { label: 'Interview', val: t.interviews || 0, color: 'var(--c-interview)' },
+      { label: 'Offer', val: t.offers || 0, color: 'var(--c-cyan)' },
+    ];
+    const maxVal = Math.max(1, ...stages.map((s) => s.val));
+    const W = 480;
+    const rowH = 34;
+    const H = 16 + rowH * stages.length;
+    const barX = 96;
+    const plotW = W - barX - 54;
+
+    const svgRows = stages
+      .map((s, idx) => {
+        const y = 10 + idx * rowH;
+        const w = s.val > 0 ? Math.max(6, (s.val / maxVal) * plotW) : 0;
+        return `
+          <g>
+            <text x="${barX - 10}" y="${y + 15}" text-anchor="end" class="svg-label">${esc(s.label)}</text>
+            <rect x="${barX}" y="${y + 2}" width="${plotW}" height="18" rx="4" fill="var(--surface-alt)"/>
+            ${w > 0 ? `<rect x="${barX}" y="${y + 2}" width="${w.toFixed(1)}" height="18" rx="4" fill="${s.color}"/>` : ''}
+            <text x="${barX + plotW + 8}" y="${y + 15}" class="svg-val">${s.val}</text>
+          </g>`;
+      })
+      .join('');
+
+    $('chart-funnel').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Conversion funnel">${svgRows}</svg>`;
+  }
+
+  function renderStackedBarChart({ container, legendEl, rows, segments, labelWidth, mono, selected, onSelect }) {
+    if (legendEl) {
+      legendEl.innerHTML = segments
+        .map((s) => `<span class="legend-item"><span class="legend-swatch" style="background:${s.color}"></span>${esc(s.label)}</span>`)
+        .join('');
+    }
+    if (!rows.length) {
+      container.innerHTML = '<div class="chart-empty">No data available.</div>';
+      return;
+    }
+
+    const W = 620;
+    const rowH = 26;
+    const H = 12 + rows.length * rowH;
+    const plotW = W - labelWidth - 52;
+    const maxT = Math.max(1, ...rows.map((r) => r.total));
+
+    const body = rows
+      .map((row, idx) => {
+        const y = 6 + idx * rowH;
+        let cx = labelWidth;
+        let segs = '';
+        for (const s of segments) {
+          const val = Number(row[s.key] || 0);
+          if (val <= 0) continue;
+          const w = Math.max(2, (val / maxT) * plotW);
+          segs += `<rect x="${cx.toFixed(1)}" y="${y + 6}" width="${w.toFixed(1)}" height="13" rx="2.5" fill="${s.color}"/>`;
+          cx += w + 1;
+        }
+        const isSel = selected && selected === row.label;
+        return `
+          <g class="svg-row ${isSel ? 'is-selected' : ''}" data-idx="${idx}">
+            <rect class="svg-row-bg" x="0" y="${y}" width="${W}" height="${rowH - 2}" rx="5" fill="transparent"/>
+            <text x="${labelWidth - 8}" y="${y + 16}" text-anchor="end" class="${mono ? 'svg-label-mono' : 'svg-label'}">${esc(truncate(row.label, 22))}</text>
+            <rect x="${labelWidth}" y="${y + 6}" width="${plotW}" height="13" rx="3" fill="var(--surface-alt)" opacity="0.6"/>
+            ${segs}
+            <text x="${Math.min(W - 6, cx + 6).toFixed(1)}" y="${y + 16}" class="svg-val">${row.total}</text>
+          </g>`;
+      })
+      .join('');
+
+    container.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img">${body}</svg>`;
+    container.querySelectorAll('.svg-row').forEach((g) => {
+      const row = rows[Number(g.getAttribute('data-idx'))];
+      if (!row) return;
+      bindTooltip(g, () => {
+        const lines = segments
+          .filter((s) => Number(row[s.key] || 0) > 0)
+          .map((s) => `${esc(s.label)}: ${row[s.key]}`);
+        return `<strong>${esc(row.label)} (${row.total})</strong><br>${lines.join('<br>')}`;
+      });
+      g.addEventListener('click', () => onSelect(row.label));
+    });
+  }
+
+  // --- Ledger & Contracts --------------------------------------------------
+  function populateDropdowns() {
+    const fill = (id, label, items) => {
+      $(id).innerHTML = `<option value="">${esc(label)}</option>` + items.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    };
+    fill('filter-track', 'All Tracks', Array.from(new Set(state.applications.map((a) => a.track).filter(Boolean))).sort());
+    fill('filter-ats', 'All ATS', Array.from(new Set(state.applications.map((a) => a.ats).filter(Boolean))).sort());
+    fill('filter-company', 'All Companies', Array.from(new Set(state.applications.map((a) => a.company).filter(Boolean))).sort());
+  }
+
+  function hasFilters() {
+    const f = state.filters;
+    return Boolean(f.search || f.status !== 'all' || f.track || f.ats || f.company);
+  }
+
+  function filteredApps() {
+    const f = state.filters;
+    const q = f.search.trim().toLowerCase();
+    return state.applications.filter((a) => {
+      if (f.status === 'action_group') {
+        if (a.status !== 'ready_to_submit' && a.status !== 'action_needed') return false;
+      } else if (f.status !== 'all' && a.status !== f.status) {
+        return false;
+      }
+      if (f.track && a.track !== f.track) return false;
+      if (f.ats && a.ats !== f.ats) return false;
+      if (f.company && a.company !== f.company) return false;
+      if (q) {
+        const blob = [a.company, a.role, a.reqId, a.location, a.resume, a.notes, a.wave, a.ats, a.track].join(' ').toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function sortedApps(rows) {
+    const { key, dir } = state.sort;
+    const mult = dir === 'asc' ? 1 : -1;
+    return rows.slice().sort((a, b) => {
+      if (key === 'status') {
+        return ((STATUS_META[a.status]?.order ?? 99) - (STATUS_META[b.status]?.order ?? 99)) * mult;
+      }
+      if (key === 'appliedDate') {
+        const da = a.appliedDate || '';
+        const db = b.appliedDate || '';
+        if (da !== db) {
+          if (!da) return 1;
+          if (!db) return -1;
+          return da.localeCompare(db) * mult;
+        }
+        return (STATUS_META[a.status]?.order ?? 99) - (STATUS_META[b.status]?.order ?? 99);
+      }
+      return String(a[key] ?? '').toLowerCase().localeCompare(String(b[key] ?? '').toLowerCase()) * mult;
+    });
+  }
+
+  function renderLedger() {
+    const counts = state.stats.statusCounts;
+    const pills = [{ k: 'all', label: 'All', count: state.applications.length }].concat(
+      STATUS_ORDER.map((k) => ({ k, label: STATUS_META[k].label, count: counts[k] || 0 }))
+    );
+
+    const pillsEl = $('status-pills');
+    pillsEl.innerHTML = pills
+      .map(
+        (p) =>
+          `<button type="button" class="status-pill-btn ${state.filters.status === p.k ? 'is-active' : ''}" data-st="${p.k}">${esc(p.label)} <span class="tabular">${p.count}</span></button>`
+      )
+      .join('');
+    pillsEl.querySelectorAll('.status-pill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.filters.status = btn.getAttribute('data-st') || 'all';
+        state.page = 1;
+        renderAll();
+      });
+    });
+
+    $('filter-track').value = state.filters.track;
+    $('filter-ats').value = state.filters.ats;
+    $('filter-company').value = state.filters.company;
+
+    const rows = sortedApps(filteredApps());
+    const active = hasFilters();
+    $('clear-filters-btn').classList.toggle('hidden', !active);
+    $('active-filter-chip').classList.toggle('hidden', !active);
+    if (active) $('active-filter-label').textContent = `Filtered (${rows.length})`;
+    $('ledger-subtitle').textContent = `${rows.length} of ${state.applications.length} tracked applications`;
+
+    document.querySelectorAll('#ledger-table thead th[data-sort]').forEach((th) => {
+      const k = th.getAttribute('data-sort');
+      const on = state.sort.key === k;
+      th.classList.toggle('is-sorted', on);
+      const ind = th.querySelector('.sort-ind');
+      if (ind) ind.textContent = on ? (state.sort.dir === 'asc' ? '▲' : '▼') : '';
+    });
+
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    if (state.page > totalPages) state.page = totalPages;
+    const start = state.showAll ? 0 : (state.page - 1) * PAGE_SIZE;
+    const end = state.showAll ? rows.length : Math.min(rows.length, start + PAGE_SIZE);
+    const slice = rows.slice(start, end);
+
+    const tbody = $('ledger-tbody');
+    if (!slice.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">No matching applications.</td></tr>';
+    } else {
+      tbody.innerHTML = slice
+        .map((a) => {
+          const href = safeUrl(a.url);
+          const stLabel = STATUS_META[a.status]?.label || a.status || 'Queued';
+          const shortRes = (a.resume || '').replace(/^resume-/, '').replace(/\.pdf$/i, '');
+          return `
+            <tr>
+              <td class="tabular">${esc(a.appliedDate || '—')}</td>
+              <td><button type="button" class="company-btn" data-co="${esc(a.company || '')}">${esc(a.company || '—')}</button></td>
+              <td>
+                <div>${esc(a.role || '—')}</div>
+                <div class="role-meta">
+                  ${a.reqId ? `<span class="chip">${esc(a.reqId)}</span>` : ''}
+                  ${a.compensation ? `<span class="chip">${esc(a.compensation)}</span>` : ''}
+                </div>
+              </td>
+              <td>${esc(a.track || '—')}</td>
+              <td><span class="chip">${esc(a.ats || '—')}</span></td>
+              <td>
+                <div>${esc(a.location || '—')}</div>
+                ${a.remoteEligible ? '<span class="remote-badge">Remote</span>' : ''}
+              </td>
+              <td>${shortRes ? `<span class="chip" title="${esc(a.resume)}">${esc(truncate(shortRes, 20))}</span>` : '—'}</td>
+              <td><span class="status-badge status-${esc(a.status || 'queued')}">${esc(stLabel)}</span></td>
+              <td style="text-align:center">${href ? `<a class="link-a" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open</a>` : '—'}</td>
+            </tr>`;
+        })
+        .join('');
+    }
+
+    tbody.querySelectorAll('.company-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const co = btn.getAttribute('data-co') || '';
+        state.filters.company = state.filters.company === co ? '' : co;
+        state.page = 1;
+        renderAll();
+      });
+    });
+
+    $('ledger-summary').textContent = rows.length ? `Showing ${start + 1}–${end} of ${rows.length}` : 'Showing 0';
+    $('page-info').textContent = state.showAll ? 'All rows' : `Page ${state.page} / ${totalPages}`;
+    $('page-prev').disabled = state.showAll || state.page <= 1;
+    $('page-next').disabled = state.showAll || state.page >= totalPages;
+    $('toggle-show-all').textContent = state.showAll ? 'Paginate' : `Show All (${rows.length})`;
+  }
+
+  function renderContracts() {
+    const contracts = state.applications.filter(isContractB2B);
+    const w2Count = state.applications.length - contracts.length;
+    $('contracts-summary').innerHTML = `
+      <span class="pill tabular">W-2 Full-Time: ${w2Count}</span>
+      <span class="pill tabular">B2B Contracts: ${contracts.length}</span>
+    `;
+    const listEl = $('contracts-list');
+    if (!contracts.length) {
+      listEl.innerHTML =
+        '<div class="contract-item"><h3>No ContractB2B opportunities in this snapshot</h3><p class="card-desc">Add B2B consulting records via <code>hunt-store</code> / <code>hunt contracts</code> to track billing entity, rate range, engagement model, and SOW stage here.</p></div>';
+      return;
+    }
+
+    listEl.innerHTML = contracts
+      .map((c) => {
+        const k = c.kind || {};
+        const href = safeUrl(c.url);
+        return `
+          <article class="contract-item">
+            <h3>${esc(c.company)} — ${esc(c.role)}</h3>
+            <div class="role-meta">
+              <span class="chip">${esc(k.billing_entity || 'Dabney.moe')}</span>
+              <span class="chip">${esc(k.rate_range || c.compensation || 'Unlisted')}</span>
+              <span class="chip">${esc(k.engagement_model || 'contract')}</span>
+              <span class="chip">${esc(k.sow_stage || 'lead')}</span>
+            </div>
+            <p class="card-desc">${esc(c.notes || c.location || '')}</p>
+            ${href ? `<a class="link-a" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open Opportunity &rarr;</a>` : ''}
+          </article>`;
+      })
+      .join('');
+  }
+
+  // --- CSV Export & Navigation ---------------------------------------------
+  function csvCell(v) {
+    const s = String(v ?? '');
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  function exportCsv() {
+    const rows = sortedApps(filteredApps());
+    const cols = ['appliedDate', 'company', 'role', 'reqId', 'track', 'ats', 'location', 'remoteEligible', 'compensation', 'resume', 'status', 'url', 'notes'];
+    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(','))].join('\n') + '\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `huntos-applications-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      const on = btn.getAttribute('data-tab') === tab;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    for (const key of ['overview', 'ledger', 'contracts', 'vault']) {
+      $(`panel-${key}`).classList.toggle('hidden', key !== tab);
+    }
+  }
+
+  function clearFilters() {
+    state.filters = { search: '', status: 'all', track: '', ats: '', company: '' };
+    $('search-input').value = '';
+    state.page = 1;
+    renderAll();
+  }
+
+  function bindEvents() {
+    $('theme-toggle').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+    });
+
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab') || 'overview'));
+    });
+
+    $('export-csv-btn').addEventListener('click', exportCsv);
+    $('export-csv-ledger').addEventListener('click', exportCsv);
+    $('clear-filters-btn').addEventListener('click', clearFilters);
+    $('active-filter-chip').addEventListener('click', clearFilters);
+
+    $('search-input').addEventListener('input', (e) => {
+      state.filters.search = e.target.value;
+      state.page = 1;
+      renderLedger();
+    });
+    $('filter-track').addEventListener('change', (e) => { state.filters.track = e.target.value; state.page = 1; renderAll(); });
+    $('filter-ats').addEventListener('change', (e) => { state.filters.ats = e.target.value; state.page = 1; renderAll(); });
+    $('filter-company').addEventListener('change', (e) => { state.filters.company = e.target.value; state.page = 1; renderAll(); });
+
+    $('page-prev').addEventListener('click', () => { if (state.page > 1) { state.page -= 1; renderLedger(); } });
+    $('page-next').addEventListener('click', () => { state.page += 1; renderLedger(); });
+    $('toggle-show-all').addEventListener('click', () => { state.showAll = !state.showAll; state.page = 1; renderLedger(); });
+
+    document.querySelectorAll('#ledger-table thead th[data-sort]').forEach((th) => {
+      th.querySelector('.th-btn')?.addEventListener('click', () => {
+        const k = th.getAttribute('data-sort');
+        if (state.sort.key === k) state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
+        else { state.sort.key = k; state.sort.dir = k === 'appliedDate' ? 'desc' : 'asc'; }
+        renderLedger();
+      });
+    });
+
+    $('kpi-interview-pill').addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.filters.status = 'interview';
+      state.page = 1;
+      switchTab('ledger');
+      renderAll();
+    });
+
+    document.querySelectorAll('.kpi-clickable').forEach((card) => {
+      const go = () => {
+        const tab = card.getAttribute('data-kpi-tab');
+        if (tab) { switchTab(tab); return; }
+        const st = card.getAttribute('data-kpi-status');
+        if (st) {
+          state.filters.status = state.filters.status === st ? 'all' : st;
+          state.page = 1;
+          switchTab('ledger');
+          renderAll();
+        }
+      };
+      card.addEventListener('click', go);
+      card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
+
+    // Vault file loader + WebCrypto unlock + lock
+    $('vault-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        state.vaultEnvelope = parsed;
+        $('vault-error').classList.add('hidden');
+        updateVaultAvailabilityUi();
+      } catch (err) {
+        $('vault-error').textContent = `Invalid JSON file: ${err.message}`;
+        $('vault-error').classList.remove('hidden');
+      }
+    });
+
+    $('vault-unlock-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('vault-passphrase');
+      const errEl = $('vault-error');
+      errEl.classList.add('hidden');
+      try {
+        const decrypted = await decryptVaultEnvelope(state.vaultEnvelope, input.value);
+        input.value = '';
+        state.vaultUnlockedData = decrypted;
+        updateVaultAvailabilityUi();
+      } catch (err) {
+        errEl.textContent = err.message || 'Failed to decrypt vault.';
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    $('vault-lock-btn').addEventListener('click', () => {
+      state.vaultUnlockedData = null;
+      $('vault-passphrase').value = '';
+      updateVaultAvailabilityUi();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+        e.preventDefault();
+        switchTab('ledger');
+        $('search-input').focus();
+      }
+    });
+  }
+
+  bindEvents();
+  loadData();
+})();

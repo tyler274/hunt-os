@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hunt_ats::{
     discover_opportunities, inspect_pdf_file, verify_one_page_resume, AtsError, DiscoveryFilter,
@@ -62,6 +63,8 @@ pub enum Command {
     PublishPages {
         db_path: PathBuf,
         out_dir: PathBuf,
+        ui_dir: Option<PathBuf>,
+        encrypt_passphrase_env: Option<String>,
         daily_goal: u16,
         campaign_name: String,
         updated_at: String,
@@ -99,7 +102,7 @@ pub fn usage_text() -> &'static str {
   hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>]
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
-  hunt publish-pages --db <db_path> --out <dir> [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
+  hunt publish-pages --db <db_path> --out <dir> [--ui-dir <apps/ui/static>] [--encrypt-passphrase-env <ENV_VAR>] [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
   hunt verify-resume <pdf_path>
   hunt discover --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs> --board <slug> [--query <kw>] [--location <loc>...] [--exclude-req <id>...] [--verify-liveness] [--db <db_path>] [--limit <N>]
   hunt threads --db <db_path>
@@ -288,6 +291,8 @@ fn parse_contracts(args: &[String]) -> Result<Command, CliError> {
 fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut ui_dir: Option<PathBuf> = None;
+    let mut encrypt_passphrase_env: Option<String> = None;
     let mut daily_goal = DEFAULT_DAILY_GOAL;
     let mut campaign_name = DEFAULT_CAMPAIGN_NAME.to_owned();
     let mut updated_at = DEFAULT_UPDATED_AT.to_owned();
@@ -296,6 +301,19 @@ fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
         match args[i].as_str() {
             "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
             "--out" => out_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--out")?)),
+            "--ui-dir" => {
+                ui_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--ui-dir")?));
+            }
+            "--encrypt-passphrase-env" => {
+                let var = next_flag_value(args, &mut i, "--encrypt-passphrase-env")?;
+                if var.trim().is_empty() {
+                    return Err(CliError::InvalidArgs(
+                        "--encrypt-passphrase-env must name a non-empty environment variable"
+                            .to_owned(),
+                    ));
+                }
+                encrypt_passphrase_env = Some(var.trim().to_owned());
+            }
             "--daily-goal" => {
                 let raw = next_flag_value(args, &mut i, "--daily-goal")?;
                 daily_goal = parse_u16_flag(&raw, "--daily-goal")?;
@@ -324,6 +342,8 @@ fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::PublishPages {
         db_path,
         out_dir,
+        ui_dir,
+        encrypt_passphrase_env,
         daily_goal,
         campaign_name,
         updated_at,
@@ -678,18 +698,102 @@ pub fn execute_with_transport(
         Command::PublishPages {
             db_path,
             out_dir,
+            ui_dir,
+            encrypt_passphrase_env,
             daily_goal,
             campaign_name,
             updated_at,
         } => {
+            let passphrase = match encrypt_passphrase_env.as_deref() {
+                Some(var_name) => {
+                    let val = env::var(var_name).map_err(|err| {
+                        CliError::InvalidArgs(format!(
+                            "environment variable {var_name:?} for --encrypt-passphrase-env is not set ({err})"
+                        ))
+                    })?;
+                    if val.is_empty() {
+                        return Err(CliError::InvalidArgs(format!(
+                            "environment variable {var_name:?} for --encrypt-passphrase-env must be non-empty"
+                        )));
+                    }
+                    Some(val)
+                }
+                None => None,
+            };
+
             let store = SqliteStore::open(&db_path)?;
-            let report =
+
+            // Fail-closed zero-PII export into `<out>/data/` BEFORE writing any static UI or vault files.
+            let data_dir = out_dir.join("data");
+            let data_report =
+                store.export_public_snapshot(&data_dir, daily_goal, &campaign_name, &updated_at)?;
+
+            // Preserve top-level `<out>/applications.json` & `<out>/stats.json` for backward compatibility.
+            let root_report =
                 store.export_public_snapshot(&out_dir, daily_goal, &campaign_name, &updated_at)?;
+
+            // Copy static UI bundle if `--ui-dir` was explicitly provided OR `apps/ui/static` exists.
+            let effective_ui_dir = match ui_dir {
+                Some(explicit) => {
+                    if !explicit.is_dir() {
+                        return Err(CliError::InvalidArgs(format!(
+                            "--ui-dir {} does not exist or is not a directory",
+                            explicit.display()
+                        )));
+                    }
+                    Some(explicit)
+                }
+                None => {
+                    let default_ui = Path::new("apps/ui/static");
+                    if default_ui.is_dir() {
+                        Some(default_ui.to_path_buf())
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            let mut ui_files_copied = 0_usize;
+            if let Some(ref src_ui) = effective_ui_dir {
+                for asset in ["index.html", "styles.css", "app.js"] {
+                    let src = src_ui.join(asset);
+                    if src.is_file() {
+                        let dst = out_dir.join(asset);
+                        fs::copy(&src, &dst)
+                            .map_err(|source| CliError::ReadFile { path: src, source })?;
+                        ui_files_copied += 1;
+                    }
+                }
+            }
+
+            let mut vault_note = String::new();
+            if let Some(ref secret) = passphrase {
+                let vault_path = data_dir.join("encrypted-vault.json");
+                let vault_report = store.export_encrypted_vault(
+                    &vault_path,
+                    secret,
+                    daily_goal,
+                    &campaign_name,
+                    &updated_at,
+                )?;
+                let _ = write!(
+                    vault_note,
+                    " encrypted_vault={} (opps={} threads={} packs={})",
+                    vault_report.output_path.display(),
+                    vault_report.opportunities_count,
+                    vault_report.threads_count,
+                    vault_report.interview_packs_count
+                );
+            }
+
             Ok(CommandOutcome::Ok(format!(
-                "PUBLISH OK: validated_zero_pii_records={} applications={} stats={}",
-                report.records_exported,
-                report.applications_path.display(),
-                report.stats_path.display()
+                "PUBLISH OK: validated_zero_pii_records={} applications={} stats={} data_dir={} ui_assets_copied={}{}",
+                root_report.records_exported,
+                root_report.applications_path.display(),
+                root_report.stats_path.display(),
+                data_report.applications_path.parent().unwrap_or(&data_dir).display(),
+                ui_files_copied,
+                vault_note
             )))
         }
         Command::VerifyResume { pdf_path } => {
@@ -849,7 +953,7 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let db_path = std::env::temp_dir().join(format!(
+        let db_path = env::temp_dir().join(format!(
             "hunt-cli-discover-{}-{nanos}.db",
             std::process::id()
         ));

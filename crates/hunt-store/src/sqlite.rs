@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
@@ -11,7 +11,9 @@ use hunt_domain::{
     RoleTrack, RollingCap, SubmittedVia,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
+use crate::crypto::encrypt_vault_json;
 use crate::pii::validate_public_opportunity;
 use crate::tracker_io::{
     compute_pipeline_stats, ExportReport, ImportReport, PipelineStats, TrackerApplicationRow,
@@ -108,6 +110,27 @@ CREATE TABLE IF NOT EXISTS recruiter_messages (
 CREATE INDEX IF NOT EXISTS idx_recruiter_messages_thread_seq
     ON recruiter_messages (thread_id, seq);
 "#;
+
+/// Plaintext payload packaged inside an `EncryptedVaultEnvelope` for client-side WebCrypto unlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSnapshotPayload {
+    pub schema_version: u8,
+    pub updated_at: String,
+    pub stats: PipelineStats,
+    pub opportunities: Vec<Opportunity>,
+    pub threads: Vec<RecruiterThread>,
+    pub interview_packs: Vec<InterviewPack>,
+}
+
+/// Summary returned after writing an AES-256-GCM encrypted vault snapshot to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedVaultReport {
+    pub output_path: PathBuf,
+    pub opportunities_count: usize,
+    pub threads_count: usize,
+    pub interview_packs_count: usize,
+    pub iterations: u32,
+}
 
 /// Local-first SQLite store for HuntOS opportunities, policies, email events, and interview packs.
 #[derive(Debug)]
@@ -1003,6 +1026,51 @@ impl SqliteStore {
         }
     }
 
+    /// Lists all persisted interview preparation packs ordered by opportunity ID.
+    pub fn list_interview_packs(&self) -> Result<Vec<InterviewPack>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                r#"
+                SELECT opportunity_id, company_slug, resume_artifact, jd_summary, company_brief, prep_topics_json
+                FROM interview_packs
+                ORDER BY opportunity_id ASC
+                "#,
+            )
+            .map_err(StoreError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(StoreError::Sqlite)?;
+
+        let mut packs = Vec::new();
+        for item in rows {
+            let (id_str, comp_str, resume_artifact, jd_summary, company_brief, topics_json) =
+                item.map_err(StoreError::Sqlite)?;
+            let opportunity_id = OpportunityId::parse(id_str).map_err(StoreError::Domain)?;
+            let company_slug = CompanySlug::parse(comp_str).map_err(StoreError::Domain)?;
+            let prep_topics: Vec<String> =
+                serde_json::from_str(&topics_json).map_err(StoreError::Json)?;
+            packs.push(InterviewPack {
+                opportunity_id,
+                company_slug,
+                resume_artifact,
+                jd_summary,
+                company_brief,
+                prep_topics,
+            });
+        }
+        Ok(packs)
+    }
+
     /// Losslessly imports a `job-search-tracker/data/applications.json` document into SQLite,
     /// deduplicating by `(company_slug, req_id)` and `OpportunityId`.
     pub fn import_tracker_json(&mut self, raw_json: &str) -> Result<ImportReport, StoreError> {
@@ -1099,6 +1167,57 @@ impl SqliteStore {
             records_exported: apps.len(),
             applications_path,
             stats_path,
+        })
+    }
+
+    /// Exports opportunities, recruiter threads, interview packs, and aggregate stats into a
+    /// single WebCrypto-compatible AES-256-GCM authenticated ciphertext JSON file.
+    /// Zero plaintext PII is ever written to disk.
+    pub fn export_encrypted_vault(
+        &self,
+        output_path: impl AsRef<Path>,
+        passphrase: &str,
+        daily_goal: u16,
+        campaign_name: &str,
+        updated_at: &str,
+    ) -> Result<EncryptedVaultReport, StoreError> {
+        let opportunities = self.list_opportunities()?;
+        let threads = self.list_recruiter_threads()?;
+        let interview_packs = self.list_interview_packs()?;
+        let stats = compute_pipeline_stats(&opportunities, daily_goal, campaign_name, updated_at);
+
+        let payload = VaultSnapshotPayload {
+            schema_version: 1,
+            updated_at: updated_at.to_owned(),
+            stats,
+            opportunities,
+            threads,
+            interview_packs,
+        };
+
+        let opportunities_count = payload.opportunities.len();
+        let threads_count = payload.threads.len();
+        let interview_packs_count = payload.interview_packs.len();
+
+        let plaintext = serde_json::to_string(&payload).map_err(StoreError::Json)?;
+        let envelope = encrypt_vault_json(&plaintext, passphrase)?;
+        let envelope_json =
+            serde_json::to_string_pretty(&envelope).map_err(StoreError::Json)? + "\n";
+
+        let target = output_path.as_ref();
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(StoreError::Io)?;
+            }
+        }
+        fs::write(target, envelope_json).map_err(StoreError::Io)?;
+
+        Ok(EncryptedVaultReport {
+            output_path: target.to_path_buf(),
+            opportunities_count,
+            threads_count,
+            interview_packs_count,
+            iterations: envelope.iterations,
         })
     }
 }

@@ -10,7 +10,10 @@ use hunt_domain::{
     RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
     RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
-use hunt_store::SqliteStore;
+use hunt_store::{
+    decrypt_vault_json, EncryptedVaultEnvelope, SqliteStore, VaultSnapshotPayload, VAULT_CIPHER_ID,
+    VAULT_ENVELOPE_VERSION, VAULT_KDF_ID, VAULT_PBKDF2_ITERATIONS,
+};
 
 struct TempDirGuard {
     path: PathBuf,
@@ -447,4 +450,152 @@ fn hunt_cli_threads_and_prep_render_unified_comms_and_interview_pack() {
         prep_stdout.contains("Grounded Experience (Coda Health)"),
         "stdout: {prep_stdout}"
     );
+}
+
+#[test]
+fn hunt_cli_publish_pages_bundles_ui_and_decryptable_encrypted_vault() {
+    let tmp = TempDirGuard::new("hunt-cli-vault-pages");
+    let db_path = tmp.path.join("hunt.db");
+    let ui_dir = tmp.path.join("ui-static");
+    let out_dir = tmp.path.join("pages-dist");
+
+    fs::create_dir_all(&ui_dir).expect("create mock ui dir");
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><title>HuntOS</title>",
+    )
+    .expect("index");
+    fs::write(ui_dir.join("styles.css"), "body { margin: 0; }").expect("css");
+    fs::write(ui_dir.join("app.js"), "console.log('hunt-os');").expect("js");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("acme-rust-99").expect("id"),
+            company_slug: CompanySlug::parse("acme").expect("slug"),
+            company_name: "Acme Systems".to_owned(),
+            role: "Staff Rust Engineer".to_owned(),
+            req_id: "REQ-99".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Staff".to_owned()),
+                compensation_range: Some("$210k-$290k".to_owned()),
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/jobs/99".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Interview,
+            applied_date: Some("2026-12-14".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Clean public note".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed opp");
+
+        let thread = RecruiterThread {
+            thread_id: "thread-acme-private".to_owned(),
+            company_slug: opp.company_slug.clone(),
+            opportunity_id: Some(opp.id.clone()),
+            channel: CommunicationChannel::LinkedInInMail,
+            counterpart_label: "Recruiter".to_owned(),
+            messages: vec![RecruiterMessage {
+                id: "priv-msg-1".to_owned(),
+                company_slug: opp.company_slug.clone(),
+                opportunity_id: Some(opp.id.clone()),
+                sender_label: "Recruiter".to_owned(),
+                channel: CommunicationChannel::LinkedInInMail,
+                direction: MessageDirection::Inbound,
+                subject: Some("Staff Rust Interview".to_owned()),
+                body: "PRIVATE-THREAD-NOTE-98765 confidential scheduling detail".to_owned(),
+                timestamp: "2026-12-14T21:00:00Z".to_owned(),
+                approval_state: ReplyApprovalState::Draft,
+            }],
+        };
+        store.upsert_recruiter_thread(&thread).expect("seed thread");
+
+        let pack = InterviewPack {
+            opportunity_id: opp.id.clone(),
+            company_slug: opp.company_slug.clone(),
+            resume_artifact: "resume-rust-systems-agents.pdf (sha256:cafebabe)".to_owned(),
+            jd_summary: "Rust runtime internals".to_owned(),
+            company_brief: "Acme Systems".to_owned(),
+            prep_topics: vec!["ElyMalloc".to_owned()],
+        };
+        store.upsert_interview_pack(&pack).expect("seed pack");
+    }
+
+    let passphrase = "vault-integration-passphrase-test";
+    let publish_out = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--out",
+            out_dir.to_str().expect("utf8 out"),
+            "--ui-dir",
+            ui_dir.to_str().expect("utf8 ui"),
+            "--encrypt-passphrase-env",
+            "HUNT_TEST_VAULT_KEY",
+        ])
+        .env("HUNT_TEST_VAULT_KEY", passphrase)
+        .output()
+        .expect("run hunt publish-pages encrypted");
+    assert!(
+        publish_out.status.success(),
+        "publish-pages failed: {}",
+        String::from_utf8_lossy(&publish_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&publish_out.stdout);
+    assert!(stdout.contains("ui_assets_copied=3"), "stdout: {stdout}");
+    assert!(stdout.contains("encrypted_vault="), "stdout: {stdout}");
+
+    assert!(out_dir.join("index.html").is_file());
+    assert!(out_dir.join("styles.css").is_file());
+    assert!(out_dir.join("app.js").is_file());
+    assert!(out_dir.join("data/applications.json").is_file());
+    assert!(out_dir.join("data/stats.json").is_file());
+    let vault_path = out_dir.join("data/encrypted-vault.json");
+    assert!(vault_path.is_file());
+
+    let vault_raw = fs::read_to_string(&vault_path).expect("read encrypted vault");
+    assert!(!vault_raw.contains("PRIVATE-THREAD-NOTE-98765"));
+    assert!(!vault_raw.contains("cafebabe"));
+
+    let envelope: EncryptedVaultEnvelope =
+        serde_json::from_str(&vault_raw).expect("parse vault envelope");
+    assert_eq!(envelope.version, VAULT_ENVELOPE_VERSION);
+    assert_eq!(envelope.kdf, VAULT_KDF_ID);
+    assert_eq!(envelope.iterations, VAULT_PBKDF2_ITERATIONS);
+    assert_eq!(envelope.cipher, VAULT_CIPHER_ID);
+
+    let plaintext = decrypt_vault_json(&envelope, passphrase).expect("decrypt vault");
+    let snapshot: VaultSnapshotPayload =
+        serde_json::from_str(&plaintext).expect("parse vault payload");
+    assert_eq!(snapshot.opportunities.len(), 1);
+    assert_eq!(snapshot.threads.len(), 1);
+    assert!(snapshot.threads[0].messages[0]
+        .body
+        .contains("PRIVATE-THREAD-NOTE-98765"));
+    assert_eq!(snapshot.interview_packs.len(), 1);
+    assert!(snapshot.interview_packs[0]
+        .resume_artifact
+        .contains("cafebabe"));
+
+    let missing_env_out = hunt_bin()
+        .args([
+            "publish-pages",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--out",
+            tmp.path.join("should-not-write").to_str().expect("utf8"),
+            "--encrypt-passphrase-env",
+            "HUNT_UNSET_VAULT_KEY_999",
+        ])
+        .env_remove("HUNT_UNSET_VAULT_KEY_999")
+        .output()
+        .expect("run publish-pages missing env");
+    assert_eq!(missing_env_out.status.code(), Some(1));
+    assert!(!tmp.path.join("should-not-write").exists());
 }
