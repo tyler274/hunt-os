@@ -22,6 +22,93 @@ const AUTOMATED_BULK_LOCALS: &[&str] = &[
     "newsletter",
     "marketing",
 ];
+const GENERIC_ATS_RELAY_DOMAINS: &[&str] = &[
+    "greenhouse.io",
+    "greenhouse-mail.io",
+    "ashbyhq.com",
+    "lever.co",
+    "workday.com",
+    "myworkday.com",
+    "myworkdayjobs.com",
+    "icims.com",
+    "smartrecruiters.com",
+    "jobvite.com",
+    "taleo.net",
+    "successfactors.com",
+    "bamboohr.com",
+    "breezy.hr",
+    "recruitee.com",
+    "jazzhr.com",
+    "rippling.com",
+    "gem.com",
+    "eightfold.ai",
+    "phenom.com",
+    "avature.net",
+    "oraclecloud.com",
+    "ultipro.com",
+    "dayforce.com",
+    "paylocity.com",
+    "pinpointhq.com",
+    "workablemail.com",
+    "workable.com",
+    "dover.io",
+    "dover.com",
+];
+const GENERIC_NON_COMPANY_DOMAINS: &[&str] = &[
+    "example.com",
+    "example.org",
+    "example.net",
+    "example.test",
+    "linkedin.com",
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+    "icloud.com",
+    "proton.me",
+    "protonmail.com",
+    "sendgrid.net",
+    "amazonses.com",
+    "mailgun.org",
+    "postmarkapp.com",
+    "sparkpostmail.com",
+];
+const GENERIC_SUBDOMAIN_LABELS: &[&str] = &[
+    "mail",
+    "mg",
+    "em",
+    "e",
+    "m",
+    "us",
+    "eu",
+    "uk",
+    "ap",
+    "na",
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "careers",
+    "jobs",
+    "recruiting",
+    "talent",
+    "apply",
+    "hr",
+    "notifications",
+    "notify",
+    "alerts",
+    "updates",
+    "info",
+    "hello",
+    "comms",
+    "smtp",
+    "bounce",
+    "send",
+    "email",
+    "app",
+    "go",
+    "www",
+];
 
 /// Sanitized inbound message normalized from Gmail, IMAP, or LinkedIn notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +318,31 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
         };
     }
 
+    // 4b. Actionable contract / offer invitations (e.g. B2B contract platform invite or offer)
+    if is_actionable_contract_or_offer(&combined_lower) {
+        let rec_channel =
+            if combined_lower.contains("agency") || combined_lower.contains("search firm") {
+                RecruiterChannel::AgencyOutreach
+            } else {
+                RecruiterChannel::InternalRecruiter
+            };
+        let summary = summary_text(raw);
+        return ClassifiedMessage {
+            event: EmailEvent::RecruiterOutreach {
+                channel: rec_channel,
+                summary,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr.or_else(|| Some(raw.from_address.trim().to_owned())),
+            linkedin_thread_url,
+            counterpart_label,
+            is_recruiter_thread: true,
+            is_automated_bulk: false,
+        };
+    }
+
     // 5. Assessments / Take-homes
     if is_assessment(&combined_lower) {
         let provider = infer_assessment_provider(&combined_lower);
@@ -299,7 +411,43 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
         };
     }
 
-    // 9. Default: recruiter outreach thread over email
+    // 8b. Automated no-reply / unreplyable ATS relay messages MUST NEVER spawn recruiter threads.
+    let automated_noreply = is_automated_noreply_sender(&from_local, &reply_local, &raw.headers)
+        || is_unreplyable_ats_relay(&from_domain, &reply_local);
+    if automated_noreply {
+        if !is_security_code_email(&combined_lower) && is_application_status_notice(&combined_lower)
+        {
+            return ClassifiedMessage {
+                event: EmailEvent::SubmissionReceipt {
+                    confirmation_id: req_id_hint.clone(),
+                },
+                channel,
+                company_hint,
+                req_id_hint,
+                reply_to_address: reply_addr,
+                linkedin_thread_url,
+                counterpart_label,
+                is_recruiter_thread: false,
+                is_automated_bulk: false,
+            };
+        }
+        return ClassifiedMessage {
+            event: EmailEvent::RecruiterOutreach {
+                channel: RecruiterChannel::InternalRecruiter,
+                summary: summary_text(raw),
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            linkedin_thread_url,
+            counterpart_label,
+            is_recruiter_thread: false,
+            is_automated_bulk: false,
+        };
+    }
+
+    // 9. Default: conversational recruiter outreach thread over email (replyable human sender)
     let rec_channel = if combined_lower.contains("agency") || combined_lower.contains("search firm")
     {
         RecruiterChannel::AgencyOutreach
@@ -308,11 +456,7 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
     } else {
         RecruiterChannel::InternalRecruiter
     };
-    let summary = if raw.snippet.trim().is_empty() {
-        raw.subject.trim().to_owned()
-    } else {
-        raw.snippet.trim().to_owned()
-    };
+    let summary = summary_text(raw);
     ClassifiedMessage {
         event: EmailEvent::RecruiterOutreach {
             channel: rec_channel,
@@ -327,6 +471,92 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
         is_recruiter_thread: true,
         is_automated_bulk: false,
     }
+}
+
+fn summary_text(raw: &RawInboundMessage) -> String {
+    if raw.snippet.trim().is_empty() {
+        raw.subject.trim().to_owned()
+    } else {
+        raw.snippet.trim().to_owned()
+    }
+}
+
+fn is_noreply_local(local: &str) -> bool {
+    let l = local.trim();
+    if l.is_empty() {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "no-reply",
+        "noreply",
+        "do-not-reply",
+        "donotreply",
+        "no_reply",
+        "do_not_reply",
+        "auto-reply",
+        "autoreply",
+        "automated",
+        "mailer-daemon",
+        "postmaster",
+        "bounce",
+        "bounces",
+    ];
+    if EXACT.contains(&l) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "no-reply",
+        "noreply",
+        "do-not-reply",
+        "donotreply",
+        "no_reply",
+        "do_not_reply",
+    ];
+    if PREFIXES.iter().any(|p| l.starts_with(p)) {
+        return true;
+    }
+    const SUFFIXES: &[&str] = &[
+        "-noreply",
+        "-no-reply",
+        "_noreply",
+        "_no-reply",
+        ".noreply",
+        ".no-reply",
+        "-donotreply",
+        "-do-not-reply",
+        "_donotreply",
+        "_do_not_reply",
+    ];
+    SUFFIXES.iter().any(|s| l.ends_with(s))
+}
+
+fn is_automated_noreply_sender(
+    from_local: &str,
+    reply_local: &str,
+    headers: &BTreeMap<String, String>,
+) -> bool {
+    if !reply_local.is_empty() && !is_noreply_local(reply_local) {
+        return false;
+    }
+    if is_noreply_local(from_local) {
+        return true;
+    }
+    header_ci(headers, "auto-submitted").is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        lower == "auto-generated" || lower == "auto-replied"
+    })
+}
+
+fn is_generic_ats_relay_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && GENERIC_ATS_RELAY_DOMAINS
+            .iter()
+            .any(|g| is_domain(domain, g))
+}
+
+fn is_unreplyable_ats_relay(from_domain: &str, reply_local: &str) -> bool {
+    is_generic_ats_relay_domain(from_domain)
+        && (reply_local.is_empty() || is_noreply_local(reply_local))
 }
 
 fn is_marketing_or_automated_digest(
@@ -410,15 +640,22 @@ fn header_ci<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'
         .map(|(_, v)| v.as_str())
 }
 
-fn extract_verification_code(combined: &str, combined_lower: &str) -> Option<String> {
-    let is_code_email = combined_lower.contains("security code")
+fn is_security_code_email(combined_lower: &str) -> bool {
+    combined_lower.contains("security code")
         || combined_lower.contains("verification code")
+        || combined_lower.contains("one-time code")
+        || combined_lower.contains("one-time passcode")
         || combined_lower.contains("enter the code")
-        || combined_lower.contains("confirm your application");
-    if !is_code_email {
+        || combined_lower.contains("copy and paste this code")
+        || combined_lower.contains("confirm your application")
+}
+
+fn extract_verification_code(combined: &str, combined_lower: &str) -> Option<String> {
+    if !is_security_code_email(combined_lower) {
         return None;
     }
 
+    // Pass 1: Greenhouse standard 8-character mixed alphanumeric code (e.g. A7K9P2M4).
     for token in combined.split_whitespace() {
         let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         if cleaned.len() == 8
@@ -429,6 +666,34 @@ fn extract_verification_code(combined: &str, combined_lower: &str) -> Option<Str
             return Some(cleaned.to_owned());
         }
     }
+
+    // Pass 2: 6-to-8 digit numeric security/verification code (e.g. 482910 or 84729104).
+    for token in combined.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if (6..=8).contains(&cleaned.len()) && cleaned.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(cleaned.to_owned());
+        }
+    }
+
+    // Pass 3: 6-to-8 character uppercase/mixed-case alphanumeric code immediately following a cue.
+    const CODE_CUES: &[&str] = &["code:", "code is:", "code is", "paste this code:"];
+    for cue in CODE_CUES {
+        if let Some(pos) = find_ascii_ci(combined, cue) {
+            let after = combined[pos + cue.len()..].trim_start();
+            if let Some(tok) = after.split_whitespace().next() {
+                let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                if (6..=8).contains(&cleaned.len())
+                    && cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && cleaned
+                        .bytes()
+                        .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                {
+                    return Some(cleaned.to_owned());
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -438,11 +703,27 @@ fn is_interview_invite(lower: &str) -> bool {
         || lower.contains("zoom.us")
         || lower.contains("meet.google.com")
         || lower.contains("interview invitation")
+        || lower.contains("invitation to interview")
         || lower.contains("invite you to interview")
+        || lower.contains("invited to interview")
         || lower.contains("schedule your interview")
+        || lower.contains("complete your ai interview")
+        || lower.contains("ai interview invitation")
         || lower.contains("recruiter screen")
         || lower.contains("technical screen")
         || lower.contains("book a time for your interview")
+}
+
+fn is_actionable_contract_or_offer(lower: &str) -> bool {
+    lower.contains("contract invitation")
+        || lower.contains("contract opportunity")
+        || lower.contains("freelance opportunity")
+        || lower.contains("consulting engagement")
+        || lower.contains("statement of work")
+        || lower.contains("offer letter")
+        || lower.contains("formal offer")
+        || lower.contains("pleased to offer you")
+        || lower.contains("extend an offer")
 }
 
 fn infer_interview_stage(lower: &str) -> String {
@@ -489,6 +770,11 @@ fn is_req_closed(lower: &str) -> bool {
 fn is_rejection(lower: &str) -> bool {
     lower.contains("not moving forward")
         || lower.contains("will not be moving forward")
+        || lower.contains("won't be moving forward")
+        || lower.contains("not selected to move forward")
+        || lower.contains("not be advancing your application")
+        || lower.contains("decided not to proceed")
+        || lower.contains("unable to move forward")
         || lower.contains("decided to move forward with other candidates")
         || lower.contains("pursue other candidates")
         || lower.contains("unfortunately, we will not")
@@ -499,10 +785,36 @@ fn is_rejection(lower: &str) -> bool {
 fn is_submission_receipt(lower: &str) -> bool {
     lower.contains("thank you for applying")
         || lower.contains("thanks for applying")
+        || lower.contains("thank you for your application")
+        || lower.contains("thanks for your application")
+        || lower.contains("thank you for submitting your application")
+        || lower.contains("thanks for submitting your application")
+        || lower.contains("thank you for your interest in")
+        || lower.contains("thanks for your interest in")
         || lower.contains("application received")
         || lower.contains("we received your application")
+        || lower.contains("we have received your application")
+        || lower.contains("we've received your application")
+        || lower.contains("application has been received")
+        || lower.contains("your application has been received")
         || lower.contains("application has been submitted")
+        || lower.contains("application was submitted")
+        || lower.contains("application submitted")
         || lower.contains("application confirmation")
+        || lower.contains("confirming receipt of your application")
+        || lower.contains("successfully submitted your application")
+        || lower.contains("received your submission")
+        || lower.contains("we've got your application")
+        || lower.contains("we got your application")
+}
+
+fn is_application_status_notice(lower: &str) -> bool {
+    lower.contains("your application")
+        || lower.contains("application for ")
+        || lower.contains("application to ")
+        || lower.contains("applying to ")
+        || lower.contains("applying for ")
+        || lower.contains("candidate portal")
 }
 
 fn extract_req_id(text: &str) -> Option<String> {
@@ -543,42 +855,156 @@ fn extract_company_hint(raw: &RawInboundMessage, from_domain: &str) -> Option<St
         }
     }
 
-    for marker in [" at ", " with ", " from "] {
-        if let Some(pos) = raw.subject.find(marker) {
+    for marker in [
+        " at ",
+        " with ",
+        " from ",
+        " applying to ",
+        " application to ",
+        " interest in ",
+    ] {
+        if let Some(pos) = find_ascii_ci(&raw.subject, marker) {
             let rest = raw.subject[pos + marker.len()..].trim();
-            let candidate = rest
-                .split(['—', '-', '|', ':', '(', '!'])
+            let before_sep = rest.split(" - ").next().unwrap_or(rest);
+            let candidate = before_sep
+                .split(['—', '|', ':', '(', '!', '?', ';'])
                 .next()
                 .unwrap_or("")
-                .trim();
-            if !candidate.is_empty() && candidate.len() <= 48 {
+                .trim()
+                .trim_end_matches(['.', ',', '!']);
+            if is_plausible_company_hint(candidate) {
                 return Some(candidate.to_owned());
             }
         }
     }
 
-    const GENERIC_DOMAINS: &[&str] = &[
-        "example.com",
-        "example.org",
-        "example.net",
-        "example.test",
-        "linkedin.com",
-        "greenhouse.io",
-        "ashbyhq.com",
-        "lever.co",
-        "myworkday.com",
-        "myworkdayjobs.com",
-        "smartrecruiters.com",
-    ];
-    if !from_domain.is_empty() && !GENERIC_DOMAINS.iter().any(|g| is_domain(from_domain, g)) {
-        if let Some(first_label) = from_domain.split('.').next() {
-            if !first_label.is_empty() {
-                return Some(first_label.to_owned());
-            }
+    let is_generic_domain = is_generic_ats_relay_domain(from_domain)
+        || GENERIC_NON_COMPANY_DOMAINS
+            .iter()
+            .any(|g| is_domain(from_domain, g));
+
+    if !from_domain.is_empty() && !is_generic_domain {
+        if let Some(label) = extract_company_label_from_domain(from_domain) {
+            return Some(label);
+        }
+    }
+
+    // For generic ATS relays (e.g. Ashby/Greenhouse no-reply addresses with a company display
+    // name), fall back to a non-generic display name instead of inventing `mail` or `us`.
+    if is_generic_ats_relay_domain(from_domain) {
+        if let Some(from_display) = extract_company_from_display_name(&raw.from_address) {
+            return Some(from_display);
         }
     }
 
     None
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
+        .filter(|&idx| haystack.is_char_boundary(idx) && haystack.is_char_boundary(idx + n.len()))
+}
+
+fn is_plausible_company_hint(candidate: &str) -> bool {
+    if candidate.len() < 2 || candidate.len() > 48 {
+        return false;
+    }
+    let lower = candidate.to_ascii_lowercase();
+    const INVALID_PREFIXES: &[&str] = &[
+        "the ",
+        "a ",
+        "an ",
+        "our ",
+        "this ",
+        "your ",
+        "position",
+        "role",
+        "job ",
+        "application",
+    ];
+    if INVALID_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "us" | "mail" | "apply" | "applying" | "interview" | "team" | "company"
+    )
+}
+
+fn extract_company_label_from_domain(domain: &str) -> Option<String> {
+    let labels: Vec<&str> = domain.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    let mut idx = 0;
+    while idx + 2 < labels.len() && GENERIC_SUBDOMAIN_LABELS.contains(&labels[idx]) {
+        idx += 1;
+    }
+    let label = labels[idx];
+    if label.len() < 2 || GENERIC_SUBDOMAIN_LABELS.contains(&label) {
+        return None;
+    }
+    Some(label.to_owned())
+}
+
+fn extract_company_from_display_name(from_address: &str) -> Option<String> {
+    let display = from_address.split('<').next()?;
+    let mut cleaned = display.trim().trim_matches('"').trim();
+    if cleaned.is_empty() || cleaned.contains('@') {
+        return None;
+    }
+    const TRAILING_NOISE: &[&str] = &[
+        " recruiting",
+        " careers",
+        " talent",
+        " talent team",
+        " jobs",
+        " hiring",
+        " hiring team",
+        " team",
+        " notifications",
+        " no-reply",
+        " noreply",
+        " do not reply",
+    ];
+    let lower = cleaned.to_ascii_lowercase();
+    for suffix in TRAILING_NOISE {
+        if lower.ends_with(suffix) && cleaned.len() > suffix.len() {
+            cleaned = cleaned[..cleaned.len() - suffix.len()].trim();
+            break;
+        }
+    }
+    let final_lower = cleaned.to_ascii_lowercase();
+    const GENERIC_NAMES: &[&str] = &[
+        "greenhouse",
+        "ashby",
+        "workday",
+        "lever",
+        "smartrecruiters",
+        "icims",
+        "no-reply",
+        "noreply",
+        "do not reply",
+        "donotreply",
+        "recruiting",
+        "careers",
+        "talent",
+        "jobs",
+        "notifications",
+        "mail",
+        "team",
+        "hiring",
+    ];
+    if cleaned.len() < 2 || cleaned.len() > 48 || GENERIC_NAMES.contains(&final_lower.as_str()) {
+        return None;
+    }
+    Some(cleaned.to_owned())
 }
 
 fn extract_linkedin_thread_url(text: &str) -> Option<String> {
