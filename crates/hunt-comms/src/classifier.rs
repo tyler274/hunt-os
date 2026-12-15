@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hunt_domain::{CommunicationChannel, EmailEvent, RecruiterChannel};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,18 @@ const LINKEDIN_HIT_REPLY_LOCAL: &str = "hit-reply";
 const LINKEDIN_INMAIL_LOCAL: &str = "inmail-hit-reply";
 const LINKEDIN_MESSAGES_LOCAL: &str = "messages-noreply";
 const LINKEDIN_DIGEST_LOCAL: &str = "messaging-digest-noreply";
+const AUTOMATED_BULK_LOCALS: &[&str] = &[
+    "notifications-noreply",
+    "jobalerts-noreply",
+    "jobs-noreply",
+    "jobs-listings",
+    "newsletters-noreply",
+    "editors-noreply",
+    "messaging-digest-noreply",
+    "digest-noreply",
+    "newsletter",
+    "marketing",
+];
 
 /// Sanitized inbound message normalized from Gmail, IMAP, or LinkedIn notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +49,31 @@ pub struct ClassifiedMessage {
     pub linkedin_thread_url: Option<String>,
     pub counterpart_label: String,
     pub is_recruiter_thread: bool,
+    pub is_automated_bulk: bool,
+}
+
+/// Extracts a normalized lowercase `local@domain` email address from a raw `From` / `Reply-To` header.
+pub fn extract_bare_email(raw: &str) -> String {
+    let (local, domain) = split_email_parts(raw);
+    if local.is_empty() || domain.is_empty() {
+        String::new()
+    } else {
+        format!("{local}@{domain}")
+    }
+}
+
+/// Returns `true` when `raw.from_address` matches one of the candidate's own synced email addresses.
+pub fn is_self_sent_message(raw: &RawInboundMessage, self_addresses: &BTreeSet<String>) -> bool {
+    if self_addresses.is_empty() {
+        return false;
+    }
+    let from_email = extract_bare_email(&raw.from_address);
+    if from_email.is_empty() {
+        return false;
+    }
+    self_addresses.iter().any(|addr| {
+        extract_bare_email(addr) == from_email || addr.trim().eq_ignore_ascii_case(&from_email)
+    })
 }
 
 /// Classifies a sanitized inbound message into a typed `EmailEvent`, `CommunicationChannel`,
@@ -96,6 +133,15 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
     let linkedin_thread_url = extract_linkedin_thread_url(&combined);
     let counterpart_label = extract_counterpart_label(raw, &company_hint);
 
+    let is_direct_linkedin_reply = is_linkedin
+        && (from_local == LINKEDIN_HIT_REPLY_LOCAL
+            || reply_local == LINKEDIN_HIT_REPLY_LOCAL
+            || from_local == LINKEDIN_INMAIL_LOCAL
+            || reply_local == LINKEDIN_INMAIL_LOCAL);
+
+    let is_digest_or_marketing = !is_direct_linkedin_reply
+        && is_marketing_or_automated_digest(raw, &from_local, &subject_lower, &combined_lower);
+
     // 1. Greenhouse / ATS 8-character alphanumeric verification code
     if let Some(code) = extract_verification_code(&combined, &combined_lower) {
         return ClassifiedMessage {
@@ -110,10 +156,34 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
+            is_automated_bulk: false,
         };
     }
 
-    // 2. LinkedIn InMail / Chat recruiter outreach
+    // 2. Marketing newsletters, job-alert blasts, and automated LinkedIn impression digests
+    if is_digest_or_marketing {
+        let summary = if raw.snippet.trim().is_empty() {
+            raw.subject.trim().to_owned()
+        } else {
+            raw.snippet.trim().to_owned()
+        };
+        return ClassifiedMessage {
+            event: EmailEvent::RecruiterOutreach {
+                channel: RecruiterChannel::InternalRecruiter,
+                summary,
+            },
+            channel,
+            company_hint,
+            req_id_hint,
+            reply_to_address: reply_addr,
+            linkedin_thread_url,
+            counterpart_label,
+            is_recruiter_thread: false,
+            is_automated_bulk: true,
+        };
+    }
+
+    // 3. LinkedIn InMail / Chat recruiter outreach
     if is_linkedin {
         let summary = if raw.snippet.trim().is_empty() {
             raw.subject.trim().to_owned()
@@ -138,10 +208,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: true,
+            is_automated_bulk: false,
         };
     }
 
-    // 3. Interview invites (Ashby scheduler, Zoom, Calendly, Meet, recruiter/technical screen)
+    // 4. Interview invites (Ashby scheduler, Zoom, Calendly, Meet, recruiter/technical screen)
     if is_interview_invite(&combined_lower) {
         let stage = infer_interview_stage(&combined_lower);
         return ClassifiedMessage {
@@ -156,10 +227,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: true,
+            is_automated_bulk: false,
         };
     }
 
-    // 4. Assessments / Take-homes
+    // 5. Assessments / Take-homes
     if is_assessment(&combined_lower) {
         let provider = infer_assessment_provider(&combined_lower);
         return ClassifiedMessage {
@@ -174,10 +246,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
+            is_automated_bulk: false,
         };
     }
 
-    // 5. Workday requisition closure
+    // 6. Workday requisition closure
     if is_req_closed(&combined_lower) {
         return ClassifiedMessage {
             event: EmailEvent::ReqClosed,
@@ -188,10 +261,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
+            is_automated_bulk: false,
         };
     }
 
-    // 6. Rejections
+    // 7. Rejections
     if is_rejection(&combined_lower) {
         return ClassifiedMessage {
             event: EmailEvent::Rejection {
@@ -204,10 +278,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
+            is_automated_bulk: false,
         };
     }
 
-    // 7. ATS Submission Receipts
+    // 8. ATS Submission Receipts
     if is_submission_receipt(&combined_lower) {
         return ClassifiedMessage {
             event: EmailEvent::SubmissionReceipt {
@@ -220,10 +295,11 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
             linkedin_thread_url,
             counterpart_label,
             is_recruiter_thread: false,
+            is_automated_bulk: false,
         };
     }
 
-    // 8. Default: recruiter outreach thread over email
+    // 9. Default: recruiter outreach thread over email
     let rec_channel = if combined_lower.contains("agency") || combined_lower.contains("search firm")
     {
         RecruiterChannel::AgencyOutreach
@@ -249,7 +325,58 @@ pub fn classify_inbound_message(raw: &RawInboundMessage) -> ClassifiedMessage {
         linkedin_thread_url,
         counterpart_label,
         is_recruiter_thread: true,
+        is_automated_bulk: false,
     }
+}
+
+fn is_marketing_or_automated_digest(
+    raw: &RawInboundMessage,
+    from_local: &str,
+    subject_lower: &str,
+    combined_lower: &str,
+) -> bool {
+    if header_ci(&raw.headers, "list-unsubscribe").is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+
+    if header_ci(&raw.headers, "precedence").is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        lower == "bulk" || lower == "list"
+    }) {
+        return true;
+    }
+
+    if AUTOMATED_BULK_LOCALS.contains(&from_local) {
+        return true;
+    }
+
+    const DIGEST_PHRASES: &[&str] = &[
+        "tech recap",
+        "weekly roundup",
+        "daily roundup",
+        "roundup",
+        "daily digest",
+        "weekly digest",
+        "newsletter",
+        "who viewed your profile",
+        "new jobs match",
+        "jobs you may be interested in",
+        "job alert",
+    ];
+    if DIGEST_PHRASES
+        .iter()
+        .any(|phrase| subject_lower.contains(phrase) || combined_lower.contains(phrase))
+    {
+        return true;
+    }
+
+    if (subject_lower.contains("posts got") || combined_lower.contains("posts got"))
+        && combined_lower.contains("impressions")
+    {
+        return true;
+    }
+
+    false
 }
 
 fn split_email_parts(raw: &str) -> (String, String) {

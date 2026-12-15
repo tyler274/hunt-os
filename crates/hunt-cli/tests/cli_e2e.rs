@@ -768,6 +768,131 @@ fn hunt_cli_sync_gmail_reconciles_fixture_idempotently_and_supports_dry_run() {
 }
 
 #[test]
+fn hunt_cli_sync_gmail_filters_newsletters_linkedin_impressions_and_self_sent() {
+    let tmp = TempDirGuard::new("hunt-cli-sync-filter");
+    let db_path = tmp.path.join("hunt.db");
+    let fixture_path = tmp.path.join("mixed-inbox.json");
+
+    {
+        let mut store = SqliteStore::open(&db_path).expect("open db");
+        let opp = Opportunity {
+            id: OpportunityId::parse("databricks-6544383002").expect("id"),
+            company_slug: CompanySlug::parse("databricks").expect("slug"),
+            company_name: "Databricks".to_owned(),
+            role: "Senior Database Engine SWE".to_owned(),
+            req_id: "6544383002".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust-systems-agents.pdf".to_owned(),
+            url: "https://example.org/jobs/6544383002".to_owned(),
+            wave: "Wave 2".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some("2026-12-13".to_owned()),
+            submitted_via: SubmittedVia::User1Click,
+            notes: "Submitted".to_owned(),
+        };
+        store.upsert_opportunity(&opp).expect("seed databricks");
+    }
+
+    let candidate_acct = format!("{}@{}", "candidate", "example.com");
+    let li_notif_addr = format!("{}@{}", "notifications-noreply", "linkedin.com");
+    let li_hit_reply_addr = format!("{}@{}", "hit-reply", "linkedin.com");
+
+    let fixture = serde_json::json!({
+        "messages": [
+            {
+                "message_id": "m-newsletter-1",
+                "from_address": format!("Recruiting Digest <{}@{}>", "newsletter", "example.org"),
+                "reply_to": null,
+                "subject": "Tech Recap: Databricks and Cloud Systems",
+                "snippet": "Weekly roundup of engineering teams",
+                "body_text": "Databricks is featured in this Tech Recap newsletter.",
+                "received_at": "2026-12-15T08:00:00Z",
+                "received_at_epoch": 1_797_350_400,
+                "headers": {
+                    "List-Unsubscribe": "<https://example.org/unsub>"
+                }
+            },
+            {
+                "message_id": "m-impressions-2",
+                "from_address": format!("LinkedIn <{li_notif_addr}>"),
+                "reply_to": null,
+                "subject": "Your posts got 21 impressions",
+                "snippet": "Your posts got 21 impressions this week",
+                "body_text": "Check your LinkedIn analytics.",
+                "received_at": "2026-12-15T08:10:00Z",
+                "received_at_epoch": 1_797_351_000,
+                "headers": {}
+            },
+            {
+                "message_id": "m-self-3",
+                "from_address": format!("Candidate <{candidate_acct}>"),
+                "reply_to": null,
+                "subject": "Re: Quick question about Databricks role",
+                "snippet": "Sending my updated availability",
+                "body_text": "Here is my availability for next week.",
+                "received_at": "2026-12-15T08:20:00Z",
+                "received_at_epoch": 1_797_351_600,
+                "headers": {}
+            },
+            {
+                "message_id": "m-real-reply-4",
+                "from_address": format!("Recruiter <{li_hit_reply_addr}>"),
+                "reply_to": li_hit_reply_addr,
+                "subject": "Message replied: Senior Database Engine SWE at Databricks",
+                "snippet": "Happy to chat this afternoon!",
+                "body_text": "See https://www.linkedin.com/messaging/thread/2-valid42/",
+                "received_at": "2026-12-15T08:30:00Z",
+                "received_at_epoch": 1_797_352_200,
+                "headers": {}
+            }
+        ]
+    });
+    fs::write(
+        &fixture_path,
+        serde_json::to_string_pretty(&fixture).expect("json"),
+    )
+    .expect("write fixture");
+
+    let out = hunt_bin()
+        .args([
+            "sync-gmail",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--account",
+            &candidate_acct,
+            "--input-json",
+            fixture_path.to_str().expect("utf8 fixture"),
+        ])
+        .output()
+        .expect("run sync-gmail filtered");
+    assert!(
+        out.status.success(),
+        "sync-gmail failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "SYNC OK: scanned=4 reconciled=1 duplicates=0 interviews=0 threads=1 filtered=3"
+        ),
+        "stdout: {stdout}"
+    );
+
+    let store = SqliteStore::open(&db_path).expect("reopen db");
+    let threads = store.list_recruiter_threads().expect("threads");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].company_slug.as_str(), "databricks");
+    assert_eq!(threads[0].channel, CommunicationChannel::LinkedInInMail);
+}
+
+#[test]
 fn hunt_serve_loopback_serves_ui_and_all_live_json_apis() {
     let tmp = TempDirGuard::new("hunt-cli-serve");
     let db_path = tmp.path.join("hunt.db");

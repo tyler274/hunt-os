@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
 use hunt_comms::{
-    classify_inbound_message, reconcile_inbound_message, RawInboundMessage, ReconcileOutcome,
+    classify_inbound_message, is_self_sent_message, reconcile_inbound_message_with_config,
+    RawInboundMessage, ReconcileConfig, ReconcileOutcome,
 };
 use hunt_domain::ApplicationStatus;
 use hunt_store::SqliteStore;
@@ -32,6 +33,7 @@ pub struct SyncGmailSummary {
     pub scanned: usize,
     pub reconciled: usize,
     pub duplicates: usize,
+    pub filtered: usize,
     pub interviews: usize,
     pub threads: usize,
     pub dry_run: bool,
@@ -44,10 +46,15 @@ impl SyncGmailSummary {
         } else {
             "SYNC OK"
         };
-        format!(
+        let mut line = format!(
             "{prefix}: scanned={} reconciled={} duplicates={} interviews={} threads={}",
             self.scanned, self.reconciled, self.duplicates, self.interviews, self.threads
-        )
+        );
+        if self.filtered > 0 {
+            use std::fmt::Write as _;
+            let _ = write!(line, " filtered={}", self.filtered);
+        }
+        line
     }
 }
 
@@ -65,6 +72,17 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
         None => fetch_live_gmail_messages(&opts.accounts, &opts.query)?,
     };
 
+    let self_addresses: BTreeSet<String> = opts
+        .accounts
+        .iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let reconcile_config = ReconcileConfig {
+        self_addresses: self_addresses.clone(),
+        ..ReconcileConfig::default()
+    };
+
     let mut store = SqliteStore::open(&opts.db_path)?;
     let mut summary = SyncGmailSummary {
         scanned: messages.len(),
@@ -78,7 +96,15 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
                 summary.duplicates += 1;
                 continue;
             }
+            if is_self_sent_message(msg, &self_addresses) {
+                summary.filtered += 1;
+                continue;
+            }
             let classified = classify_inbound_message(msg);
+            if classified.is_automated_bulk {
+                summary.filtered += 1;
+                continue;
+            }
             summary.reconciled += 1;
             if classified.event.suggested_status() == Some(ApplicationStatus::Interview) {
                 summary.interviews += 1;
@@ -91,11 +117,14 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
     }
 
     for msg in &messages {
-        match reconcile_inbound_message(&mut store, msg)
+        match reconcile_inbound_message_with_config(&mut store, msg, &reconcile_config)
             .map_err(|err| CliError::InvalidArgs(format!("reconciliation failed: {err}")))?
         {
             ReconcileOutcome::DuplicateIgnored { .. } => {
                 summary.duplicates += 1;
+            }
+            ReconcileOutcome::FilteredIgnored { .. } => {
+                summary.filtered += 1;
             }
             ReconcileOutcome::Reconciled {
                 updated_status,
