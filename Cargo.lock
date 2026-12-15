@@ -340,6 +340,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hunt-desktop"
+version = "0.1.0"
+dependencies = [
+ "hunt-ats",
+ "hunt-comms",
+ "hunt-domain",
+ "hunt-store",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hunt-domain"
 version = "0.1.0"
 dependencies = [

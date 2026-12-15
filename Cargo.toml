@@ -8,6 +8,7 @@ members = [
     "crates/hunt-mcp",
     "crates/hunt-cli",
     "apps/ui",
+    "apps/tauri/src-tauri",
 ]
 
 [workspace.package]
