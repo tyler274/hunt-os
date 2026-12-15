@@ -51,4 +51,5 @@ jobs:
       - name: Run cargo-deny dependency audit
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          arguments: --all-features check advisories bans licenses sources
+          command: check
+          arguments: --all-features advisories bans licenses sources
