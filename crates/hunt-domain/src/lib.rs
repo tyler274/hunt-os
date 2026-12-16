@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod events;
 pub mod facts;
+pub mod fundraising;
 pub mod ids;
 pub mod opportunity;
 pub mod policy;
@@ -13,6 +14,10 @@ pub use events::{
     RecruiterMessage, RecruiterThread, ReplyApprovalState,
 };
 pub use facts::{EmployerFact, FactGraph, ProjectFact};
+pub use fundraising::{
+    check_stage, ContactSuppression, FirmKey, FundraisingStage, FundraisingViolation,
+    OutreachChannel, OutreachReadiness,
+};
 pub use ids::{slugify_company, validate_iso_date, CompanySlug, DomainError, OpportunityId};
 pub use opportunity::{
     ApplicationAttempt, ApplicationStatus, AtsPlatform, AttemptOutcome, EngagementModel,

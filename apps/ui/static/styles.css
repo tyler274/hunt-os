@@ -4287,3 +4287,52 @@ body.tv-mode .deadline-card:focus-visible {
     display: none;
   }
 }
+
+/* Private fundraising workspace */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.fund-import-label { cursor: pointer; }
+.fund-import-label:focus-within { box-shadow: 0 0 0 2px var(--c-cyan); }
+.fund-firm-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.fund-card {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.fund-card.is-suppressed { border-color: var(--c-declined); opacity: 0.85; }
+.fund-card.is-due { border-color: var(--c-action); }
+.fund-card-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.fund-card-title { font-weight: 600; font-size: 15px; }
+.fund-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.fund-stage { font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--c-cyan-soft); color: var(--c-cyan); }
+.fund-due { font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--c-action-soft); color: var(--c-action); }
+.fund-dnc { font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--c-declined-soft); color: var(--c-declined); }
+.fund-field { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.fund-field strong { color: var(--text); font-weight: 600; }
+.fund-section { display: flex; flex-direction: column; gap: 6px; }
+.fund-section summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.fund-list { margin: 0; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.fund-controls { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.fund-draft { padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid rgba(245, 196, 81, 0.4); background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
+.fund-draft.is-preferred { border-color: var(--c-cyan); }
+
+@media (max-width: 680px) {
+  .fund-firm-list { grid-template-columns: 1fr; }
+  .fund-controls { grid-template-columns: 1fr; }
+}

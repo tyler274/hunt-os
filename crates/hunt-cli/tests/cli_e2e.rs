@@ -3843,7 +3843,7 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         "up_stdout: {up_stdout}"
     );
     assert!(
-        up_stdout.contains("schema_version=2 applied=4/4"),
+        up_stdout.contains("schema_version=2 applied=5/5"),
         "up_stdout: {up_stdout}"
     );
     assert!(
@@ -3860,6 +3860,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         up_stdout.contains("m20261215_000004_prep_citations_and_guide: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000005_fundraising_workspace: Applied"),
         "up_stdout: {up_stdout}"
     );
 
@@ -3896,6 +3900,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         status_stdout.contains("m20261215_000004_prep_citations_and_guide: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("m20261215_000005_fundraising_workspace: Applied"),
         "status_stdout: {status_stdout}"
     );
 }
@@ -4896,4 +4904,159 @@ fn hunt_prep_studio_citations_and_career_guide_tool_calling_roundtrip() {
     assert!(!srch_json["hits"].as_array().expect("hits").is_empty());
 
     handle.shutdown();
+}
+
+fn fundraising_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, serde_json::Value) {
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, response) = tcp_http_request(addr, &request);
+    (status, serde_json::from_str(&response).expect("json"))
+}
+
+#[test]
+fn fundraising_workspace_is_private_deduplicated_suppressible_and_never_sends() {
+    let tmp = TempDirGuard::new("hunt-cli-fundraising");
+    let db_path = tmp.path.join("hunt.db");
+    let out_dir = tmp.path.join("pages");
+    let server = start_local_server(LocalServerConfig::new(db_path.clone(), None, 0))
+        .expect("start loopback server");
+    let addr = server.addr();
+    let sentinel = "SYNTHETIC_FIRM_THESIS_7731";
+    let import = serde_json::json!({
+        "schema_version": 1,
+        "firms": [{
+            "name": "Example Seed Partners",
+            "website": "https://www.example.com",
+            "thesis": sentinel,
+            "verified_on": "2026-12-15",
+            "sources": [{"label": "Team", "url": "https://example.com/team"}],
+            "contacts": [
+                {"name": "Pat Example", "title": "Partner", "channel": "email",
+                 "route": "pat@example.com", "source_url": "https://example.com/team",
+                 "verified_on": "2026-12-15"},
+                {"name": "Pat Example", "title": "Partner", "channel": "linkedin",
+                 "route": "https://www.linkedin.com/in/pat-example", "source_url": "https://example.com/team",
+                 "verified_on": "2026-12-15"}
+            ],
+            "preferred_channel": "email",
+            "drafts": [
+                {"channel": "email", "subject": "Dabney.moe intro", "body": "Hello from Dabney.moe."},
+                {"channel": "linkedin", "body": "Hi Pat, Dabney.moe here."}
+            ],
+            "stage": "draft_ready",
+            "follow_up_on": "2026-12-01"
+        }]
+    })
+    .to_string();
+
+    let (status, body) = fundraising_request(addr, "POST", "/api/fundraising/import", &import);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["report"]["inserted"], 1);
+    let (status, body) = fundraising_request(addr, "POST", "/api/fundraising/import", &import);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["report"]["inserted"], 0);
+    assert_eq!(body["report"]["updated"], 1);
+
+    let (status, body) = fundraising_request(addr, "GET", "/api/fundraising", "");
+    assert_eq!(status, 200);
+    assert_eq!(body["firms"].as_array().expect("firms").len(), 1);
+    assert_eq!(body["firms"][0]["id"], "example.com");
+    assert_eq!(
+        body["firms"][0]["drafts"].as_array().expect("drafts").len(),
+        2
+    );
+    assert_eq!(body["summary"]["draft_ready"], 1);
+    assert_eq!(body["summary"]["follow_ups_due"], 1);
+
+    let (status, body) = fundraising_request(
+        addr,
+        "POST",
+        "/api/fundraising/firms/example.com/drafts",
+        r#"{"channel":"linkedin","body":"Edited LinkedIn intro."}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = fundraising_request(
+        addr,
+        "PATCH",
+        "/api/fundraising/firms/example.com",
+        r#"{"preferred_channel":"firm_form"}"#,
+    );
+    assert_eq!(status, 400, "preferred channel needs a sourced route");
+    let (status, _) = fundraising_request(
+        addr,
+        "PATCH",
+        "/api/fundraising/firms/example.com",
+        r#"{"do_not_contact":"Asked not to be contacted"}"#,
+    );
+    assert_eq!(status, 400, "do-not-contact must leave outreach stages");
+    let (status, body) = fundraising_request(
+        addr,
+        "PATCH",
+        "/api/fundraising/firms/example.com",
+        r#"{"stage":"passed","do_not_contact":"Asked not to be contacted","follow_up_on":null}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["firm"]["suppression"]["state"], "do_not_contact");
+    let (status, _) = fundraising_request(
+        addr,
+        "POST",
+        "/api/fundraising/firms/example.com/drafts",
+        r#"{"channel":"email","body":"Should be rejected."}"#,
+    );
+    assert_eq!(status, 400, "suppressed firms accept no drafts");
+    let (status, _) = fundraising_request(addr, "PATCH", "/api/fundraising/firms/missing", "{}");
+    assert_eq!(status, 404);
+
+    for path in [
+        "/api/fundraising/firms/example.com/send",
+        "/api/fundraising/firms/example.com/connect",
+        "/api/fundraising/firms/example.com/schedule",
+    ] {
+        let (status, _) = fundraising_request(addr, "POST", path, "{}");
+        assert_eq!(status, 404, "{path} must not exist");
+    }
+    let cross_origin = format!(
+        "GET /api/fundraising HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://external.invalid\r\n\r\n"
+    );
+    assert_eq!(tcp_http_request(addr, &cross_origin).0, 400);
+    let text_write = format!(
+        "POST /api/fundraising/import HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    assert_eq!(tcp_http_request(addr, &text_write).0, 400);
+    server.shutdown();
+
+    let publish = hunt_bin()
+        .arg("publish-pages")
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--out")
+        .arg(&out_dir)
+        .output()
+        .expect("run publish-pages");
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    for entry in fs::read_dir(&out_dir).expect("pages out") {
+        let path = entry.expect("entry").path();
+        if path.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&path).expect("read")).into_owned();
+            for leaked in [
+                sentinel,
+                "Example Seed Partners",
+                "pat@example.com",
+                "Dabney.moe intro",
+            ] {
+                assert!(!text.contains(leaked), "{} leaked {leaked}", path.display());
+            }
+        }
+    }
 }
