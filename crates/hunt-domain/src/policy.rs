@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::calendar::CalendarDate;
 use crate::ids::{CompanySlug, DomainError, OpportunityId};
 
 /// Employer-enforced rolling application limit (for example, 3 applications per 30 days).
@@ -32,6 +33,14 @@ impl RollingCap {
 
     pub fn window_days(self) -> u16 {
         self.window_days
+    }
+
+    /// Whether a submission made on `applied` still counts toward this cap on `today`.
+    /// An unknown date counts, so missing evidence never frees a slot.
+    pub fn counts_on(self, applied: Option<&CalendarDate>, today: &CalendarDate) -> bool {
+        applied.is_none_or(|date| {
+            today.days_since_epoch() - date.days_since_epoch() <= i64::from(self.window_days)
+        })
     }
 }
 
@@ -108,17 +117,6 @@ impl CompanyPolicy {
 
     pub fn recruiter_lock(&self) -> &RecruiterLock {
         &self.recruiter_lock
-    }
-
-    /// Counts how many submission timestamps (Unix seconds) fall within `window_days` of `now_epoch`.
-    pub fn count_recent_in_window(applied_epochs: &[u64], now_epoch: u64, window_days: u16) -> u16 {
-        let window_secs = u64::from(window_days).saturating_mul(86_400);
-        let cutoff = now_epoch.saturating_sub(window_secs);
-        let count = applied_epochs
-            .iter()
-            .filter(|&&ts| ts >= cutoff && ts <= now_epoch)
-            .count();
-        u16::try_from(count).unwrap_or(u16::MAX)
     }
 
     /// Single owning policy gate: validates that submitting `opportunity` violates no active
