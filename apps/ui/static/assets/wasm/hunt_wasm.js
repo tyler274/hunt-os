@@ -13,6 +13,31 @@ export class LedgerEngine {
         wasm.__wbg_ledgerengine_free(ptr, 0);
     }
     /**
+     * KPI and chart values (`DashboardCharts`) for the overview tab on campaign day `today`.
+     * @param {string} today
+     * @returns {string}
+     */
+    chartsJson(today) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(today, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.ledgerengine_chartsJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * Dashboard stats view (totals, splits, and status pill counts) derived from `statsJson`.
      * @param {string} today
      * @returns {string}
@@ -106,6 +131,33 @@ export class LedgerEngine {
             const ptr0 = passStringToWasm0(today, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
             const ret = wasm.ledgerengine_statsJson(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Filters, sorts and paginates the ledger table. Takes a `LedgerQuery` and returns a
+     * `LedgerView` whose `rows` index the application array this engine was built from.
+     * Throws on an unknown status, track, ATS or sort key instead of ignoring it.
+     * @param {string} query_json
+     * @returns {string}
+     */
+    viewJson(query_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(query_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.ledgerengine_viewJson(this.__wbg_ptr, ptr0, len0);
             var ptr2 = ret[0];
             var len2 = ret[1];
             if (ret[3]) {

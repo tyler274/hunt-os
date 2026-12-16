@@ -1,4 +1,699 @@
 {
+  "charts": {
+    "ats": [
+      {
+        "label": "Greenhouse",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.8333333333333334,
+            "value": 5
+          },
+          {
+            "fraction": 0.16666666666666666,
+            "value": 1
+          }
+        ],
+        "total": 6
+      },
+      {
+        "label": "Ashby",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.5,
+            "value": 3
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 3
+      },
+      {
+        "label": "Custom",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 2
+          },
+          {
+            "fraction": 0.16666666666666666,
+            "value": 1
+          }
+        ],
+        "total": 3
+      },
+      {
+        "label": "Lever",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 2
+          },
+          {
+            "fraction": 0.16666666666666666,
+            "value": 1
+          }
+        ],
+        "total": 3
+      },
+      {
+        "label": "Workday",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 2
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 2
+      },
+      {
+        "label": "Amazon",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.16666666666666666,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      }
+    ],
+    "companies": [
+      {
+        "label": "Nimbus Cloud",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 1.0,
+            "value": 3
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 3
+      },
+      {
+        "label": "Aegis Systems",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Apex Quant Labs",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Cinder Storage",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Cobalt Runtime",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Helios Silicon",
+        "segments": [
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Kestrel AI",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Solstice ML",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Stratos FPGA",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Vanguard Compute",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Veritas Genomics",
+        "segments": [
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Aurora Photonics",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Civic Mesh",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Forge Infra",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Lumen Health",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.3333333333333333,
+            "value": 1
+          }
+        ],
+        "total": 1
+      }
+    ],
+    "funnel": [
+      {
+        "fraction": 0.15384615384615385,
+        "stage": "queued",
+        "value": 2
+      },
+      {
+        "fraction": 0.15384615384615385,
+        "stage": "ready",
+        "value": 2
+      },
+      {
+        "fraction": 1.0,
+        "stage": "submitted",
+        "value": 13
+      },
+      {
+        "fraction": 0.15384615384615385,
+        "stage": "interview",
+        "value": 2
+      },
+      {
+        "fraction": 0.0,
+        "stage": "offer",
+        "value": 0
+      }
+    ],
+    "kpis": {
+      "actionNeeded": 0,
+      "contractB2b": 5,
+      "dailyGoal": 10,
+      "fullTime": 13,
+      "goalPct": 20,
+      "goalRemaining": 8,
+      "interviews": 2,
+      "pipelinePct": 76,
+      "queued": 2,
+      "readyToSubmit": 2,
+      "submitted": 13,
+      "submittedToday": 2,
+      "todayDate": "2026-12-15",
+      "uniqueCompaniesSubmitted": 11,
+      "uniqueCompaniesTotal": 16
+    },
+    "tracks": [
+      {
+        "label": "B2B Consulting",
+        "segments": [
+          {
+            "fraction": 0.6,
+            "value": 3
+          },
+          {
+            "fraction": 0.4,
+            "value": 2
+          }
+        ],
+        "total": 5
+      },
+      {
+        "label": "Rust & Systems",
+        "segments": [
+          {
+            "fraction": 0.6,
+            "value": 3
+          },
+          {
+            "fraction": 0.2,
+            "value": 1
+          }
+        ],
+        "total": 4
+      },
+      {
+        "label": "Cloud & Observability",
+        "segments": [
+          {
+            "fraction": 0.6,
+            "value": 3
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 3
+      },
+      {
+        "label": "GPU & Silicon",
+        "segments": [
+          {
+            "fraction": 0.2,
+            "value": 1
+          },
+          {
+            "fraction": 0.2,
+            "value": 1
+          }
+        ],
+        "total": 2
+      },
+      {
+        "label": "AI Agents & ML",
+        "segments": [
+          {
+            "fraction": 0.2,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Finance & Fintech",
+        "segments": [
+          {
+            "fraction": 0.2,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Healthcare & Genomics",
+        "segments": [
+          {
+            "fraction": 0.2,
+            "value": 1
+          },
+          {
+            "fraction": 0.0,
+            "value": 0
+          }
+        ],
+        "total": 1
+      },
+      {
+        "label": "Union & Web",
+        "segments": [
+          {
+            "fraction": 0.0,
+            "value": 0
+          },
+          {
+            "fraction": 0.2,
+            "value": 1
+          }
+        ],
+        "total": 1
+      }
+    ],
+    "velocity": {
+      "days": [
+        {
+          "barFraction": 0.3,
+          "cumulative": 3,
+          "cumulativeFraction": 0.23076923076923078,
+          "date": "2026-12-12",
+          "submitted": 3
+        },
+        {
+          "barFraction": 0.4,
+          "cumulative": 7,
+          "cumulativeFraction": 0.5384615384615384,
+          "date": "2026-12-13",
+          "submitted": 4
+        },
+        {
+          "barFraction": 0.4,
+          "cumulative": 11,
+          "cumulativeFraction": 0.8461538461538461,
+          "date": "2026-12-14",
+          "submitted": 4
+        },
+        {
+          "barFraction": 0.2,
+          "cumulative": 13,
+          "cumulativeFraction": 1.0,
+          "date": "2026-12-15",
+          "submitted": 2
+        }
+      ],
+      "goalFraction": 1.0
+    }
+  },
   "dashboardStats": {
     "byAts": [
       {
@@ -1391,5 +2086,617 @@
     },
     "updatedAt": "2026-12-15T12:00:00Z"
   },
-  "today": "2026-12-15"
+  "today": "2026-12-15",
+  "views": {
+    "action-group": {
+      "ok": {
+        "end": 2,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          13,
+          14
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "b2b-track-by-resume": {
+      "ok": {
+        "end": 5,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          5,
+          10,
+          11,
+          14,
+          16
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "company-nimbus-by-track": {
+      "ok": {
+        "end": 3,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          6,
+          9,
+          12
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "default": {
+      "ok": {
+        "end": 18,
+        "hasFilters": false,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          0,
+          8,
+          9,
+          10,
+          1,
+          11,
+          12,
+          17,
+          13,
+          14,
+          15,
+          16
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "malformed-json": {
+      "error": "EOF while parsing a value at line 1 column 17"
+    },
+    "no-match": {
+      "ok": {
+        "end": 0,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "page-2-of-5": {
+      "ok": {
+        "end": 10,
+        "hasFilters": false,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 2,
+        "rows": [
+          1,
+          11,
+          12,
+          17,
+          0,
+          8,
+          9,
+          10,
+          4,
+          5,
+          6,
+          7,
+          2,
+          3,
+          13,
+          14,
+          15,
+          16
+        ],
+        "start": 5,
+        "total": 18,
+        "totalPages": 4
+      }
+    },
+    "page-clamped": {
+      "ok": {
+        "end": 18,
+        "hasFilters": false,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 4,
+        "rows": [
+          2,
+          8,
+          13,
+          4,
+          15,
+          11,
+          14,
+          1,
+          5,
+          16,
+          17,
+          6,
+          9,
+          12,
+          3,
+          10,
+          7,
+          0
+        ],
+        "start": 15,
+        "total": 18,
+        "totalPages": 4
+      }
+    },
+    "search-rust-by-ats": {
+      "ok": {
+        "end": 6,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          7,
+          2,
+          11,
+          8,
+          4,
+          17
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "show-all-by-status": {
+      "ok": {
+        "end": 18,
+        "hasFilters": false,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 3,
+        "rows": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 4
+      }
+    },
+    "submitted-greenhouse": {
+      "ok": {
+        "end": 5,
+        "hasFilters": true,
+        "options": {
+          "ats": [
+            "Amazon",
+            "Ashby",
+            "Custom",
+            "Greenhouse",
+            "Lever",
+            "Workday"
+          ],
+          "companies": [
+            "Aegis Systems",
+            "Apex Quant Labs",
+            "Aurora Photonics",
+            "Cinder Storage",
+            "Civic Mesh",
+            "Cobalt Runtime",
+            "Forge Infra",
+            "Helios Silicon",
+            "Kestrel AI",
+            "Lumen Health",
+            "Meridian DB",
+            "Nimbus Cloud",
+            "Solstice ML",
+            "Stratos FPGA",
+            "Vanguard Compute",
+            "Veritas Genomics"
+          ],
+          "tracks": [
+            "AI Agents & ML",
+            "B2B Consulting",
+            "Cloud & Observability",
+            "Finance & Fintech",
+            "GPU & Silicon",
+            "Healthcare & Genomics",
+            "Rust & Systems",
+            "Union & Web"
+          ]
+        },
+        "page": 1,
+        "rows": [
+          8,
+          3,
+          9,
+          12,
+          6
+        ],
+        "start": 0,
+        "total": 18,
+        "totalPages": 1
+      }
+    },
+    "unknown-field": {
+      "error": "unknown field `limit`, expected one of `search`, `status`, `track`, `ats`, `company`, `sort`, `page`, `pageSize`, `showAll` at line 1 column 117"
+    },
+    "unknown-sort-key": {
+      "error": "unknown variant `salary`, expected one of `appliedDate`, `company`, `role`, `track`, `ats`, `location`, `resume`, `status` at line 1 column 42"
+    },
+    "unknown-status": {
+      "error": "unknown ApplicationStatus: \"offer\" at line 1 column 18"
+    },
+    "unknown-track": {
+      "error": "unknown variant `Basket Weaving`, expected one of `GPU & Silicon`, `Rust & Systems`, `AI Agents & ML`, `Cloud & Observability`, `Healthcare & Genomics`, `Finance & Fintech`, `Union & Web`, `B2B Consulting` at line 1 column 43"
+    },
+    "zero-page-size": {
+      "error": "invalid value: integer `0`, expected a nonzero usize at line 1 column 89"
+    }
+  }
 }

@@ -5,14 +5,20 @@
 //! opportunity search index. Each rule lives here once so the dashboard and the server cannot
 //! disagree.
 
+mod charts;
 mod dashboard;
 mod search;
 mod tracker_io;
+mod view;
 
 use hunt_domain::{CalendarDate, DomainError, Opportunity};
 use hunt_search::{HybridIndex, SearchError, SearchPage, SearchQuery};
 use thiserror::Error;
 
+pub use charts::{
+    BarSegment, DashboardCharts, FunnelStage, FunnelStageKind, KpiSummary, StackedRow,
+    VelocityChart, VelocityDay, TOP_COMPANY_ROWS,
+};
 pub use dashboard::{
     DashboardAts, DashboardCompany, DashboardStats, DashboardTotals, StatusCounts,
 };
@@ -21,6 +27,10 @@ pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, KindSplitStats, PipelineStats,
     ResumeCount, StatusCount, TotalsStats, TrackCount, TrackerApplicationRow, TrackerLedgerFile,
     WaveCount, CAMPAIGN_START_DATE,
+};
+pub use view::{
+    FilterOptions, LedgerQuery, LedgerSort, LedgerView, SortDir, SortKey, StatusFilter,
+    DEFAULT_PAGE_SIZE,
 };
 
 /// Why a tracker ledger could not be loaded.
@@ -99,6 +109,11 @@ impl Ledger {
     /// The dashboard view of [`Ledger::stats`].
     pub fn dashboard_stats(&self, today: &CalendarDate) -> DashboardStats {
         self.stats(today).into()
+    }
+
+    /// KPI and chart values for the dashboard overview on campaign day `today`.
+    pub fn dashboard_charts(&self, today: &CalendarDate) -> DashboardCharts {
+        DashboardCharts::from_stats(&self.dashboard_stats(today))
     }
 
     /// Ranks opportunities with the same BM25 + vector RRF-60 engine as `GET /api/search`.

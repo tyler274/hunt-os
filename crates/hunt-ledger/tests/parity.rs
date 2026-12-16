@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use hunt_domain::CalendarDate;
-use hunt_ledger::Ledger;
+use hunt_ledger::{Ledger, LedgerQuery};
 use serde_json::{json, Map, Value};
 
 /// Queries exercised by both the native test and the WASM parity script.
@@ -36,9 +36,61 @@ fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn native_output() -> Value {
+fn demo_ledger() -> Ledger {
     let raw = fs::read_to_string(fixture_dir().join("demo-ledger.json")).expect("read fixture");
-    let ledger = Ledger::from_tracker_json(&raw).expect("fixture is a valid ledger");
+    Ledger::from_tracker_json(&raw).expect("fixture is a valid ledger")
+}
+
+/// A named ledger-view query shared with the WASM parity script. Each one goes through the same
+/// JSON parsing as the browser, so invalid ones must fail natively exactly as they do in WASM.
+#[derive(Clone)]
+struct ViewCase {
+    name: String,
+    raw: String,
+    valid: bool,
+}
+
+fn view_cases() -> Vec<ViewCase> {
+    let raw =
+        fs::read_to_string(fixture_dir().join("view-queries.json")).expect("read view queries");
+    let doc: Value = serde_json::from_str(&raw).expect("view queries json");
+    let cases = |group: &str, valid: bool| -> Vec<ViewCase> {
+        doc[group]
+            .as_array()
+            .expect("case group")
+            .iter()
+            .map(|case| ViewCase {
+                name: case["name"].as_str().expect("name").to_owned(),
+                raw: if valid {
+                    case["query"].to_string()
+                } else {
+                    case["raw"].as_str().expect("raw").to_owned()
+                },
+                valid,
+            })
+            .collect()
+    };
+    let mut all = cases("valid", true);
+    all.extend(cases("invalid", false));
+    all
+}
+
+fn view_result(ledger: &Ledger, query_json: &str) -> Value {
+    match serde_json::from_str::<LedgerQuery>(query_json) {
+        Ok(query) => json!({ "ok": ledger.view(&query) }),
+        Err(err) => json!({ "error": err.to_string() }),
+    }
+}
+
+fn views_in_order(ledger: &Ledger, cases: &[ViewCase]) -> Map<String, Value> {
+    cases
+        .iter()
+        .map(|case| (case.name.clone(), view_result(ledger, &case.raw)))
+        .collect()
+}
+
+fn native_output() -> Value {
+    let ledger = demo_ledger();
     let mut search = Map::new();
     for query in PARITY_QUERIES {
         let page = ledger.search(query, PARITY_LIMIT).expect("search");
@@ -50,6 +102,8 @@ fn native_output() -> Value {
         "today": PARITY_TODAY,
         "stats": ledger.stats(&parity_today()),
         "dashboardStats": ledger.dashboard_stats(&parity_today()),
+        "charts": ledger.dashboard_charts(&parity_today()),
+        "views": views_in_order(&ledger, &view_cases()),
         "search": search,
     })
 }
@@ -138,4 +192,111 @@ fn search_ranks_opportunities_and_honors_typos() {
     );
 
     assert_eq!(ledger.search("zzzz-nomatch", 20).expect("search").total, 0);
+}
+
+#[test]
+fn view_output_does_not_depend_on_query_order() {
+    let ledger = demo_ledger();
+    let cases = view_cases();
+    let forward = views_in_order(&ledger, &cases);
+    let reversed: Vec<_> = cases.iter().rev().cloned().collect();
+    assert_eq!(forward, views_in_order(&ledger, &reversed));
+    assert_eq!(
+        ledger.dashboard_charts(&parity_today()),
+        demo_ledger().dashboard_charts(&parity_today())
+    );
+}
+
+#[test]
+fn invalid_view_queries_are_rejected_whole() {
+    let ledger = demo_ledger();
+    for case in view_cases() {
+        let result = view_result(&ledger, &case.raw);
+        let keys: Vec<_> = result.as_object().expect("object").keys().collect();
+        let expected = if case.valid { "ok" } else { "error" };
+        assert_eq!(keys, [expected], "{}: {result}", case.name);
+    }
+}
+
+#[test]
+fn ledger_view_filters_sorts_and_pages() {
+    let ledger = demo_ledger();
+    let opps = ledger.opportunities();
+    let parse = |raw: &str| serde_json::from_str::<LedgerQuery>(raw).expect("query");
+
+    let all = ledger.view(&LedgerQuery::default());
+    assert_eq!(all.rows.len(), opps.len());
+    assert!(!all.has_filters);
+    let dates: Vec<_> = all
+        .rows
+        .iter()
+        .filter_map(|&i| opps[i].applied_date.as_deref())
+        .collect();
+    assert!(
+        dates.windows(2).all(|w| w[0] >= w[1]),
+        "newest first: {dates:?}"
+    );
+    assert!(
+        all.rows
+            .iter()
+            .skip_while(|&&i| opps[i].applied_date.is_some())
+            .all(|&i| opps[i].applied_date.is_none()),
+        "undated rows sort last"
+    );
+
+    let paged = ledger.view(&parse(
+        r#"{"status":"all","sort":{"key":"company","dir":"asc"},"page":99,"pageSize":5,"showAll":false}"#,
+    ));
+    assert_eq!(paged.total_pages, opps.len().div_ceil(5));
+    assert_eq!(paged.page, paged.total_pages);
+    assert_eq!(paged.end, opps.len());
+
+    let action = ledger.view(&parse(
+        r#"{"status":"action_group","sort":{"key":"role","dir":"desc"},"page":1,"pageSize":30,"showAll":false}"#,
+    ));
+    assert!(action.has_filters);
+    assert!(!action.rows.is_empty());
+    assert!(action.rows.iter().all(|&i| matches!(
+        opps[i].status.as_tracker_str(),
+        "ready_to_submit" | "action_needed"
+    )));
+
+    let nimbus = ledger.view(&parse(
+        r#"{"search":"nimbus","status":"all","sort":{"key":"track","dir":"asc"},"page":1,"pageSize":30,"showAll":false}"#,
+    ));
+    assert_eq!(nimbus.rows.len(), 3);
+    assert_eq!(nimbus.options.companies.len(), all.options.companies.len());
+}
+
+#[test]
+fn chart_math_is_consistent_with_stats() {
+    let ledger = demo_ledger();
+    let stats = ledger.dashboard_stats(&parity_today());
+    let charts = ledger.dashboard_charts(&parity_today());
+
+    assert_eq!(
+        charts.kpis.submitted,
+        stats.totals.pipeline.submitted_campaign
+    );
+    assert!(charts.kpis.goal_pct <= 100);
+    assert_eq!(charts.velocity.days.len(), stats.by_date.len());
+    for chart in [&charts.tracks, &charts.ats, &charts.companies] {
+        assert!(chart
+            .iter()
+            .any(|row| row.segments.iter().map(|s| s.fraction).sum::<f64>() > 0.0));
+        for row in chart {
+            let total: usize = row.segments.iter().map(|s| s.value).sum();
+            assert!(total <= row.total, "{row:?}");
+            assert!(row
+                .segments
+                .iter()
+                .all(|s| (0.0..=1.0).contains(&s.fraction)));
+        }
+    }
+    assert!(charts.companies.len() <= hunt_ledger::TOP_COMPANY_ROWS);
+    assert!(charts
+        .funnel
+        .iter()
+        .all(|stage| (0.0..=1.0).contains(&stage.fraction)));
+    assert!(charts.funnel.iter().any(|stage| stage.fraction == 1.0));
 }
