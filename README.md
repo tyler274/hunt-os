@@ -91,6 +91,19 @@ Authentication modes supported by `hunt_orchestrator.config`:
 - **On-device LiteRT**: Use `LiteRTLocalConfig` with a local `.litertlm` checkpoint (zero cloud credentials).
 - **Local OpenAI-compatible server**: Use `LocalOpenAIConfig` for Ollama or LM Studio endpoints.
 
+## Compile a local resume
+
+Use `nix develop` on Linux with unprivileged user namespaces enabled. The compiler runs Tectonic offline in Bubblewrap. It needs a local package cache. On a new machine, run `tectonic --untrusted trusted-sample.tex` once with a trusted, nonpersonal sample that uses the same packages as your resume. Run this in a private working directory outside the repository.
+
+In `hunt serve`, set `HUNT_RESUME_DIR` to an existing private directory. Open **Resumes**, choose **Open .tex**, and paste a job description. **Reorder existing bullets by match** ranks single-line `\item` entries within each simple `itemize` list. It does not add claims or verify your source facts. Review the draft and select **Compile & preview**. Only PDFs that pass the one-page Letter and text checks appear in the directory. The same draft reuses its PDF.
+
+The CLI uses the same matcher and compiler. Choose new output paths to preserve the original files.
+
+```sh
+hunt resume tailor base.tex job.txt > draft.tex
+hunt resume compile draft.tex draft.pdf
+```
+
 ## Documentation & Brand Assets
 
 - [Brand System & Asset Guide](assets/brand/README.md)

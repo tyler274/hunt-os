@@ -39,9 +39,10 @@
             wasm-bindgen-cli
             binaryen
             poppler-utils
+            tectonic
             pkg-config
             git
-          ];
+          ] ++ lib.optionals stdenv.hostPlatform.isLinux [ bubblewrap util-linux coreutils ];
 
           mkShellWithProfile = profile: extraPackages: shellHook:
             pkgs.mkShell {

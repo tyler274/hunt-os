@@ -122,7 +122,12 @@ function main() {
     if (/script-src[^;]*(?:'unsafe-inline'|'unsafe-eval')/i.test(csp)) {
       errors.push('CSP script-src must not allow unsafe-inline or unsafe-eval');
     }
-    if (!csp.includes("object-src 'none'")) errors.push("CSP missing `object-src 'none'`");
+    for (const name of ['frame-src', 'object-src']) {
+      const directives = csp.split(';').map((d) => d.trim()).filter((d) => d.split(/\s+/)[0] === name);
+      if (directives.length !== 1 || directives[0] !== `${name} 'self'`) {
+        errors.push(`CSP must restrict ${name} to 'self' for PDF preview`);
+      }
+    }
     if (!csp.includes("base-uri 'self'")) errors.push("CSP missing `base-uri 'self'`");
   }
 

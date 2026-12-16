@@ -3,6 +3,7 @@
 pub mod demo;
 mod prep_guide;
 pub mod server;
+pub mod studio;
 pub mod sync_gmail;
 
 use std::collections::BTreeSet;
@@ -57,6 +58,8 @@ pub enum CliError {
     Ats(#[from] AtsError),
     #[error("resume verification failed: {0}")]
     ResumeVerification(#[from] ResumeVerificationError),
+    #[error("resume studio: {0}")]
+    Studio(#[from] studio::StudioError),
 }
 
 /// Action for the `hunt migrate` CLI subcommand.
@@ -101,6 +104,14 @@ pub enum Command {
         daily_goal: u16,
         campaign_name: String,
         updated_at: String,
+    },
+    CompileResume {
+        source: PathBuf,
+        output: PathBuf,
+    },
+    TailorResume {
+        source: PathBuf,
+        jd: PathBuf,
     },
     VerifyResume {
         pdf_path: PathBuf,
@@ -147,6 +158,8 @@ pub fn usage_text() -> &'static str {
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
   hunt publish-pages --db <db_path> --out <dir> [--ui-dir <apps/ui/static>] [--encrypt-passphrase-env <ENV_VAR>] [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
+  hunt resume compile <source.tex> <new.pdf>
+  hunt resume tailor <source.tex> <jd.txt>  (prints LaTeX to stdout)
   hunt verify-resume <pdf_path>
   hunt discover --ats <greenhouse|ashby|lever|smartrecruiters|workday|usajobs> --board <slug> [--query <kw>] [--location <loc>...] [--exclude-req <id>...] [--verify-liveness] [--db <db_path>] [--limit <N>]
   hunt threads --db <db_path>
@@ -200,6 +213,11 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "check-policy" => parse_check_policy(rest),
         "contracts" => parse_contracts(rest),
         "publish-pages" => parse_publish_pages(rest),
+        "resume" => match rest {
+            [action, source, output] if action == "compile" => Ok(Command::CompileResume { source: source.into(), output: output.into() }),
+            [action, source, jd] if action == "tailor" => Ok(Command::TailorResume { source: source.into(), jd: jd.into() }),
+            _ => Err(CliError::InvalidArgs("expected resume compile <source.tex> <new.pdf> or resume tailor <source.tex> <jd.txt>".into())),
+        },
         "verify-resume" => parse_verify_resume(rest),
         "discover" => parse_discover(rest),
         "threads" => parse_threads(rest),
@@ -1035,6 +1053,25 @@ pub fn execute_with_transport(
                 ui_files_copied,
                 vault_note
             )))
+        }
+        Command::CompileResume { source, output } => {
+            let latex = fs::read_to_string(&source).map_err(|err| CliError::ReadFile {
+                path: source,
+                source: err,
+            })?;
+            let result = studio::TectonicResumeCompiler::compile(&latex, &output)?;
+            Ok(CommandOutcome::Ok(format!(
+                "PASS: 1 page, SHA-256 {}",
+                result.sha256
+            )))
+        }
+        Command::TailorResume { source, jd } => {
+            let read = |path: PathBuf| {
+                fs::read_to_string(&path).map_err(|source| CliError::ReadFile { path, source })
+            };
+            Ok(CommandOutcome::Ok(
+                studio::tailor(&read(source)?, &read(jd)?)?.latex,
+            ))
         }
         Command::VerifyResume { pdf_path } => {
             let inspection = inspect_pdf_file(&pdf_path)?;
