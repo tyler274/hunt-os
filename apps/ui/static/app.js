@@ -5053,6 +5053,17 @@
   }
 
   // --- Stats Computation (Resilient Fallback) ------------------------------
+  const CAMPAIGN_DAY_FORMAT = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Phoenix',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+
+  function campaignToday() {
+    return CAMPAIGN_DAY_FORMAT.format(new Date());
+  }
+
   function computeStats(apps, meta, pre) {
     const dailyGoal = Number(pre?.totals?.dailyGoal || meta.dailyGoal || 100);
     const statusCounts = {
@@ -5129,10 +5140,7 @@
       return { date, submitted, cumulative: cum };
     });
 
-    const todayDate =
-      pre?.totals?.todayDate ||
-      (dates.length ? dates[dates.length - 1] : (meta.updatedAt || '').slice(0, 10)) ||
-      new Date().toISOString().slice(0, 10);
+    const todayDate = pre?.totals?.todayDate || campaignToday();
 
     const totals = {
       all: apps.length,

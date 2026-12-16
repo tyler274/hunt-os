@@ -20,7 +20,7 @@ use hunt_domain::{
     ReplyApprovalState, RoleTrack,
 };
 use hunt_store::{
-    today_iso_utc, BrowserScript, BrowserScriptFilter, NewBrowserScript, PipelineStats,
+    campaign_today, BrowserScript, BrowserScriptFilter, NewBrowserScript, PipelineStats,
     SqliteStore, StoreError,
 };
 use serde::{Deserialize, Serialize};
@@ -351,6 +351,7 @@ impl HuntDesktopHost {
             daily_goal.unwrap_or(DEFAULT_DAILY_GOAL),
             campaign_name.unwrap_or(DEFAULT_CAMPAIGN_NAME),
             updated_at.unwrap_or(DEFAULT_UPDATED_AT),
+            &campaign_today(),
         )?;
         Ok(stats)
     }
@@ -460,13 +461,12 @@ impl HuntDesktopHost {
     ) -> Result<UpdateApplicationStatusPayload, IpcError> {
         let opp_id = OpportunityId::parse(opportunity_id)?;
         let next_status = parse_ipc_editable_status(status_raw)?;
-        let today = today_iso_utc();
         let updated = self.store.update_application_status_and_notes(
             &opp_id,
             next_status,
             notes,
             applied_date,
-            &today,
+            &campaign_today(),
         )?;
         Ok(UpdateApplicationStatusPayload {
             updated: true,
@@ -600,7 +600,10 @@ impl HuntDesktopHost {
     ) -> Result<PolicyCheckPayload, IpcError> {
         let company = CompanySlug::parse(company_slug)?;
         let opp_id = OpportunityId::parse(opportunity_id)?;
-        match self.store.check_submission_policy(&company, &opp_id) {
+        match self
+            .store
+            .check_submission_policy(&company, &opp_id, &campaign_today())
+        {
             Ok(()) => Ok(PolicyCheckPayload {
                 allowed: true,
                 company_slug: company,

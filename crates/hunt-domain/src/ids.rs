@@ -19,6 +19,8 @@ pub enum DomainError {
     },
     #[error("invalid ISO date (expected YYYY-MM-DD): {value:?}")]
     InvalidDate { value: String },
+    #[error("invalid UTC timestamp (expected YYYY-MM-DDTHH:MM:SSZ): {value:?}")]
+    InvalidTimestamp { value: String },
     #[error("unknown {kind}: {value:?}")]
     UnknownEnumValue { kind: &'static str, value: String },
     #[error(

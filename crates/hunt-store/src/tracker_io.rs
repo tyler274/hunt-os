@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hunt_domain::{
-    slugify_company, validate_iso_date, ApplicationStatus, AtsPlatform, DomainError,
+    slugify_company, validate_iso_date, ApplicationStatus, AtsPlatform, CalendarDate, DomainError,
     EngagementModel, Opportunity, OpportunityId, OpportunityKind, RoleTrack, SowStage,
     SubmittedVia,
 };
@@ -335,6 +335,7 @@ pub fn compute_pipeline_stats(
     daily_goal: u16,
     campaign_name: &str,
     updated_at: &str,
+    today: &CalendarDate,
 ) -> PipelineStats {
     let mut status_counts: BTreeMap<ApplicationStatus, usize> = BTreeMap::new();
     let mut date_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -514,11 +515,7 @@ pub fn compute_pipeline_stats(
         );
     }
 
-    let today_date = date_counts
-        .keys()
-        .next_back()
-        .cloned()
-        .unwrap_or_else(|| updated_at.chars().take(10).collect());
+    let today_date = today.to_string();
 
     let mut by_date = Vec::with_capacity(date_counts.len());
     let mut cumulative = 0usize;

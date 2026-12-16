@@ -22,10 +22,12 @@ use hunt_ats::{
 };
 use hunt_comms::render_interview_pack_markdown;
 use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CompanySlug, DomainError, OpportunityId, OpportunityKind,
+    ApplicationStatus, AtsPlatform, CalendarDate, CompanySlug, DomainError, OpportunityId,
+    OpportunityKind,
 };
 use hunt_store::{
-    SqliteStore, StoreError, TrackerLedgerFile, UpsertDiscoveredPosting, UpsertOutcome,
+    campaign_today, SqliteStore, StoreError, TrackerLedgerFile, UpsertDiscoveredPosting,
+    UpsertOutcome,
 };
 use thiserror::Error;
 
@@ -102,6 +104,7 @@ pub enum Command {
         db_path: PathBuf,
         daily_goal: u16,
         campaign_name: String,
+        today: Option<CalendarDate>,
     },
     CheckPolicy {
         db_path: PathBuf,
@@ -189,7 +192,7 @@ pub enum CommandOutcome {
 pub fn usage_text() -> &'static str {
     "Usage:
   hunt import <json_path> --db <db_path>
-  hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>]
+  hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>] [--today <YYYY-MM-DD>]
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
   hunt publish-pages --db <db_path> --out <dir> [--ui-dir <apps/ui/static>] [--encrypt-passphrase-env <ENV_VAR>] [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
@@ -308,6 +311,7 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut daily_goal = DEFAULT_DAILY_GOAL;
     let mut campaign_name = DEFAULT_CAMPAIGN_NAME.to_owned();
+    let mut today = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -318,6 +322,10 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
             }
             "--campaign-name" => {
                 campaign_name = next_flag_value(args, &mut i, "--campaign-name")?;
+            }
+            "--today" => {
+                let raw = next_flag_value(args, &mut i, "--today")?;
+                today = Some(CalendarDate::parse(&raw)?);
             }
             "-h" | "--help" => return Ok(Command::Help),
             other => {
@@ -335,6 +343,7 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
         db_path,
         daily_goal,
         campaign_name,
+        today,
     })
 }
 
@@ -1039,9 +1048,12 @@ pub fn execute_with_transport(
             db_path,
             daily_goal,
             campaign_name,
+            today,
         } => {
             let store = SqliteStore::open(&db_path)?;
-            let stats = store.compute_stats(daily_goal, &campaign_name, DEFAULT_UPDATED_AT)?;
+            let today = today.unwrap_or_else(campaign_today);
+            let stats =
+                store.compute_stats(daily_goal, &campaign_name, DEFAULT_UPDATED_AT, &today)?;
             let mut out = String::new();
             let _ = writeln!(
                 out,
@@ -1093,7 +1105,7 @@ pub fn execute_with_transport(
             opportunity,
         } => {
             let store = SqliteStore::open(&db_path)?;
-            match store.check_submission_policy(&company, &opportunity) {
+            match store.check_submission_policy(&company, &opportunity, &campaign_today()) {
                 Ok(()) => Ok(CommandOutcome::Ok(format!(
                     "ALLOW: {company} / {opportunity}"
                 ))),

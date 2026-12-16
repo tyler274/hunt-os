@@ -29,6 +29,7 @@ fn optional_live_tracker_json_imports_losslessly_and_exports_zero_pii() {
             report.daily_goal,
             &report.campaign_name,
             "2026-12-15T00:00:00Z",
+            &hunt_store::campaign_today(),
         )
         .expect("compute stats");
     assert_eq!(stats.totals.all, report.total_in_file);

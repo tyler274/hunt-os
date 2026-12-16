@@ -27,13 +27,13 @@ use hunt_domain::{
 };
 use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
 use hunt_store::{
-    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyItemUpdate,
-    ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind, AssessmentPatch,
-    AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical, BrowserScriptFilter,
-    CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea, NewBrowserScript,
-    NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt, PracticeDifficulty,
-    PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError,
-    SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
+    campaign_today, today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus,
+    ApplyItemUpdate, ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind,
+    AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical,
+    BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
+    NewBrowserScript, NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt,
+    PracticeDifficulty, PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore,
+    StoreError, SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
     UpsertDiscoveredPosting, WatchAts, WatchPriority, WatchedCompany, WatchedCompanyPatch,
 };
 use serde_json::{json, Value};
@@ -951,7 +951,12 @@ fn api_stats(config: &LocalServerConfig) -> HttpResponse {
             .max()
     });
     let updated_at = resolve_live_updated_at(config, latest_applied.as_deref());
-    match store.compute_stats(config.daily_goal, &config.campaign_name, &updated_at) {
+    match store.compute_stats(
+        config.daily_goal,
+        &config.campaign_name,
+        &updated_at,
+        &campaign_today(),
+    ) {
         Ok(stats) => match serde_json::to_value(stats) {
             Ok(val) => HttpResponse::json_ok(&val),
             Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
@@ -1128,7 +1133,7 @@ fn api_policy_check(config: &LocalServerConfig, query: &str) -> HttpResponse {
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
-    match store.check_submission_policy(&company, &opp_id) {
+    match store.check_submission_policy(&company, &opp_id, &campaign_today()) {
         Ok(()) => HttpResponse::json_ok(&json!({
             "allowed": true,
             "company": company,
@@ -1290,7 +1295,7 @@ fn evaluate_queue_policy(
         });
     }
 
-    match store.check_submission_policy(company_slug, opp_id) {
+    match store.check_submission_policy(company_slug, opp_id, &campaign_today()) {
         Ok(()) => Ok(QueuePolicyDecision::Allowed {
             reason: "Passed recruiter-lock, rolling-cap, and duplicate checks".to_owned(),
         }),
@@ -2447,13 +2452,12 @@ fn api_update_application_status(
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
-    let default_today = today_iso_utc();
     match store.update_application_status_and_notes(
         &opp_id,
         next_status,
         notes,
         applied_date,
-        &default_today,
+        &campaign_today(),
     ) {
         Ok(updated_opp) => HttpResponse::json_ok(&json!({
             "updated": true,
@@ -3636,7 +3640,12 @@ fn compute_swarm_db_summary(
     config: &LocalServerConfig,
 ) -> Result<Value, StoreError> {
     let updated_at = resolve_live_updated_at(config, None);
-    let stats = store.compute_stats(config.daily_goal, &config.campaign_name, &updated_at)?;
+    let stats = store.compute_stats(
+        config.daily_goal,
+        &config.campaign_name,
+        &updated_at,
+        &campaign_today(),
+    )?;
     let threads_count = store.list_recruiter_threads()?.len();
     let practice_problems_count = store.count_practice_problems()?;
     Ok(json!({
@@ -5551,7 +5560,7 @@ fn api_create_apply_run(config: &LocalServerConfig, body: &[u8]) -> HttpResponse
 
         // Single-owner Rust Pre-Flight Safety Gate:
         // 1. Company policy (RecruiterLock, 30-day RollingCap, DuplicateOpportunity)
-        match store.check_submission_policy(&opp.company_slug, &opp.id) {
+        match store.check_submission_policy(&opp.company_slug, &opp.id, &campaign_today()) {
             Ok(()) => {}
             Err(StoreError::Policy(violation)) => {
                 status = ApplyItemStatus::PreflightBlocked;

@@ -338,7 +338,12 @@ mod tests {
 
         // AC2: Verify both original applied_date values remain preserved in daily stats!
         let stats = store
-            .compute_stats(100, "Search Campaign", "2026-12-14T23:59:00Z")
+            .compute_stats(
+                100,
+                "Search Campaign",
+                "2026-12-14T23:59:00Z",
+                &hunt_domain::CalendarDate::parse("2026-12-14").expect("date"),
+            )
             .expect("compute stats");
         assert_eq!(stats.totals.submitted_campaign, 2);
         assert_eq!(stats.totals.interviews, 1);
@@ -506,7 +511,11 @@ mod tests {
         ));
         let next_opp = OpportunityId::parse("tower-9999999").expect("id");
         assert!(matches!(
-            store.check_submission_policy(&tower_opp.company_slug, &next_opp),
+            store.check_submission_policy(
+                &tower_opp.company_slug,
+                &next_opp,
+                &hunt_domain::CalendarDate::parse("2026-12-14").expect("date"),
+            ),
             Err(StoreError::Policy(
                 PolicyViolation::RecruiterLockActive { .. }
             ))

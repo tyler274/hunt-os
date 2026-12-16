@@ -8,6 +8,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -674,7 +675,7 @@ class ApplyRunnerTests(unittest.TestCase):
         self.assertEqual(opp2["status"], "submitted")
         self.assertTrue(bool(opp2["applied_date"]))
 
-    def test_submit_verified_confirmation_preserves_existing_applied_date_and_draft_only_stops(self) -> None:
+    def test_submit_verified_confirmation_dates_draft_on_campaign_day_and_draft_only_stops(self) -> None:
         # 1. draft_only stops before Submit
         _insert_run_and_item(
             self.db_path,
@@ -713,7 +714,7 @@ class ApplyRunnerTests(unittest.TestCase):
         draft_row = self._query_one("SELECT status FROM apply_run_items WHERE id = ?", ("item-draft-1",))
         self.assertEqual(draft_row["status"], "draft_ready")
 
-        # 2. submit_verified on Ashby preserves pre-existing applied_date ('2026-12-10')
+        # 2. submit_verified on Ashby replaces the stale draft date ('2026-12-10') with today
         _insert_run_and_item(
             self.db_path,
             run_id="run-sub-1",
@@ -762,7 +763,34 @@ class ApplyRunnerTests(unittest.TestCase):
             ("opp-nimbus-ashby",),
         )
         self.assertEqual(opp_row["status"], "submitted")
-        self.assertEqual(opp_row["applied_date"], "2026-12-10")
+        self.assertEqual(opp_row["applied_date"], ar.campaign_today_iso())
+
+    def test_campaign_day_follows_america_phoenix(self) -> None:
+        late_evening = datetime(2026, 12, 16, 6, 59, tzinfo=timezone.utc)
+        midnight = datetime(2026, 12, 16, 7, 0, tzinfo=timezone.utc)
+        self.assertEqual(ar.campaign_today_iso(late_evening), "2026-12-15")
+        self.assertEqual(ar.campaign_today_iso(midnight), "2026-12-16")
+
+    def test_mark_submitted_keeps_existing_submission_date(self) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            "UPDATE opportunities SET status = 'submitted', applied_date = '2026-12-10' WHERE id = ?",
+            ("opp-nimbus-ashby",),
+        )
+        conn.commit()
+        conn.close()
+        repo = ar.ApplyRunRepository(self.db_path)
+        repo.mark_opportunity_submitted("opp-nimbus-ashby", today="2026-12-15")
+        repo.mark_opportunity_submitted("opp-acme-gh", today="2026-12-15")
+        repo.close()
+        self.assertEqual(
+            self._query_one("SELECT applied_date FROM opportunities WHERE id = ?", ("opp-nimbus-ashby",))[0],
+            "2026-12-10",
+        )
+        self.assertEqual(
+            self._query_one("SELECT applied_date FROM opportunities WHERE id = ?", ("opp-acme-gh",))[0],
+            "2026-12-15",
+        )
 
     def test_zero_pii_redaction_in_ndjson_events_and_sqlite_messages(self) -> None:
         _insert_run_and_item(
