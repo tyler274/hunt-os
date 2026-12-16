@@ -46,6 +46,10 @@
           <span class="search-trigger-label">Search</span>
           <kbd class="kbd-hint">⌘K</kbd>
         </button>
+        <button id="guide-drawer-trigger" class="btn btn-sm guide-trigger-btn" type="button" title="Open Plain-English Career Guide" aria-haspopup="dialog" aria-controls="guide-drawer">
+          <span aria-hidden="true">✦</span>
+          <span class="guide-trigger-label">Career Guide</span>
+        </button>
         <button id="live-sync-toggle" class="btn btn-sm live-sync-btn hidden" type="button" aria-pressed="true" title="Toggle 15s non-destructive background auto-sync">Live Sync: ON</button>
         <span id="topbar-campaign-pill" class="pill tabular hidden">0 submitted</span>
         <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
@@ -1138,35 +1142,144 @@
       </div>
     </section>
 
-    <!-- Tab 5: Interview Prep Packs (Live SQLite or Unlocked Vault) -->
+    <!-- Tab 5: Interview Prep Studio (Cited Tooltips & Self-Checks) + Fact-Checked Prep Packs -->
     <section id="panel-prep" class="tab-panel hidden">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2>Interview Prep Packs</h2>
-            <p id="prep-subtitle" class="card-desc">Exact submitted resume artifacts, JD requirements, and talking points for interviewing opportunities</p>
+      <div class="contracts-stack">
+        <!-- Interactive Interview Prep Studio with Cited Educational Tooltips -->
+        <div id="prep-studio-card" class="card prep-studio-card">
+          <div class="card-head">
+            <div>
+              <h2>Interactive Interview Prep Studio</h2>
+              <p class="card-desc">Plain-English study guides, clickable verified citation tooltips, and interactive self-check quiz cards for non-STEM &amp; technical roles alike</p>
+            </div>
+            <div class="inline-actions">
+              <span id="prep-studio-mastery-label" class="pill pill-vault-unlocked tabular">0% Mastery</span>
+              <button id="prep-glossary-toggle" class="btn btn-sm" type="button" aria-expanded="false" aria-controls="prep-glossary-panel">Citation Glossary</button>
+              <button id="prep-new-module-btn" class="btn btn-primary btn-sm hidden" type="button">+ New Study Guide</button>
+            </div>
+          </div>
+
+          <div class="prep-mastery-track" role="progressbar" aria-label="Overall interview prep mastery" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="prep-studio-mastery-bar" class="prep-mastery-fill"></div>
+          </div>
+
+          <div id="prep-studio-static-note" class="readonly-note hidden" role="note">
+            Read-only static mode: browse the Career Guide or launch <code>hunt serve</code> / <code>hunt demo</code> locally to save quiz mastery and author custom cited study guides in SQLite.
+          </div>
+
+          <div id="prep-studio-filters" class="status-pills" role="tablist" aria-label="Filter study guides by track"></div>
+          <div id="prep-studio-feedback" class="vault-feedback hidden" role="status"></div>
+
+          <!-- Collapsible Custom Study Guide Authoring Drawer -->
+          <section id="prep-studio-create-panel" class="answers-create-form hidden" aria-label="Create custom study guide">
+            <div class="app-editor-head">
+              <h3>Create Custom Cited Study Guide</h3>
+              <span class="safety-pill-amber">Zero-PII Enforced &middot; Supports inline [cite:star-method] tokens</span>
+            </div>
+            <form id="prep-studio-create-form" class="draft-form" novalidate>
+              <div class="deadlines-form-grid">
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-title">Study Guide Title</label>
+                  <input id="prep-new-title" class="search-input discover-input" type="text" placeholder="e.g., Clinic Front Desk Coordinator Guide" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-track">Career Track</label>
+                  <select id="prep-new-track" class="discover-select" aria-label="Study guide track">
+                    <option value="general_career">Beginner &amp; General Career</option>
+                    <option value="behavioral_star">Behavioral &amp; STAR Method</option>
+                    <option value="healthcare_ops">Healthcare &amp; Operations</option>
+                    <option value="finance_business">Finance, Office &amp; Business</option>
+                    <option value="trades_operations">Trades &amp; Logistics</option>
+                    <option value="systems_engineering">Technical &amp; Systems Engineering</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-difficulty">Level</label>
+                  <select id="prep-new-difficulty" class="discover-select" aria-label="Study guide difficulty">
+                    <option value="beginner">Beginner (Plain English)</option>
+                    <option value="intermediate">Intermediate</option>
+                    <option value="advanced">Advanced</option>
+                  </select>
+                </div>
+              </div>
+              <div class="discover-field">
+                <label class="field-label" for="prep-new-summary">Plain-English Summary</label>
+                <input id="prep-new-summary" class="search-input discover-input" type="text" placeholder="Short friendly summary of what this guide teaches…" autocomplete="off">
+              </div>
+              <div class="discover-field">
+                <label class="field-label" for="prep-new-body">Lesson Notes (use [cite:ats-keywords], [cite:star-method], [cite:hhs-hipaa], etc.)</label>
+                <textarea id="prep-new-body" class="draft-textarea" rows="4" placeholder="Write clear bullet points with inline [cite:star-method] tokens…"></textarea>
+              </div>
+              <div class="deadlines-form-grid">
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-question">Optional Practice Question</label>
+                  <input id="prep-new-question" class="search-input discover-input" type="text" placeholder="Self-check question…" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-hint">Hint</label>
+                  <input id="prep-new-hint" class="search-input discover-input" type="text" placeholder="Gentle hint…" autocomplete="off">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="prep-new-answer">Cited Model Answer</label>
+                  <input id="prep-new-answer" class="search-input discover-input" type="text" placeholder="Clear answer with [cite:star-method]…" autocomplete="off">
+                </div>
+              </div>
+              <div class="draft-actions">
+                <span class="card-desc">Saved locally in SeaORM SQLite. Click any [cite:...] pill to inspect verified sources.</span>
+                <div class="inline-actions">
+                  <button id="prep-new-cancel" class="btn btn-sm" type="button">Cancel</button>
+                  <button id="prep-new-submit" class="btn btn-primary btn-sm" type="submit">Save Study Guide</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <!-- Searchable Verified Citation Glossary -->
+          <section id="prep-glossary-panel" class="prep-glossary-panel hidden" aria-label="Verified educational citation glossary">
+            <div class="app-editor-head">
+              <h3>Verified Educational Citations Glossary</h3>
+              <input id="prep-glossary-search" class="search-input prep-glossary-search" type="search" placeholder="Search citations (ATS, STAR, HIPAA, OSHA, BLS, Rust, CUDA)…" autocomplete="off" spellcheck="false">
+            </div>
+            <div id="prep-glossary-list" class="prep-glossary-grid"></div>
+          </section>
+
+          <!-- Split Study Workspace: Module Catalog + Cited Reader & Quiz Cards -->
+          <div class="prep-studio-workspace">
+            <div id="prep-studio-list" class="prep-studio-list" role="listbox" aria-label="Interactive study modules"></div>
+            <article id="prep-studio-reader" class="prep-studio-reader" aria-live="polite"></article>
           </div>
         </div>
 
-        <div id="prep-generator-bar" class="prep-generator-bar">
-          <div class="prep-select-wrap">
-            <label class="field-label" for="prep-opportunity-select">Target Opportunity</label>
-            <select id="prep-opportunity-select" class="discover-select prep-select" aria-label="Select opportunity for prep pack">
-              <option value="">Loading opportunities…</option>
-            </select>
+        <!-- Existing Fact-Checked Opportunity Prep Packs -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Opportunity Prep Packs</h2>
+              <p id="prep-subtitle" class="card-desc">Exact submitted resume artifacts, JD requirements, and talking points for interviewing opportunities</p>
+            </div>
           </div>
-          <div class="prep-btn-group">
-            <button id="prep-generate-btn" class="btn btn-primary" type="button">Generate Fact-Checked Prep Pack</button>
-            <button id="prep-export-md-btn" class="btn" type="button" disabled>Download Markdown (.md)</button>
+
+          <div id="prep-generator-bar" class="prep-generator-bar">
+            <div class="prep-select-wrap">
+              <label class="field-label" for="prep-opportunity-select">Target Opportunity</label>
+              <select id="prep-opportunity-select" class="discover-select prep-select" aria-label="Select opportunity for prep pack">
+                <option value="">Loading opportunities…</option>
+              </select>
+            </div>
+            <div class="prep-btn-group">
+              <button id="prep-generate-btn" class="btn btn-primary" type="button">Generate Fact-Checked Prep Pack</button>
+              <button id="prep-export-md-btn" class="btn" type="button" disabled>Download Markdown (.md)</button>
+            </div>
           </div>
-        </div>
 
-        <div id="prep-static-note" class="readonly-note hidden" role="note">
-          Read-only static mode: live fact-checked prep pack generation requires <code>hunt serve</code> or <code>hunt demo</code> locally. Unlock your Encrypted Vault to view or download stored prep packs as Markdown.
-        </div>
+          <div id="prep-static-note" class="readonly-note hidden" role="note">
+            Read-only static mode: live fact-checked prep pack generation requires <code>hunt serve</code> or <code>hunt demo</code> locally. Unlock your Encrypted Vault to view or download stored prep packs as Markdown.
+          </div>
 
-        <div id="prep-feedback" class="vault-feedback hidden" role="status"></div>
-        <div id="live-prep-list" class="stack-list"></div>
+          <div id="prep-feedback" class="vault-feedback hidden" role="status"></div>
+          <div id="live-prep-list" class="stack-list"></div>
+        </div>
       </div>
     </section>
 
@@ -1371,7 +1484,10 @@
             <section id="swarm-chat-pane" class="swarm-pane" aria-label="HuntOS Swarm Co-Pilot Chat">
               <div class="swarm-pane-head">
                 <h3>HuntOS Swarm Co-Pilot Chat</h3>
-                <span class="chip">Persisted in SQLite</span>
+                <div class="inline-actions">
+                  <button id="swarm-open-guide-btn" class="btn btn-sm" type="button">Open Career Guide</button>
+                  <span class="chip">Persisted in SQLite</span>
+                </div>
               </div>
 
               <div id="swarm-quick-actions" class="swarm-quick-actions" aria-label="Job-hunt accelerator quick prompts">
@@ -1619,6 +1735,32 @@
       <span class="tabular">Zero-PII Local Index</span>
     </div>
   </section>
+
+  <!-- Accessible Tool-Calling Career Guide Slide-Over Assistant -->
+  <div id="guide-drawer-backdrop" class="guide-drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="guide-drawer" class="guide-drawer hidden" role="dialog" aria-modal="true" aria-label="HuntOS Career Guide Assistant">
+    <div class="guide-drawer-head">
+      <div>
+        <h2>✦ Career Guide</h2>
+        <p class="card-desc">Plain-English help, guided navigation &amp; cited learning — no tech background needed</p>
+      </div>
+      <button id="guide-drawer-close" class="btn btn-sm btn-ghost" type="button" aria-label="Close Career Guide">&times;</button>
+    </div>
+
+    <div id="guide-quick-starts" class="guide-quick-starts" aria-label="Quick-start career help prompts"></div>
+    <div id="guide-messages" class="guide-messages" aria-live="polite"></div>
+
+    <form id="guide-chat-form" class="guide-chat-form" novalidate>
+      <label class="field-label" for="guide-chat-input">Ask anything in plain English</label>
+      <div class="guide-input-row">
+        <input id="guide-chat-input" class="search-input" type="text" placeholder="e.g., Explain ATS, what should I do next, or build a study guide…" autocomplete="off">
+        <button id="guide-chat-send" class="btn btn-primary btn-sm" type="submit">Ask</button>
+      </div>
+    </form>
+  </aside>
+
+  <!-- Accessible Inline Citation Popover -->
+  <div id="cite-popover" class="cite-popover hidden" role="dialog" aria-label="Verified educational citation"></div>
 
   <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
 

@@ -427,6 +427,59 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
         return api_list_prep(config);
     }
 
+    if raw_path == "/api/prep/modules" && req.method == "GET" {
+        let params = parse_query_params(query.unwrap_or(""));
+        let res = crate::prep_guide::handle_list_prep_modules(
+            &config.db_path,
+            params.get("track").map(String::as_str),
+        );
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if raw_path == "/api/prep/modules" && req.method == "POST" {
+        let res = crate::prep_guide::handle_create_prep_module(&config.db_path, &req.body);
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/prep/modules/") {
+        if let Some(id_segment) = rest.strip_suffix("/progress") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let module_id = percent_decode(id_segment);
+                let res = crate::prep_guide::handle_record_prep_progress(
+                    &config.db_path,
+                    &module_id,
+                    &req.body,
+                );
+                return HttpResponse::json(res.status, res.reason, &res.body);
+            }
+        }
+    }
+
+    if raw_path == "/api/prep/citations" && req.method == "GET" {
+        let params = parse_query_params(query.unwrap_or(""));
+        let res = crate::prep_guide::handle_list_prep_citations(
+            &config.db_path,
+            params.get("q").map(String::as_str),
+        );
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if raw_path == "/api/guide/tools" && req.method == "GET" {
+        let res = crate::prep_guide::handle_list_guide_tools();
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if raw_path == "/api/guide/chat" && req.method == "POST" {
+        let orch_dir = resolve_apply_orchestrator_dir();
+        let res = crate::prep_guide::handle_guide_chat(
+            &config.db_path,
+            orch_dir.as_deref(),
+            config.demo_info.is_some(),
+            &req.body,
+        );
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
     if let Some(opp_segment) = raw_path.strip_prefix("/api/prep/") {
         if req.method == "GET" {
             let opp_raw = percent_decode(opp_segment);
@@ -3515,6 +3568,7 @@ fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
     let _ = seed_default_practice_problems_if_empty(&mut store);
+    let _ = store.seed_default_prep_studio_if_empty();
 
     let db_summary = match compute_swarm_db_summary(&store, config) {
         Ok(s) => s,
@@ -3612,6 +3666,7 @@ fn api_swarm_chat(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
     let _ = seed_default_practice_problems_if_empty(&mut store);
+    let _ = store.seed_default_prep_studio_if_empty();
 
     let db_summary = match compute_swarm_db_summary(&store, config) {
         Ok(s) => s,
@@ -6001,12 +6056,14 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
             | "watchlist"
             | "watched_company"
             | "discovered_posting"
+            | "prep_module"
+            | "citation"
     ) {
         return HttpResponse::json_error(
             400,
             "Bad Request",
             format!(
-                "invalid search kind '{kind_raw}'; expected all, opportunity, answer, b2b_lead, thread, practice, assessment, watchlist, watched_company, or discovered_posting"
+                "invalid search kind '{kind_raw}'; expected all, opportunity, answer, b2b_lead, thread, practice, assessment, watchlist, watched_company, discovered_posting, prep_module, or citation"
             ),
         );
     }
@@ -6030,6 +6087,7 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
     let _ = seed_default_practice_problems_if_empty(&mut store);
+    let _ = store.seed_default_prep_studio_if_empty();
 
     let mut docs = Vec::new();
     let mut meta: BTreeMap<(String, String), (&'static str, String)> = BTreeMap::new();
@@ -6305,6 +6363,53 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
                     facets,
                 });
             }
+        }
+    }
+
+    // 8. Interactive Interview Prep Modules
+    if let Ok(modules) = store.list_prep_modules(None) {
+        for module in modules {
+            let track_str = module.track.as_str().to_owned();
+            let diff_str = module.difficulty.as_str().to_owned();
+            let mut facets = BTreeMap::new();
+            facets.insert("track".to_owned(), vec![track_str.clone()]);
+            facets.insert("difficulty".to_owned(), vec![diff_str.clone()]);
+
+            meta.insert(
+                ("prep_module".to_owned(), module.id.clone()),
+                ("prep", format!("{}%", module.mastery_pct)),
+            );
+            docs.push(SearchDocument {
+                id: module.id,
+                kind: "prep_module".to_owned(),
+                title: module.title,
+                subtitle: format!("{track_str} · {diff_str} · {}% mastery", module.mastery_pct),
+                body: format!("{} {}", module.plain_english_summary, module.body_markdown),
+                tags: vec![track_str, diff_str, "prep".to_owned(), "study".to_owned()],
+                facets,
+            });
+        }
+    }
+
+    // 8. Verified Educational Citations
+    if let Ok(citations) = store.list_prep_citations(None) {
+        for cite in citations {
+            let mut facets = BTreeMap::new();
+            facets.insert("topic_tag".to_owned(), vec![cite.topic_tag.clone()]);
+
+            meta.insert(
+                ("citation".to_owned(), cite.cite_key.clone()),
+                ("prep", cite.topic_tag.clone()),
+            );
+            docs.push(SearchDocument {
+                id: cite.cite_key.clone(),
+                kind: "citation".to_owned(),
+                title: cite.title,
+                subtitle: cite.source_org,
+                body: format!("{} {}", cite.plain_english_note, cite.key_takeaway),
+                tags: vec![cite.cite_key, cite.topic_tag, "citation".to_owned()],
+                facets,
+            });
         }
     }
 

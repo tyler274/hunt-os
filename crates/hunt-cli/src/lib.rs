@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod demo;
+mod prep_guide;
 pub mod server;
 pub mod sync_gmail;
 
