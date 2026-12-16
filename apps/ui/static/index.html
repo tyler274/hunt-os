@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'self'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'self'; base-uri 'self'">
   <title>HuntOS — Reignbow Arbiter · Path of the Hunt</title>
   <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
   <meta name="theme-color" content="#070b14">
@@ -1739,6 +1739,7 @@
       <footer class="container footer">
         <span>HuntOS — Reignbow Arbiter · Path of the Hunt · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
         <span id="footer-meta" class="tabular"></span>
+        <span id="engine-badge" class="engine-badge" role="status" aria-live="polite">Rust WASM loading…</span>
       </footer>
     </div>
   </div>

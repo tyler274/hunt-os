@@ -1,0 +1,1395 @@
+{
+  "dashboardStats": {
+    "byAts": [
+      {
+        "ats": "Greenhouse",
+        "autoSubmitted": 0,
+        "manualQueued": 1,
+        "oneClickUser": 5,
+        "total": 6
+      },
+      {
+        "ats": "Ashby",
+        "autoSubmitted": 0,
+        "manualQueued": 0,
+        "oneClickUser": 3,
+        "total": 3
+      },
+      {
+        "ats": "Custom",
+        "autoSubmitted": 0,
+        "manualQueued": 1,
+        "oneClickUser": 2,
+        "total": 3
+      },
+      {
+        "ats": "Lever",
+        "autoSubmitted": 0,
+        "manualQueued": 1,
+        "oneClickUser": 2,
+        "total": 3
+      },
+      {
+        "ats": "Workday",
+        "autoSubmitted": 0,
+        "manualQueued": 0,
+        "oneClickUser": 2,
+        "total": 2
+      },
+      {
+        "ats": "Amazon",
+        "autoSubmitted": 0,
+        "manualQueued": 0,
+        "oneClickUser": 1,
+        "total": 1
+      }
+    ],
+    "byCompany": [
+      {
+        "company": "Nimbus Cloud",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 3,
+        "total": 3
+      },
+      {
+        "company": "Aegis Systems",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Apex Quant Labs",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Cinder Storage",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Cobalt Runtime",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Helios Silicon",
+        "interview": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Kestrel AI",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Solstice ML",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Stratos FPGA",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Vanguard Compute",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "company": "Veritas Genomics",
+        "interview": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Aurora Photonics",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 1,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Civic Mesh",
+        "interview": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyAction": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Forge Infra",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 1,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Lumen Health",
+        "interview": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyAction": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "company": "Meridian DB",
+        "interview": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyAction": 0,
+        "submitted": 0,
+        "total": 1
+      }
+    ],
+    "byDate": [
+      {
+        "cumulative": 3,
+        "date": "2026-12-12",
+        "submitted": 3
+      },
+      {
+        "cumulative": 7,
+        "date": "2026-12-13",
+        "submitted": 4
+      },
+      {
+        "cumulative": 11,
+        "date": "2026-12-14",
+        "submitted": 4
+      },
+      {
+        "cumulative": 13,
+        "date": "2026-12-15",
+        "submitted": 2
+      }
+    ],
+    "byKind": {
+      "contractB2bSubmitted": 3,
+      "contractB2bTotal": 5,
+      "fullTimeSubmitted": 10,
+      "fullTimeTotal": 13
+    },
+    "byTrack": [
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 1,
+        "submitted": 3,
+        "total": 5,
+        "track": "B2B Consulting"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 1,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 4,
+        "track": "Rust & Systems"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 3,
+        "track": "Cloud & Observability"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 1,
+        "total": 2,
+        "track": "GPU & Silicon"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "AI Agents & ML"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "Finance & Fintech"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "Healthcare & Genomics"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 0,
+        "total": 1,
+        "track": "Union & Web"
+      }
+    ],
+    "statusCounts": {
+      "action_needed": 0,
+      "already_applied_prior": 0,
+      "declined": 1,
+      "interview": 2,
+      "queued": 2,
+      "ready_to_submit": 2,
+      "submitted": 11
+    },
+    "totals": {
+      "actionNeeded": 0,
+      "all": 18,
+      "alreadyAppliedPrior": 0,
+      "dailyGoal": 10,
+      "declined": 1,
+      "interviews": 2,
+      "offers": 0,
+      "queued": 2,
+      "readyToSubmit": 2,
+      "submitted": 13,
+      "submittedCampaign": 13,
+      "submittedToday": 2,
+      "todayDate": "2026-12-15",
+      "uniqueCompaniesSubmitted": 11,
+      "uniqueCompaniesTotal": 16
+    }
+  },
+  "limit": 20,
+  "queries": [
+    "",
+    "rust",
+    "nimbus",
+    "kubernets",
+    "gpu compiler",
+    "fpga cuda",
+    "interview",
+    "zzzz-nomatch"
+  ],
+  "search": {
+    "": {
+      "hits": [
+        {
+          "id": "aegis-systems-sec-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req AE-318 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Submitted in Wave 4",
+          "subtitle": "US Remote · Ashby · submitted",
+          "title": "Aegis Systems — Senior Formal Verification Engineer (Kani/TLA+)",
+          "vector_score": 0.0
+        },
+        {
+          "id": "apex-quant-labs-core-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req AQ-901 | Track Finance & Fintech | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Active RecruiterLock via warm LinkedIn InMail",
+          "subtitle": "New York, NY · Greenhouse · submitted",
+          "title": "Apex Quant Labs — Low-Latency Rust Core Systems Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "aurora-photonics-fpga-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req JR44019 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Draft paused at Stop-Before-Submit review screen",
+          "subtitle": "Phoenix, AZ · Workday · ready_to_submit",
+          "title": "Aurora Photonics — Senior FPGA & CUDA Acceleration Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "cinder-storage-eng-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req CS-551 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | 1-page PDF gate verified before submission",
+          "subtitle": "US Remote · Lever · submitted",
+          "title": "Cinder Storage — Senior Storage Engine Engineer (Rust)",
+          "vector_score": 0.0
+        },
+        {
+          "id": "civic-mesh-web-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req CM-209 | Track Union & Web | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | Queued for tailored 1-page resume compilation",
+          "subtitle": "US Remote · Custom · queued",
+          "title": "Civic Mesh — Senior Full-Stack & Data Systems Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "cobalt-runtime-b2b-02",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req B2B-C02 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | Active monthly engineering retainer SOW",
+          "subtitle": "US Remote · Custom · submitted",
+          "title": "Cobalt Runtime — Rust Memory Safety & Kani Verification Retainer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "forge-infra-b2b-05",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req B2B-F05 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | Discovery brief prepared for intro call",
+          "subtitle": "US Remote · Lever · ready_to_submit",
+          "title": "Forge Infra — Sandboxed CI & OpenTelemetry Migration Advisor",
+          "vector_score": 0.0
+        },
+        {
+          "id": "helios-silicon-gpu-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req JR88201 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Technical screen scheduled; InterviewPack bound to SHA-256",
+          "subtitle": "Santa Clara, CA · Workday · interview",
+          "title": "Helios Silicon — Senior GPU Compiler & Kernel Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "kestrel-ai-b2b-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req B2B-K01 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | LinkedIn Chat scoping thread active (15 hrs/wk…",
+          "subtitle": "US Remote · Ashby · submitted",
+          "title": "Kestrel AI — Fractional AI Agent & MCP Architect",
+          "vector_score": 0.0
+        },
+        {
+          "id": "lumen-health-b2b-04",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req B2B-L04 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | Fixed-scope HIPAA boundary audit lead",
+          "subtitle": "US Remote · Greenhouse · queued",
+          "title": "Lumen Health — Zero-PHI Clinical Audit & Architecture Review",
+          "vector_score": 0.0
+        },
+        {
+          "id": "meridian-db-rust-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req MD-882 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Reconciled rejection while preserving original 2026-12-12 a…",
+          "subtitle": "New York, NY · Lever · declined",
+          "title": "Meridian DB — Query Execution Engine Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "nimbus-cloud-k8s-02",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req NC-1002 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 2/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Distributed Observability Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "nimbus-cloud-infra-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req NC-1001 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 1/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Kubernetes Control Plane Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "nimbus-cloud-otel-03",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req NC-1003 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 3/3 in 30-day window (4th role blocked…",
+          "subtitle": "US Remote · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Staff Sandboxed CI Runtime Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "solstice-ml-agents-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req SM-604 | Track AI Agents & ML | Wave Demo Wave | Resume resume-demo-ai-agents.pdf | MCP tool harness and sandboxed execution match",
+          "subtitle": "San Francisco, CA · Greenhouse · submitted",
+          "title": "Solstice ML — Senior AI Agent Infrastructure Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "stratos-fpga-b2b-03",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req B2B-S03 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | SOW proposal sent for 8-week acceleration sprin…",
+          "subtitle": "US Remote · Custom · submitted",
+          "title": "Stratos FPGA — CUDA-to-FPGA Pipeline Optimization Consultant",
+          "vector_score": 0.0
+        },
+        {
+          "id": "vanguard-compute-kern-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req VC-77410 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Verified receipt reconciled from inbox",
+          "subtitle": "Seattle, WA · Amazon · submitted",
+          "title": "Vanguard Compute — Systems Engineer, Rust MicroVM Hypervisor",
+          "vector_score": 0.0
+        },
+        {
+          "id": "veritas-genomics-ai-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "lexical",
+          "matched_terms": [],
+          "score": 0.0,
+          "snippet": "Req VG-4012 | Track Healthcare & Genomics | Wave Demo Wave | Resume resume-demo-health-ai.pdf | Recruiter screen booked via Ashby scheduler",
+          "subtitle": "San Francisco, CA (Remote) · Ashby · interview",
+          "title": "Veritas Genomics — Staff Clinical AI Platform Engineer",
+          "vector_score": 0.0
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "",
+      "total": 18
+    },
+    "fpga cuda": {
+      "hits": [
+        {
+          "id": "stratos-fpga-b2b-03",
+          "kind": "opportunity",
+          "lexical_score": 7.027027686527976,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "cuda",
+            "fpga"
+          ],
+          "score": 0.03278688524590164,
+          "snippet": "Req B2B-S03 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | SOW proposal sent for 8-week acceleration sprin…",
+          "subtitle": "US Remote · Custom · submitted",
+          "title": "Stratos FPGA — CUDA-to-FPGA Pipeline Optimization Consultant",
+          "vector_score": 0.4053407907485962
+        },
+        {
+          "id": "aurora-photonics-fpga-01",
+          "kind": "opportunity",
+          "lexical_score": 6.38319389449474,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "cuda",
+            "fpga"
+          ],
+          "score": 0.03225806451612903,
+          "snippet": "Req JR44019 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Draft paused at Stop-Before-Submit review screen",
+          "subtitle": "Phoenix, AZ · Workday · ready_to_submit",
+          "title": "Aurora Photonics — Senior FPGA & CUDA Acceleration Engineer",
+          "vector_score": 0.3004888892173767
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "fpga cuda",
+      "total": 2
+    },
+    "gpu compiler": {
+      "hits": [
+        {
+          "id": "helios-silicon-gpu-01",
+          "kind": "opportunity",
+          "lexical_score": 7.845219499479354,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "compiler",
+            "gpu"
+          ],
+          "score": 0.03278688524590164,
+          "snippet": "Req JR88201 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Technical screen scheduled; InterviewPack bound to SHA-256",
+          "subtitle": "Santa Clara, CA · Workday · interview",
+          "title": "Helios Silicon — Senior GPU Compiler & Kernel Engineer",
+          "vector_score": 0.42369580268859863
+        },
+        {
+          "id": "aurora-photonics-fpga-01",
+          "kind": "opportunity",
+          "lexical_score": 3.436169968832933,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "gpu"
+          ],
+          "score": 0.03225806451612903,
+          "snippet": "Req JR44019 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Draft paused at Stop-Before-Submit review screen",
+          "subtitle": "Phoenix, AZ · Workday · ready_to_submit",
+          "title": "Aurora Photonics — Senior FPGA & CUDA Acceleration Engineer",
+          "vector_score": 0.21826553344726562
+        },
+        {
+          "id": "nimbus-cloud-otel-03",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "semantic",
+          "matched_terms": [],
+          "score": 0.015873015873015872,
+          "snippet": "Req NC-1003 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 3/3 in 30-day window (4th role blocked…",
+          "subtitle": "US Remote · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Staff Sandboxed CI Runtime Engineer",
+          "vector_score": 0.19135044515132904
+        },
+        {
+          "id": "nimbus-cloud-infra-01",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "semantic",
+          "matched_terms": [],
+          "score": 0.015625,
+          "snippet": "Req NC-1001 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 1/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Kubernetes Control Plane Engineer",
+          "vector_score": 0.14047516882419586
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "gpu compiler",
+      "total": 4
+    },
+    "interview": {
+      "hits": [
+        {
+          "id": "helios-silicon-gpu-01",
+          "kind": "opportunity",
+          "lexical_score": 2.8174234572288754,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "interview"
+          ],
+          "score": 0.03278688524590164,
+          "snippet": "Req JR88201 | Track GPU & Silicon | Wave Demo Wave | Resume resume-demo-gpu-silicon.pdf | Technical screen scheduled; InterviewPack bound to SHA-256",
+          "subtitle": "Santa Clara, CA · Workday · interview",
+          "title": "Helios Silicon — Senior GPU Compiler & Kernel Engineer",
+          "vector_score": 0.17095030844211578
+        },
+        {
+          "id": "veritas-genomics-ai-01",
+          "kind": "opportunity",
+          "lexical_score": 2.7822581225888516,
+          "match_mode": "lexical",
+          "matched_terms": [
+            "interview"
+          ],
+          "score": 0.016129032258064516,
+          "snippet": "Req VG-4012 | Track Healthcare & Genomics | Wave Demo Wave | Resume resume-demo-health-ai.pdf | Recruiter screen booked via Ashby scheduler",
+          "subtitle": "San Francisco, CA (Remote) · Ashby · interview",
+          "title": "Veritas Genomics — Staff Clinical AI Platform Engineer",
+          "vector_score": 0.0
+        },
+        {
+          "id": "lumen-health-b2b-04",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "semantic",
+          "matched_terms": [],
+          "score": 0.016129032258064516,
+          "snippet": "Req B2B-L04 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | Fixed-scope HIPAA boundary audit lead",
+          "subtitle": "US Remote · Greenhouse · queued",
+          "title": "Lumen Health — Zero-PHI Clinical Audit & Architecture Review",
+          "vector_score": 0.1684117615222931
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "interview",
+      "total": 3
+    },
+    "kubernets": {
+      "hits": [
+        {
+          "id": "nimbus-cloud-infra-01",
+          "kind": "opportunity",
+          "lexical_score": 2.2045160646366857,
+          "match_mode": "lexical",
+          "matched_terms": [
+            "kubernetes"
+          ],
+          "score": 0.01639344262295082,
+          "snippet": "Req NC-1001 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 1/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Kubernetes Control Plane Engineer",
+          "vector_score": 0.0
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "kubernets",
+      "total": 1
+    },
+    "nimbus": {
+      "hits": [
+        {
+          "id": "nimbus-cloud-infra-01",
+          "kind": "opportunity",
+          "lexical_score": 3.0107206661648727,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "nimbus"
+          ],
+          "score": 0.03252247488101534,
+          "snippet": "Req NC-1001 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 1/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Kubernetes Control Plane Engineer",
+          "vector_score": 0.3016006052494049
+        },
+        {
+          "id": "nimbus-cloud-k8s-02",
+          "kind": "opportunity",
+          "lexical_score": 3.030348426047849,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "nimbus"
+          ],
+          "score": 0.032266458495966696,
+          "snippet": "Req NC-1002 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 2/3 in 30-day window",
+          "subtitle": "Seattle, WA · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Senior Distributed Observability Engineer",
+          "vector_score": 0.26918506622314453
+        },
+        {
+          "id": "nimbus-cloud-otel-03",
+          "kind": "opportunity",
+          "lexical_score": 2.978566722021716,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "nimbus"
+          ],
+          "score": 0.03200204813108039,
+          "snippet": "Req NC-1003 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 3/3 in 30-day window (4th role blocked…",
+          "subtitle": "US Remote · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Staff Sandboxed CI Runtime Engineer",
+          "vector_score": 0.2726060748100281
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "nimbus",
+      "total": 3
+    },
+    "rust": {
+      "hits": [
+        {
+          "id": "vanguard-compute-kern-01",
+          "kind": "opportunity",
+          "lexical_score": 2.0291403853586756,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.03252247488101534,
+          "snippet": "Req VC-77410 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Verified receipt reconciled from inbox",
+          "subtitle": "Seattle, WA · Amazon · submitted",
+          "title": "Vanguard Compute — Systems Engineer, Rust MicroVM Hypervisor",
+          "vector_score": 0.42395156621932983
+        },
+        {
+          "id": "cinder-storage-eng-01",
+          "kind": "opportunity",
+          "lexical_score": 2.0225097426600285,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.03252247488101534,
+          "snippet": "Req CS-551 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | 1-page PDF gate verified before submission",
+          "subtitle": "US Remote · Lever · submitted",
+          "title": "Cinder Storage — Senior Storage Engine Engineer (Rust)",
+          "vector_score": 0.44532260298728943
+        },
+        {
+          "id": "aegis-systems-sec-01",
+          "kind": "opportunity",
+          "lexical_score": 1.8266902834208756,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.03149801587301587,
+          "snippet": "Req AE-318 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Submitted in Wave 4",
+          "subtitle": "US Remote · Ashby · submitted",
+          "title": "Aegis Systems — Senior Formal Verification Engineer (Kani/TLA+)",
+          "vector_score": 0.26787468791007996
+        },
+        {
+          "id": "meridian-db-rust-01",
+          "kind": "opportunity",
+          "lexical_score": 1.8173042194170004,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.03149801587301587,
+          "snippet": "Req MD-882 | Track Rust & Systems | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Reconciled rejection while preserving original 2026-12-12 a…",
+          "subtitle": "New York, NY · Lever · declined",
+          "title": "Meridian DB — Query Execution Engine Engineer",
+          "vector_score": 0.3527081608772278
+        },
+        {
+          "id": "apex-quant-labs-core-01",
+          "kind": "opportunity",
+          "lexical_score": 1.785199172138314,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.030536130536130537,
+          "snippet": "Req AQ-901 | Track Finance & Fintech | Wave Demo Wave | Resume resume-demo-rust-systems.pdf | Active RecruiterLock via warm LinkedIn InMail",
+          "subtitle": "New York, NY · Greenhouse · submitted",
+          "title": "Apex Quant Labs — Low-Latency Rust Core Systems Engineer",
+          "vector_score": 0.21087846159934998
+        },
+        {
+          "id": "cobalt-runtime-b2b-02",
+          "kind": "opportunity",
+          "lexical_score": 1.6879556749286824,
+          "match_mode": "hybrid",
+          "matched_terms": [
+            "rust"
+          ],
+          "score": 0.030536130536130537,
+          "snippet": "Req B2B-C02 | Track B2B Consulting | Wave B2B Studio Pipeline | Resume resume-b2b-systems-studio.pdf | Active monthly engineering retainer SOW",
+          "subtitle": "US Remote · Custom · submitted",
+          "title": "Cobalt Runtime — Rust Memory Safety & Kani Verification Retainer",
+          "vector_score": 0.22511769831180573
+        },
+        {
+          "id": "nimbus-cloud-otel-03",
+          "kind": "opportunity",
+          "lexical_score": 0.0,
+          "match_mode": "semantic",
+          "matched_terms": [],
+          "score": 0.014925373134328358,
+          "snippet": "Req NC-1003 | Track Cloud & Observability | Wave Demo Wave | Resume resume-demo-cloud-obs.pdf | RollingCap slot 3/3 in 30-day window (4th role blocked…",
+          "subtitle": "US Remote · Greenhouse · submitted",
+          "title": "Nimbus Cloud — Staff Sandboxed CI Runtime Engineer",
+          "vector_score": 0.14457648992538452
+        }
+      ],
+      "limit": 20,
+      "page": 1,
+      "query": "rust",
+      "total": 7
+    },
+    "zzzz-nomatch": {
+      "hits": [],
+      "limit": 20,
+      "page": 1,
+      "query": "zzzz-nomatch",
+      "total": 0
+    }
+  },
+  "stats": {
+    "byAts": [
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Greenhouse",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 5,
+        "total": 6,
+        "userSubmitted": 5
+      },
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Ashby",
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 3,
+        "userSubmitted": 3
+      },
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Custom",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 2,
+        "total": 3,
+        "userSubmitted": 2
+      },
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Lever",
+        "declined": 1,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 1,
+        "total": 3,
+        "userSubmitted": 1
+      },
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Workday",
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 1,
+        "total": 2,
+        "userSubmitted": 1
+      },
+      {
+        "actionNeeded": 0,
+        "agentAuto": 0,
+        "ats": "Amazon",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "userSubmitted": 1
+      }
+    ],
+    "byCompany": [
+      {
+        "actionNeeded": 0,
+        "company": "Nimbus Cloud",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 3
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Aegis Systems",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Apex Quant Labs",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Cinder Storage",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Cobalt Runtime",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Helios Silicon",
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Kestrel AI",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Solstice ML",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Stratos FPGA",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Vanguard Compute",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Veritas Genomics",
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Aurora Photonics",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Civic Mesh",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Forge Infra",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Lumen Health",
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 0,
+        "total": 1
+      },
+      {
+        "actionNeeded": 0,
+        "company": "Meridian DB",
+        "declined": 1,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 0,
+        "total": 1
+      }
+    ],
+    "byDate": [
+      {
+        "cumulative": 3,
+        "date": "2026-12-12",
+        "submitted": 3
+      },
+      {
+        "cumulative": 7,
+        "date": "2026-12-13",
+        "submitted": 4
+      },
+      {
+        "cumulative": 11,
+        "date": "2026-12-14",
+        "submitted": 4
+      },
+      {
+        "cumulative": 13,
+        "date": "2026-12-15",
+        "submitted": 2
+      }
+    ],
+    "byKind": {
+      "contractB2bSubmitted": 3,
+      "contractB2bTotal": 5,
+      "fullTimeSubmitted": 10,
+      "fullTimeTotal": 13
+    },
+    "byResume": [
+      {
+        "interviews": 0,
+        "resume": "resume-demo-rust-systems.pdf",
+        "submitted": 4,
+        "total": 5
+      },
+      {
+        "interviews": 0,
+        "resume": "resume-b2b-systems-studio.pdf",
+        "submitted": 3,
+        "total": 5
+      },
+      {
+        "interviews": 0,
+        "resume": "resume-demo-cloud-obs.pdf",
+        "submitted": 3,
+        "total": 4
+      },
+      {
+        "interviews": 1,
+        "resume": "resume-demo-gpu-silicon.pdf",
+        "submitted": 1,
+        "total": 2
+      },
+      {
+        "interviews": 0,
+        "resume": "resume-demo-ai-agents.pdf",
+        "submitted": 1,
+        "total": 1
+      },
+      {
+        "interviews": 1,
+        "resume": "resume-demo-health-ai.pdf",
+        "submitted": 1,
+        "total": 1
+      }
+    ],
+    "byStatus": [
+      {
+        "count": 2,
+        "status": "interview"
+      },
+      {
+        "count": 11,
+        "status": "submitted"
+      },
+      {
+        "count": 2,
+        "status": "ready_to_submit"
+      },
+      {
+        "count": 0,
+        "status": "action_needed"
+      },
+      {
+        "count": 0,
+        "status": "already_applied_prior"
+      },
+      {
+        "count": 2,
+        "status": "queued"
+      },
+      {
+        "count": 1,
+        "status": "declined"
+      }
+    ],
+    "byTrack": [
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 1,
+        "submitted": 3,
+        "total": 5,
+        "track": "B2B Consulting"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 1,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 4,
+        "track": "Rust & Systems"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 3,
+        "total": 3,
+        "track": "Cloud & Observability"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 1,
+        "submitted": 1,
+        "total": 2,
+        "track": "GPU & Silicon"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "AI Agents & ML"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "Finance & Fintech"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 1,
+        "prior": 0,
+        "queued": 0,
+        "readyToSubmit": 0,
+        "submitted": 1,
+        "total": 1,
+        "track": "Healthcare & Genomics"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 0,
+        "submitted": 0,
+        "total": 1,
+        "track": "Union & Web"
+      }
+    ],
+    "byWave": [
+      {
+        "actionNeeded": 0,
+        "declined": 1,
+        "interviews": 2,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 1,
+        "submitted": 10,
+        "total": 13,
+        "wave": "Demo Wave"
+      },
+      {
+        "actionNeeded": 0,
+        "declined": 0,
+        "interviews": 0,
+        "prior": 0,
+        "queued": 1,
+        "readyToSubmit": 1,
+        "submitted": 3,
+        "total": 5,
+        "wave": "B2B Studio Pipeline"
+      }
+    ],
+    "campaignName": "HuntOS Interactive Product Demo",
+    "schemaVersion": 1,
+    "totals": {
+      "actionNeeded": 0,
+      "all": 18,
+      "alreadyAppliedPrior": 0,
+      "dailyGoal": 10,
+      "declined": 1,
+      "interviews": 2,
+      "queued": 2,
+      "readyToSubmit": 2,
+      "submitted": 13,
+      "submittedCampaign": 13,
+      "submittedToday": 2,
+      "todayDate": "2026-12-15",
+      "uniqueCompaniesSubmitted": 11,
+      "uniqueCompaniesTotal": 16
+    },
+    "updatedAt": "2026-12-15T12:00:00Z"
+  },
+  "today": "2026-12-15"
+}

@@ -37,6 +37,7 @@
             cargo-deny
             wasm-bindgen-cli
             binaryen
+            nodejs_22
             poppler-utils
             tectonic
             pkg-config

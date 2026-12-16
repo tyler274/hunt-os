@@ -50,7 +50,17 @@ GET /api/search?q=<query>&kind=<all|opportunity|answer|b2b_lead|thread|practice|
 
 Each hit carries `tab`, `badge`, `match_mode`, `score`, `lexical_score`, `vector_score`, `matched_terms`, and `snippet` for instant keyboard-first navigation in the HuntOS `⌘K` palette.
 
-### 2. Consuming from External Directories (e.g. `dabney.moe` Recovery Search)
+### 2. Static Dashboard Rust WASM Engine (`crates/hunt-wasm`)
+
+The static dashboard runs the same ranking in the browser. `crates/hunt-ledger` is a zero-I/O crate that owns the tracker ledger format (`applications.json`), pipeline stats aggregation, and the shared `opportunity_search_document` projection that both `GET /api/search` and the browser use. `crates/hunt-wasm` is a thin `wasm-bindgen` adapter over it, exporting `LedgerEngine` (`statsJson`, `dashboardStatsJson`, `searchJson`) and `engineInfo()` with a capability list that new pure features extend.
+
+- **Build:** `nix develop --command scripts/build-wasm.sh` compiles for `wasm32-unknown-unknown` with the pinned toolchain, runs `wasm-bindgen --target web` and `wasm-opt -Oz`, and writes the committed bundle to `apps/ui/static/assets/wasm/`. CI rebuilds it and fails on any diff.
+- **Parity:** `crates/hunt-ledger/tests/fixtures/demo-expected.json` is the native golden for the synthetic demo ledger. `cargo test -p hunt-ledger --test parity` checks native output against it, and `node scripts/check-wasm-parity.mjs` checks the browser bundle against it. BM25 IDF uses `libm::log` so native and `wasm32` scores are bit-identical.
+- **CSP:** the dashboard allows `'wasm-unsafe-eval'` in `script-src`. It permits compiling same-origin WebAssembly only; JavaScript `eval` and `new Function` stay blocked.
+- **Fallback:** when the module fails to load, the footer badge and the search palette say "JS fallback" and give the load error. The fallback runs the reduced JavaScript stats and a plain substring match; it never reports BM25 or vector scores.
+- **Boundaries:** browser WASM gets only the data already published to the page. SQLite, secrets, Gmail, browser automation, and network ATS calls stay in the native `hunt` process.
+
+### 3. Consuming from External Directories (e.g. `dabney.moe` Recovery Search)
 
 External Rust services or WebAssembly search islands can consume `hunt-search` directly without pulling in any HuntOS persistence or CLI crates:
 

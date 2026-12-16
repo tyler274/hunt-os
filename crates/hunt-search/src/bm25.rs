@@ -15,6 +15,15 @@ pub const META_WEIGHT: f64 = 2.0;
 /// Field weight for `SearchDocument::body`.
 pub const BODY_WEIGHT: f64 = 1.0;
 
+/// BM25 inverse document frequency, floored at 0.05.
+///
+/// Uses `libm::log` rather than `f64::ln` so native and `wasm32` builds produce bit-identical
+/// scores: `f64::ln` lowers to the platform libm (glibc on Linux), which can differ from the
+/// wasm32 implementation in the last ulp and break native/browser parity.
+fn bm25_idf(num_docs: f64, df: f64) -> f64 {
+    libm::log((num_docs - df + 0.5) / (df + 0.5) + 1.0).max(0.05)
+}
+
 const PREFIX_MATCH_MULTIPLIER: f64 = 0.75;
 const TYPO_MATCH_MULTIPLIER: f64 = 0.55;
 const MIN_PREFIX_LEN: usize = 3;
@@ -179,7 +188,7 @@ impl Bm25Index {
             // 1. Exact token match (highest priority)
             if let Some(&tf) = doc.term_weights.get(qtok) {
                 let df = *self.doc_freq.get(qtok).unwrap_or(&1) as f64;
-                let idf = ((num_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.05);
+                let idf = bm25_idf(num_docs, df);
                 let bm25 = idf * ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm));
                 total_score += bm25;
                 matched.insert(qtok.clone());
@@ -194,7 +203,7 @@ impl Bm25Index {
                 for (term, &tf) in &doc.term_weights {
                     if term.starts_with(qtok.as_str()) {
                         let df = *self.doc_freq.get(term).unwrap_or(&1) as f64;
-                        let idf = ((num_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.05);
+                        let idf = bm25_idf(num_docs, df);
                         let bm25 = idf
                             * ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm))
                             * PREFIX_MATCH_MULTIPLIER;
@@ -220,7 +229,7 @@ impl Bm25Index {
                         && within_one_edit(qtok, term)
                     {
                         let df = *self.doc_freq.get(term).unwrap_or(&1) as f64;
-                        let idf = ((num_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.05);
+                        let idf = bm25_idf(num_docs, df);
                         let bm25 = idf
                             * ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm))
                             * TYPO_MATCH_MULTIPLIER;

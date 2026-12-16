@@ -1,0 +1,74 @@
+#![forbid(unsafe_code)]
+
+//! Browser bindings for the HuntOS dashboard. Every export is a thin JSON adapter over a pure
+//! Rust function in `hunt-ledger` or `hunt-domain`; no logic lives here.
+//!
+//! This module never touches secrets, Gmail, SQLite, browser automation, or network ATS calls.
+//! It receives data the page already fetched and returns derived views.
+
+use hunt_domain::CalendarDate;
+use hunt_ledger::Ledger;
+use wasm_bindgen::prelude::*;
+
+/// Capabilities this build exports, so the dashboard can feature-detect new ones.
+pub const CAPABILITIES: [&str; 2] = ["pipeline_stats", "opportunity_search"];
+
+/// Reports the crate version and exported capabilities as JSON.
+#[wasm_bindgen(js_name = engineInfo)]
+pub fn engine_info() -> String {
+    serde_json::json!({
+        "engine": "hunt-wasm",
+        "version": env!("CARGO_PKG_VERSION"),
+        "capabilities": CAPABILITIES,
+    })
+    .to_string()
+}
+
+/// A validated ledger loaded into WASM memory.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct LedgerEngine {
+    ledger: Ledger,
+}
+
+#[wasm_bindgen]
+impl LedgerEngine {
+    /// Parses `applications.json` text. Throws with the first invalid row instead of guessing.
+    #[wasm_bindgen(constructor)]
+    pub fn new(ledger_json: &str) -> Result<LedgerEngine, JsError> {
+        Ok(Self {
+            ledger: Ledger::from_tracker_json(ledger_json)?,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn len(&self) -> usize {
+        self.ledger.opportunities().len()
+    }
+
+    #[wasm_bindgen(js_name = isEmpty)]
+    pub fn is_empty(&self) -> bool {
+        self.ledger.opportunities().is_empty()
+    }
+
+    /// Pipeline stats in the `stats.json` / `GET /api/stats` shape for campaign day `today`
+    /// (`YYYY-MM-DD`).
+    #[wasm_bindgen(js_name = statsJson)]
+    pub fn stats_json(&self, today: &str) -> Result<String, JsError> {
+        let today = CalendarDate::parse(today)?;
+        Ok(serde_json::to_string(&self.ledger.stats(&today))?)
+    }
+
+    /// Dashboard stats view (totals, splits, and status pill counts) derived from `statsJson`.
+    #[wasm_bindgen(js_name = dashboardStatsJson)]
+    pub fn dashboard_stats_json(&self, today: &str) -> Result<String, JsError> {
+        let today = CalendarDate::parse(today)?;
+        Ok(serde_json::to_string(&self.ledger.dashboard_stats(&today))?)
+    }
+
+    /// Ranked opportunity hits in the `hunt-search` `SearchPage` shape.
+    #[wasm_bindgen(js_name = searchJson)]
+    pub fn search_json(&self, query: &str, limit: usize) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.ledger.search(query, limit)?)?)
+    }
+}

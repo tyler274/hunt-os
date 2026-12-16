@@ -25,6 +25,7 @@ use hunt_domain::{
     FactGraph, MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
+use hunt_ledger::opportunity_search_document;
 use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
 use hunt_store::{
     campaign_today, today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus,
@@ -3736,6 +3737,7 @@ fn content_type_for_path(path: &Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "ico" => "image/x-icon",
         "webp" => "image/webp",
+        "wasm" => "application/wasm",
         _ => "application/octet-stream",
     }
 }
@@ -6606,39 +6608,11 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
     // 1. Opportunities (Ledger)
     if let Ok(opps) = store.list_opportunities() {
         for opp in opps {
-            let status_str = opp.status.as_tracker_str().to_owned();
-            let ats_str = opp.ats.as_str().to_ascii_lowercase();
-            let track_str = opp.track.as_str().to_owned();
-            let title = format!("{} — {}", opp.company_name, opp.role);
-            let subtitle = format!("{} · {} · {}", opp.location, opp.ats.as_str(), status_str);
-            let body = format!(
-                "Req {} | Track {} | Wave {} | Resume {} | {}",
-                opp.req_id, track_str, opp.wave, opp.resume, opp.notes
-            );
-            let mut facets = BTreeMap::new();
-            facets.insert("status".to_owned(), vec![status_str.clone()]);
-            facets.insert("ats".to_owned(), vec![ats_str.clone()]);
-            facets.insert("track".to_owned(), vec![track_str.clone()]);
-
-            let id = opp.id.as_str().to_owned();
             meta.insert(
-                ("opportunity".to_owned(), id.clone()),
-                ("ledger", status_str),
+                ("opportunity".to_owned(), opp.id.as_str().to_owned()),
+                ("ledger", opp.status.as_tracker_str().to_owned()),
             );
-            docs.push(SearchDocument {
-                id,
-                kind: "opportunity".to_owned(),
-                title,
-                subtitle,
-                body,
-                tags: vec![
-                    opp.company_slug.as_str().to_owned(),
-                    opp.req_id,
-                    ats_str,
-                    track_str,
-                ],
-                facets,
-            });
+            docs.push(opportunity_search_document(&opp));
         }
     }
 
@@ -7912,6 +7886,11 @@ mod tests {
         assert_eq!(
             content_type_for_path(Path::new("manifest.webmanifest")),
             "application/manifest+json; charset=utf-8"
+        );
+        // WebAssembly.instantiateStreaming rejects any other MIME type.
+        assert_eq!(
+            content_type_for_path(Path::new("assets/wasm/hunt_wasm_bg.wasm")),
+            "application/wasm"
         );
 
         let _ = fs::remove_file(&db_path);
