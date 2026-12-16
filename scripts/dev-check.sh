@@ -7,7 +7,7 @@
 # Tiers:
 #   touched     (default) Format check, Clippy & tests for changed crates, Python & zero-PII checks.
 #   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), Python & zero-PII checks.
-#   full        Full workspace fmt, host + wasm32 Clippy, cargo test --workspace, Python & zero-PII checks.
+#   full        Full workspace fmt, host + wasm32 Clippy, cargo test --workspace, WASM parity, Python & zero-PII checks.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -130,13 +130,23 @@ has_wasm_target() {
 
 run_wasm_clippy() {
   if has_wasm_target; then
-    cargo clippy -p hunt-domain -p hunt-search -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
   else
     echo "dev-check.sh: wasm32-unknown-unknown target not installed" >&2
     if [ "${HUNT_REQUIRE_WASM:-1}" = "1" ]; then
       return 1
     fi
   fi
+}
+
+# Runs the committed browser WASM bundle on the demo ledger fixture against the native golden.
+# CI additionally rebuilds the bundle and requires a clean diff (`wasm-bundle` job).
+run_wasm_parity() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "dev-check.sh: node not on PATH (run inside nix develop)" >&2
+    return 1
+  fi
+  node scripts/check-wasm-parity.mjs
 }
 
 run_orchestrator_checks() {
@@ -209,6 +219,7 @@ if [ "$tier" = "full" ]; then
   run_stage "clippy-host" cargo clippy --workspace --all-targets -- -D warnings
   run_stage "clippy-wasm" run_wasm_clippy
   run_stage "cargo-test" cargo test --workspace
+  run_stage "wasm-parity" run_wasm_parity
   exit "$overall_rc"
 fi
 

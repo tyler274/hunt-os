@@ -31,11 +31,11 @@ use crate::entities::{
 };
 use crate::migration::{Migrator, MigratorTrait};
 use crate::pii::{validate_public_opportunity, validate_public_text};
-use crate::tracker_io::{
-    compute_pipeline_stats, ExportReport, ImportReport, PipelineStats, TrackerApplicationRow,
-    TrackerLedgerFile, UpsertOutcome,
-};
+use crate::reports::{ExportReport, ImportReport, UpsertOutcome};
 use crate::StoreError;
+use hunt_ledger::{
+    compute_pipeline_stats, PipelineStats, TrackerApplicationRow, TrackerLedgerFile,
+};
 
 pub const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
 pub const BUILTIN_BROWSER_SCRIPT_NAME: &str = "Keep page visible";

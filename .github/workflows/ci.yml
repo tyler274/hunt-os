@@ -263,7 +263,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run wasm32 Clippy (-D warnings)
-        run: cargo clippy -p hunt-domain -p hunt-search -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
 
   rust-test-core:
     name: Rust tests (core library crates)
@@ -301,7 +301,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run core workspace crate tests
-        run: cargo test -p hunt-domain -p hunt-search -p hunt-store -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
+        run: cargo test -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-store -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
 
   rust-test-cli-desktop:
     name: Rust tests (CLI E2E & desktop IPC)
@@ -340,6 +340,42 @@ jobs:
 
       - name: Run CLI E2E and desktop IPC tests
         run: cargo test -p hunt-cli -p hunt-desktop
+
+  wasm-bundle:
+    name: Rust WASM bundle rebuild & native parity
+    needs: [scope, fast-gates]
+    if: needs.scope.outputs.wasm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        if: env.ACT == ''
+        uses: DeterminateSystems/nix-installer-action@v22
+
+      - name: Enable Magic Nix Cache
+        if: env.ACT == ''
+        uses: DeterminateSystems/magic-nix-cache-action@v15
+        with:
+          use-flakehub: false
+
+      - name: Wait for Nix store readiness
+        run: timeout 120 bash -c 'until nix store info 2>/dev/null; do sleep 1; done'
+
+      - name: Rebuild the committed WASM bundle with the pinned toolchain
+        run: |
+          nix develop --command scripts/build-wasm.sh
+          git diff --exit-code -- apps/ui/static/assets/wasm \
+            || { echo "::error::apps/ui/static/assets/wasm is stale; run nix develop --command scripts/build-wasm.sh"; exit 1; }
+
+      - name: Native/WASM parity on the demo ledger fixture
+        run: |
+          nix develop --command cargo test -p hunt-ledger --test parity
+          nix develop --command node scripts/check-wasm-parity.mjs --bench
 
   nix-devshell:
     name: Nix flake & devShell verification
@@ -384,6 +420,7 @@ jobs:
       - rust-clippy-wasm
       - rust-test-core
       - rust-test-cli-desktop
+      - wasm-bundle
       - nix-devshell
     runs-on: ubuntu-24.04
     timeout-minutes: 5

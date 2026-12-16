@@ -950,6 +950,15 @@ tbody tr.is-editing {
 
 .ledger-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .footer-meta { font-size: 12px; color: var(--muted); }
+.engine-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.engine-badge-active { color: var(--c-submitted); border-color: currentColor; }
+.engine-badge-fallback { color: var(--c-action); border-color: currentColor; }
 
 /* Live Multi-ATS Discovery */
 .discover-card { display: flex; flex-direction: column; gap: 12px; }

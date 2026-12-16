@@ -800,7 +800,7 @@
           dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
         };
         state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-        state.stats = computeStats(state.applications, state.meta, preStats);
+        state.stats = computeDashboardStats(state.applications, state.meta, preStats);
       }
       if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
         state.liveContracts = contractsRes.value;
@@ -864,6 +864,142 @@
     } finally {
       state.liveSyncInFlight = false;
     }
+  }
+
+  // --- Rust WASM Engine (hunt-wasm) ----------------------------------------
+  // Stats aggregation and opportunity search run in the same Rust code as the `hunt` server
+  // (`hunt-ledger` + `hunt-search`), compiled to wasm32. The module only derives views from
+  // ledger JSON this page already holds: no secrets, Gmail, SQLite, automation, or network.
+  // If it fails to load or rejects the ledger, the JS fallback runs and the UI says so.
+  const RUST_ENGINE_URL = './assets/wasm/hunt_wasm.js';
+  const rustEngine = {
+    status: 'loading', // 'loading' | 'active' | 'fallback'
+    reason: '',
+    version: '',
+    loadMs: 0,
+    module: null,
+    ledger: null,
+    ledgerSource: '',
+    statsEngine: '',
+  };
+
+  function setRustEngineFallback(reason) {
+    rustEngine.status = 'fallback';
+    rustEngine.reason = reason;
+    if (rustEngine.ledger) {
+      rustEngine.ledger.free();
+      rustEngine.ledger = null;
+    }
+    rustEngine.ledgerSource = '';
+    renderEngineBadge();
+  }
+
+  async function initRustEngine() {
+    const t0 = performance.now();
+    try {
+      if (typeof WebAssembly !== 'object') throw new Error('WebAssembly unsupported in this browser');
+      const mod = await import(RUST_ENGINE_URL);
+      await mod.default();
+      const info = JSON.parse(mod.engineInfo());
+      rustEngine.module = mod;
+      rustEngine.version = info.version;
+      rustEngine.loadMs = performance.now() - t0;
+      rustEngine.status = 'active';
+    } catch (err) {
+      setRustEngineFallback(`load failed: ${err?.message || err}`);
+      return;
+    }
+    renderEngineBadge();
+  }
+
+  const rustEngineReady = initRustEngine();
+
+  // Loads the ledger into WASM, reusing the instance while the ledger JSON is unchanged.
+  function rustLedgerFor(apps, meta) {
+    if (rustEngine.status !== 'active') return null;
+    const source = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: meta.updatedAt || '',
+      dailyGoal: Number(meta.dailyGoal || 100),
+      campaignName: meta.campaignName || '',
+      applications: apps,
+    });
+    if (rustEngine.ledger && rustEngine.ledgerSource === source) return rustEngine.ledger;
+    try {
+      const ledger = new rustEngine.module.LedgerEngine(source);
+      if (rustEngine.ledger) rustEngine.ledger.free();
+      rustEngine.ledger = ledger;
+      rustEngine.ledgerSource = source;
+      return ledger;
+    } catch (err) {
+      setRustEngineFallback(`ledger rejected: ${err?.message || err}`);
+      return null;
+    }
+  }
+
+  function computeDashboardStats(apps, meta, pre) {
+    const ledger = rustLedgerFor(apps, meta);
+    if (ledger) {
+      rustEngine.statsEngine = 'rust-wasm';
+      document.documentElement.dataset.statsEngine = 'rust-wasm';
+      renderEngineBadge();
+      return JSON.parse(ledger.dashboardStatsJson(pre?.totals?.todayDate || campaignToday()));
+    }
+    rustEngine.statsEngine = 'js-fallback';
+    document.documentElement.dataset.statsEngine = 'js-fallback';
+    renderEngineBadge();
+    return computeStats(apps, meta, pre);
+  }
+
+  function renderEngineBadge() {
+    const badge = $('engine-badge');
+    if (!badge) return;
+    badge.classList.remove('engine-badge-active', 'engine-badge-fallback');
+    if (rustEngine.status === 'active') {
+      badge.textContent = `Rust WASM · stats + search`;
+      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats and offline search run in Rust`;
+      badge.classList.add('engine-badge-active');
+    } else if (rustEngine.status === 'fallback') {
+      badge.textContent = 'JS fallback · Rust WASM unavailable';
+      badge.title = `Stats and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
+      badge.classList.add('engine-badge-fallback');
+    } else {
+      badge.textContent = 'Rust WASM loading…';
+      badge.title = '';
+    }
+    document.documentElement.dataset.rustEngine = rustEngine.status;
+  }
+
+  function runRustOpportunitySearch(query, kind) {
+    if (kind !== 'all' && kind !== 'opportunity') return null;
+    const ledger = rustLedgerFor(state.applications, state.meta);
+    if (!ledger) return null;
+    const t0 = performance.now();
+    let page;
+    try {
+      page = JSON.parse(ledger.searchJson(query, 20));
+    } catch (err) {
+      setRustEngineFallback(`search failed: ${err?.message || err}`);
+      return null;
+    }
+    const statusById = new Map(state.applications.map((app) => [app.id, app.status]));
+    const hits = page.hits.map((hit) => {
+      const status = statusById.get(hit.id) || '';
+      return { ...hit, tab: 'ledger', badge: STATUS_META[status]?.label || status };
+    });
+    return {
+      engine: 'Rust WASM · BM25 + Vector RRF',
+      took_ms: Number((performance.now() - t0).toFixed(2)),
+      total: page.total,
+      hits,
+    };
+  }
+
+  function runOfflineSearch(query, kind) {
+    const rust = runRustOpportunitySearch(query, kind);
+    if (rust) return rust;
+    const res = runStaticFallbackSearch(query, kind);
+    return res;
   }
 
   // --- Global Hybrid Full-Text + Vector Search Command Palette (Cmd/Ctrl+K) -
@@ -1013,7 +1149,7 @@
     const sliced = hits.slice(0, 20);
     const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     return {
-      engine: 'Local Static Index',
+      engine: 'JS fallback · substring match',
       took_ms: Number(elapsed.toFixed(1)),
       total: hits.length,
       hits: sliced,
@@ -1026,7 +1162,7 @@
     const metaEl = $('global-search-engine-meta');
 
     if (state.mode !== 'local_live') {
-      const res = runStaticFallbackSearch(query, kind);
+      const res = runOfflineSearch(query, kind);
       state.globalSearchHits = res.hits;
       state.globalSearchSelectedIdx = 0;
       if (metaEl) {
@@ -1072,11 +1208,11 @@
       renderGlobalSearchResults();
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      const fallback = runStaticFallbackSearch(query, kind);
+      const fallback = runOfflineSearch(query, kind);
       state.globalSearchHits = fallback.hits;
       state.globalSearchSelectedIdx = 0;
       if (metaEl) {
-        metaEl.textContent = `Fallback Local Index · ${fallback.took_ms}ms · ${fallback.total} matches`;
+        metaEl.textContent = `Server search unavailable · ${fallback.engine} · ${fallback.took_ms}ms · ${fallback.total} matches`;
       }
       renderGlobalSearchResults();
     }
@@ -5897,7 +6033,7 @@
         dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
       };
       state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-      state.stats = computeStats(state.applications, state.meta, preStats);
+      state.stats = computeDashboardStats(state.applications, state.meta, preStats);
     }
     if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
       state.liveContracts = contractsRes.value;
@@ -6266,7 +6402,7 @@
       dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-    state.stats = computeStats(state.applications, state.meta, preStats);
+    state.stats = computeDashboardStats(state.applications, state.meta, preStats);
     const [prepPacks] = await Promise.all([fetchLivePrepPacks(state.applications), fetchApplyQueue()]);
     state.livePrepPacks = prepPacks;
 
@@ -6283,7 +6419,9 @@
   }
 
   async function loadData() {
-    if (await probeLocalLiveApi()) {
+    // The WASM engine loads concurrently with the live probe; neither blocks the other.
+    const [isLive] = await Promise.all([probeLocalLiveApi(), rustEngineReady]);
+    if (isLive) {
       await loadLocalLiveData();
       return;
     }
@@ -6343,7 +6481,7 @@
       dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-    state.stats = computeStats(state.applications, state.meta, preStats);
+    state.stats = computeDashboardStats(state.applications, state.meta, preStats);
 
     updateLiveSyncUi();
     populateDropdowns();

@@ -11,6 +11,7 @@ base64.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 hunt-domain.workspace = true
+hunt-ledger.workspace = true
 pbkdf2.workspace = true
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
