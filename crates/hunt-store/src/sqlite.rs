@@ -27,6 +27,7 @@ use hunt_domain::{
     RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
     RoleTrack, RollingCap, SubmittedVia,
 };
+use hunt_domain::{CalendarDate, CampaignTimeZone};
 use local_sqlite::{file_options, immediate, StoreRuntime};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
 use sea_orm::{
@@ -1240,20 +1241,30 @@ impl SqliteStore {
         &self,
         company: &CompanySlug,
         opportunity_id: &OpportunityId,
+        today: &CalendarDate,
     ) -> Result<(), StoreError> {
         let Some(policy) = self.get_company_policy(company)? else {
             return Ok(());
         };
         let company_opps = self.list_opportunities_by_company(company)?;
-        let recent_count = company_opps
+        let submitted: Vec<&Opportunity> = company_opps
             .iter()
             .filter(|opp| opp.status.counts_toward_rolling_cap())
-            .count();
-        let existing_submitted_ids: Vec<OpportunityId> = company_opps
-            .iter()
-            .filter(|opp| opp.status.counts_toward_rolling_cap())
-            .map(|opp| opp.id.clone())
             .collect();
+        let recent_count = policy.rolling_cap().map_or(0, |cap| {
+            submitted
+                .iter()
+                .filter(|opp| {
+                    let applied = opp
+                        .applied_date
+                        .as_deref()
+                        .and_then(|raw| CalendarDate::parse(raw).ok());
+                    cap.counts_on(applied.as_ref(), today)
+                })
+                .count()
+        });
+        let existing_submitted_ids: Vec<OpportunityId> =
+            submitted.iter().map(|opp| opp.id.clone()).collect();
         policy
             .evaluate_submission(
                 opportunity_id,
@@ -1358,26 +1369,28 @@ impl SqliteStore {
     /// 1. Zero-PII invariant on `notes` (fails closed with `StoreError::PiiDetected` before write).
     /// 2. `applied_date` preservation: an already-set `applied_date` is never wiped when
     ///    transitioning to `interview`, `declined`, `submitted`, etc.
-    /// 3. When transitioning to `submitted` and `applied_date` is blank, populates the provided
-    ///    `applied_date` or `default_today_iso` (`YYYY-MM-DD`).
+    /// 3. A date stored on a pre-submission draft is not evidence of submission. Transitioning a
+    ///    draft to `submitted` records the provided `applied_date` or the campaign `today`.
     pub fn update_application_status_and_notes(
         &mut self,
         opp_id: &OpportunityId,
         next_status: ApplicationStatus,
         notes: Option<&str>,
         applied_date: Option<&str>,
-        default_today_iso: &str,
+        today: &CalendarDate,
     ) -> Result<Opportunity, StoreError> {
         if let Some(new_notes) = notes {
             validate_public_text("notes", new_notes)?;
         }
 
         let mut opp = self.get_opportunity(opp_id)?;
+        let confirms_draft =
+            opp.status.is_pre_submission() && next_status == ApplicationStatus::Submitted;
         let existing_date = opp
             .applied_date
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !confirms_draft)
             .map(str::to_owned);
 
         let requested_date = applied_date
@@ -1402,14 +1415,7 @@ impl SqliteStore {
             Some(preserved) => Some(preserved),
             None => match requested_date {
                 Some(explicit) => Some(explicit),
-                None if next_status == ApplicationStatus::Submitted => {
-                    let fallback = default_today_iso.trim();
-                    if is_valid_iso_date(fallback) {
-                        Some(fallback.to_owned())
-                    } else {
-                        None
-                    }
-                }
+                None if next_status == ApplicationStatus::Submitted => Some(today.to_string()),
                 None => None,
             },
         };
@@ -3389,6 +3395,7 @@ impl SqliteStore {
         daily_goal: u16,
         campaign_name: &str,
         updated_at: &str,
+        today: &CalendarDate,
     ) -> Result<PipelineStats, StoreError> {
         let apps = self.list_opportunities()?;
         Ok(compute_pipeline_stats(
@@ -3396,6 +3403,7 @@ impl SqliteStore {
             daily_goal,
             campaign_name,
             updated_at,
+            today,
         ))
     }
 
@@ -3413,7 +3421,10 @@ impl SqliteStore {
             validate_public_opportunity(opp).map_err(StoreError::PiiDetected)?;
         }
 
-        let stats = compute_pipeline_stats(&apps, daily_goal, campaign_name, updated_at);
+        let today = CAMPAIGN_TIME_ZONE
+            .date_of_utc_timestamp(updated_at)
+            .map_err(StoreError::Domain)?;
+        let stats = compute_pipeline_stats(&apps, daily_goal, campaign_name, updated_at, &today);
         let ledger = TrackerLedgerFile {
             schema_version: 1,
             updated_at: updated_at.to_owned(),
@@ -3458,7 +3469,16 @@ impl SqliteStore {
         let opportunities = self.list_opportunities()?;
         let threads = self.list_recruiter_threads()?;
         let interview_packs = self.list_interview_packs()?;
-        let stats = compute_pipeline_stats(&opportunities, daily_goal, campaign_name, updated_at);
+        let today = CAMPAIGN_TIME_ZONE
+            .date_of_utc_timestamp(updated_at)
+            .map_err(StoreError::Domain)?;
+        let stats = compute_pipeline_stats(
+            &opportunities,
+            daily_goal,
+            campaign_name,
+            updated_at,
+            &today,
+        );
 
         let payload = VaultSnapshotPayload {
             schema_version: 1,
@@ -3824,6 +3844,17 @@ fn new_browser_script_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("bs-{nanos}-{seq}")
+}
+
+/// Time zone that defines the application campaign day.
+pub const CAMPAIGN_TIME_ZONE: CampaignTimeZone = CampaignTimeZone::AmericaPhoenix;
+
+/// Returns the current campaign day in [`CAMPAIGN_TIME_ZONE`].
+pub fn campaign_today() -> CalendarDate {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    CAMPAIGN_TIME_ZONE.date_at(secs)
 }
 
 /// Returns today's UTC calendar date formatted as `YYYY-MM-DD` using stdlib only.

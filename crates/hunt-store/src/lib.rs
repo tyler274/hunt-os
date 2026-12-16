@@ -29,15 +29,16 @@ pub use prep_studio::{
     PrepStudyModule, PrepTrack,
 };
 pub use sqlite::{
-    today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, ApplyItemStatus, ApplyItemUpdate,
-    ApplyMode, ApplyRun, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment,
-    AssessmentKind, AssessmentPatch, AssessmentStatus, AssessmentSummary, B2bLead, B2bLeadPatch,
-    B2bLeadSummary, B2bStage, B2bVertical, BrowserScript, BrowserScriptFilter,
+    campaign_today, today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, ApplyItemStatus,
+    ApplyItemUpdate, ApplyMode, ApplyRun, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems,
+    Assessment, AssessmentKind, AssessmentPatch, AssessmentStatus, AssessmentSummary, B2bLead,
+    B2bLeadPatch, B2bLeadSummary, B2bStage, B2bVertical, BrowserScript, BrowserScriptFilter,
     BrowserScriptLanguage, CandidateAnswer, CandidateAnswerPatch, EncryptedVaultReport,
     ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
     PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
     SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
     BUILTIN_BROWSER_SCRIPT_ID, BUILTIN_BROWSER_SCRIPT_NAME, BUILTIN_DOCUMENT_SCRIPT,
+    CAMPAIGN_TIME_ZONE,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
@@ -177,9 +178,9 @@ impl OpportunityStore for InMemoryStore {
 mod tests {
     use super::*;
     use hunt_domain::{
-        AtsPlatform, CompanyPolicy, EmailEvent, EmailEventRecord, EngagementModel, InterviewPack,
-        Opportunity, OpportunityKind, RecruiterChannel, RecruiterLock, RoleTrack, RollingCap,
-        SowStage, SubmittedVia,
+        AtsPlatform, CalendarDate, CompanyPolicy, EmailEvent, EmailEventRecord, EngagementModel,
+        InterviewPack, Opportunity, OpportunityKind, RecruiterChannel, RecruiterLock, RoleTrack,
+        RollingCap, SowStage, SubmittedVia,
     };
 
     fn sample_record(notes: &str) -> LedgerRecord {
@@ -463,7 +464,12 @@ mod tests {
         );
 
         let stats = store
-            .compute_stats(100, "Systems & Health-AI Search", "2026-12-14T23:59:00Z")
+            .compute_stats(
+                100,
+                "Systems & Health-AI Search",
+                "2026-12-14T23:59:00Z",
+                &CalendarDate::parse("2026-12-14").expect("date"),
+            )
             .expect("stats");
         assert_eq!(stats.totals.all, 8);
         assert_eq!(stats.totals.interviews, 1);
@@ -498,7 +504,11 @@ mod tests {
 
         let tower_opp = OpportunityId::parse("tower-8099780").expect("id");
         assert!(matches!(
-            store.check_submission_policy(&tower, &tower_opp),
+            store.check_submission_policy(
+                &tower,
+                &tower_opp,
+                &CalendarDate::parse("2026-12-14").expect("date"),
+            ),
             Err(StoreError::Policy(
                 PolicyViolation::RecruiterLockActive { .. }
             ))
@@ -712,6 +722,218 @@ mod tests {
         }
     }
 
+    fn campaign_opportunity(
+        id: &str,
+        company: &str,
+        status: ApplicationStatus,
+        applied_date: Option<&str>,
+    ) -> Opportunity {
+        Opportunity {
+            id: OpportunityId::parse(id).expect("id"),
+            company_slug: CompanySlug::parse(company).expect("slug"),
+            company_name: company.to_owned(),
+            role: "Systems Engineer".to_owned(),
+            req_id: id.to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: None,
+                compensation_range: None,
+            },
+            location: "US Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume-rust.pdf".to_owned(),
+            url: format!("https://example.org/jobs/{id}"),
+            wave: "Wave 1".to_owned(),
+            status,
+            applied_date: applied_date.map(str::to_owned),
+            submitted_via: SubmittedVia::UserSubmitted,
+            notes: String::new(),
+        }
+    }
+
+    #[test]
+    fn stats_count_the_explicit_campaign_day() {
+        let date = |raw: &str| CalendarDate::parse(raw).expect("date");
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        for opp in [
+            campaign_opportunity(
+                "a-1",
+                "alpha",
+                ApplicationStatus::Submitted,
+                Some("2026-12-15"),
+            ),
+            campaign_opportunity(
+                "b-1",
+                "beta",
+                ApplicationStatus::Interview,
+                Some("2026-12-15"),
+            ),
+            campaign_opportunity(
+                "c-1",
+                "gamma",
+                ApplicationStatus::Declined,
+                Some("2026-12-15"),
+            ),
+            campaign_opportunity(
+                "d-1",
+                "delta",
+                ApplicationStatus::Submitted,
+                Some("2026-12-14"),
+            ),
+            campaign_opportunity(
+                "e-1",
+                "epsilon",
+                ApplicationStatus::ReadyToSubmit,
+                Some("2026-12-15"),
+            ),
+        ] {
+            store.upsert_opportunity(&opp).expect("seed");
+        }
+        let stats_on = |store: &SqliteStore, today: &str| {
+            store
+                .compute_stats(100, "Campaign", "2026-12-16T06:30:00Z", &date(today))
+                .expect("stats")
+        };
+
+        // Late evening in Phoenix: later interviews and declines keep their submission day,
+        // and a draft's date is never counted.
+        let late = stats_on(&store, "2026-12-15");
+        assert_eq!(late.totals.today_date, "2026-12-15");
+        assert_eq!(late.totals.submitted_today, 3);
+        assert_eq!(late.totals.submitted_campaign, 4);
+
+        // After midnight with zero new submissions the day starts at zero.
+        let midnight = stats_on(&store, "2026-12-16");
+        assert_eq!(midnight.totals.today_date, "2026-12-16");
+        assert_eq!(midnight.totals.submitted_today, 0);
+        assert_eq!(midnight.totals.submitted_campaign, 4);
+        assert_eq!(
+            midnight
+                .by_date
+                .last()
+                .map(|d| (d.date.as_str(), d.submitted)),
+            Some(("2026-12-15", 3)),
+            "history keeps genuine submission dates"
+        );
+
+        // Repeated import of the same ledger does not double count.
+        let ledger = TrackerLedgerFile {
+            schema_version: 1,
+            updated_at: "2026-12-16T06:30:00Z".to_owned(),
+            daily_goal: 100,
+            campaign_name: "Campaign".to_owned(),
+            applications: store
+                .list_opportunities()
+                .expect("list")
+                .iter()
+                .map(TrackerApplicationRow::from_opportunity)
+                .collect(),
+        };
+        let raw = serde_json::to_string(&ledger).expect("ledger json");
+        store.import_tracker_json(&raw).expect("first import");
+        store.import_tracker_json(&raw).expect("repeat import");
+        assert_eq!(stats_on(&store, "2026-12-15").totals.submitted_today, 3);
+    }
+
+    #[test]
+    fn confirming_a_stale_draft_records_the_campaign_day() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let draft = campaign_opportunity(
+            "stale-1",
+            "stale",
+            ApplicationStatus::ReadyToSubmit,
+            Some("2026-12-10"),
+        );
+        store.upsert_opportunity(&draft).expect("seed");
+        let today = CalendarDate::parse("2026-12-15").expect("date");
+        let submitted = store
+            .update_application_status_and_notes(
+                &draft.id,
+                ApplicationStatus::Submitted,
+                None,
+                None,
+                &today,
+            )
+            .expect("submit");
+        assert_eq!(submitted.applied_date.as_deref(), Some("2026-12-15"));
+
+        let interview = store
+            .update_application_status_and_notes(
+                &draft.id,
+                ApplicationStatus::Interview,
+                None,
+                None,
+                &CalendarDate::parse("2026-12-20").expect("date"),
+            )
+            .expect("interview");
+        assert_eq!(interview.applied_date.as_deref(), Some("2026-12-15"));
+    }
+
+    #[test]
+    fn rolling_cap_only_counts_submissions_inside_the_window() {
+        let mut store = SqliteStore::open_in_memory().expect("open sqlite");
+        let company = CompanySlug::parse("capped").expect("slug");
+        store
+            .upsert_company_policy(&CompanyPolicy::new(
+                company.clone(),
+                Some(RollingCap::new(2, 30).expect("cap")),
+                RecruiterLock::Unlocked,
+            ))
+            .expect("policy");
+        for (id, date) in [
+            ("capped-old-1", "2026-10-01"),
+            ("capped-old-2", "2026-11-14"),
+        ] {
+            store
+                .upsert_opportunity(&campaign_opportunity(
+                    id,
+                    "capped",
+                    ApplicationStatus::Submitted,
+                    Some(date),
+                ))
+                .expect("seed");
+        }
+        let today = CalendarDate::parse("2026-12-15").expect("date");
+        let next = OpportunityId::parse("capped-new-1").expect("id");
+        store
+            .check_submission_policy(&company, &next, &today)
+            .expect("submissions outside the 30-day window free the cap");
+
+        store
+            .upsert_opportunity(&campaign_opportunity(
+                "capped-recent-1",
+                "capped",
+                ApplicationStatus::Interview,
+                Some("2026-11-15"),
+            ))
+            .expect("seed");
+        store
+            .upsert_opportunity(&campaign_opportunity(
+                "capped-undated-1",
+                "capped",
+                ApplicationStatus::PriorActive,
+                None,
+            ))
+            .expect("seed");
+        assert!(matches!(
+            store.check_submission_policy(&company, &next, &today),
+            Err(StoreError::Policy(PolicyViolation::RollingCapReached {
+                used: 2,
+                max: 2,
+                window_days: 30,
+                ..
+            }))
+        ));
+        let old = OpportunityId::parse("capped-old-1").expect("id");
+        assert!(matches!(
+            store.check_submission_policy(&company, &old, &today),
+            Err(StoreError::Policy(
+                PolicyViolation::DuplicateOpportunity { .. }
+            ))
+        ));
+    }
+
     #[test]
     fn update_application_status_and_notes_enforces_zero_pii_and_preserves_applied_date() {
         let mut store = SqliteStore::open_in_memory().expect("open sqlite");
@@ -748,7 +970,7 @@ mod tests {
                 ApplicationStatus::Submitted,
                 None,
                 None,
-                "2026-12-15",
+                &CalendarDate::parse("2026-12-15").expect("date"),
             ),
             Err(StoreError::NotFound(_))
         ));
@@ -761,7 +983,7 @@ mod tests {
                 ApplicationStatus::Submitted,
                 Some(&pii_note),
                 None,
-                "2026-12-15",
+                &CalendarDate::parse("2026-12-15").expect("date"),
             ),
             Err(StoreError::PiiDetected(_))
         ));
@@ -777,7 +999,7 @@ mod tests {
                 ApplicationStatus::Submitted,
                 Some("Submitted via Greenhouse"),
                 None,
-                "2026-12-15",
+                &CalendarDate::parse("2026-12-15").expect("date"),
             )
             .expect("transition to submitted");
         assert_eq!(submitted.status, ApplicationStatus::Submitted);
@@ -791,7 +1013,7 @@ mod tests {
                 ApplicationStatus::Declined,
                 Some("Automated rejection"),
                 None,
-                "2026-12-20",
+                &CalendarDate::parse("2026-12-20").expect("date"),
             )
             .expect("transition to declined");
         assert_eq!(declined.status, ApplicationStatus::Declined);

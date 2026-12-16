@@ -190,6 +190,14 @@ impl UreqTransport {
         Duration::from_secs(secs)
     }
 
+    fn throttle_delay<B>(response: &ureq::http::Response<B>, attempt: u8) -> Duration {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok());
+        retry_delay(retry_after, attempt)
+    }
+
     fn has_header(headers: &[(&str, &str)], needle: &str) -> bool {
         headers
             .iter()
@@ -229,7 +237,7 @@ impl HttpTransport for UreqTransport {
 
             let status = response.status().as_u16();
             if matches!(status, 429 | 503) && attempt < self.max_retries {
-                thread::sleep(Self::backoff_duration(attempt));
+                thread::sleep(Self::throttle_delay(&response, attempt));
                 continue;
             }
             if !(200..300).contains(&status) {
@@ -309,7 +317,7 @@ impl HttpTransport for UreqTransport {
 
             let status = response.status().as_u16();
             if matches!(status, 429 | 503) && attempt < self.max_retries {
-                thread::sleep(Self::backoff_duration(attempt));
+                thread::sleep(Self::throttle_delay(&response, attempt));
                 continue;
             }
             if !(200..300).contains(&status) {
@@ -372,6 +380,18 @@ impl HttpTransport for UreqTransport {
         }
         Ok(status)
     }
+}
+
+/// Longest server-requested pause honored before a retry.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Delay before retrying a throttled request: the server's `Retry-After` seconds (capped at
+/// `MAX_RETRY_AFTER`) when present, else exponential backoff of 1s, 2s, 4s… up to 16s.
+pub fn retry_delay(retry_after: Option<&str>, attempt: u8) -> Duration {
+    retry_after
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
+        .unwrap_or_else(|| UreqTransport::backoff_duration(attempt))
 }
 
 /// Optional USAJOBS credentials read from environment (`USAJOBS_API_KEY`, `USAJOBS_USER_AGENT`).

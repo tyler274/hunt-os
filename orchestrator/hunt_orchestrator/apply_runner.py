@@ -22,7 +22,8 @@ Design invariants (fail-closed):
   `--provide-code <item_id> <code>` or persisted in `apply_run_items.provided_code`.
 - Confirmed Submission: only in `submit_verified` mode with zero missing questions and
   zero bot checks; verifies confirmation page before updating `apply_run_items.status = 'confirmed'`
-  and `opportunities.status = 'submitted'` (preserving any pre-existing `applied_date`).
+  and `opportunities.status = 'submitted'`. A confirmed draft records the America/Phoenix
+  campaign date; an existing submission keeps its original `applied_date`.
 - Zero-PII Telemetry: scrubs candidate email, phone, and address values from all NDJSON
   stdout progress events and persisted `last_message` strings.
 """
@@ -37,7 +38,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol, TextIO
@@ -356,8 +357,14 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def utc_today_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+# America/Phoenix observes MST (UTC-07:00) all year, matching `CampaignTimeZone` in hunt-domain.
+CAMPAIGN_TIME_ZONE = timezone(timedelta(hours=-7), "America/Phoenix")
+PRE_SUBMISSION_STATUSES = frozenset({"queued", "ready_to_submit", "action_needed"})
+
+
+def campaign_today_iso(now: datetime | None = None) -> str:
+    moment = now if now is not None else datetime.now(timezone.utc)
+    return moment.astimezone(CAMPAIGN_TIME_ZONE).strftime("%Y-%m-%d")
 
 
 def redact_pii(text: str, profile: CandidateProfile | None = None) -> str:
@@ -1351,17 +1358,22 @@ class ApplyRunRepository:
             )
         self._conn.commit()
 
-    def mark_opportunity_submitted(self, opportunity_id: str) -> None:
-        """Marks opportunity `submitted` while preserving any pre-existing `applied_date`."""
+    def mark_opportunity_submitted(self, opportunity_id: str, *, today: str) -> None:
+        """Marks opportunity `submitted` on campaign day `today`.
+
+        A draft's stored date is not proof of submission, so confirming a draft records `today`.
+        A row that was already submitted keeps its original `applied_date`.
+        """
         cur = self._conn.execute(
-            "SELECT applied_date, submitted_via FROM opportunities WHERE id = ?",
+            "SELECT status, applied_date, submitted_via FROM opportunities WHERE id = ?",
             (opportunity_id,),
         )
         row = cur.fetchone()
         if row is None:
             return
         existing_date = str(row["applied_date"] or "").strip()
-        applied_date = existing_date if existing_date else utc_today_iso()
+        was_draft = str(row["status"] or "").strip() in PRE_SUBMISSION_STATUSES
+        applied_date = existing_date if existing_date and not was_draft else today
         existing_via = str(row["submitted_via"] or "").strip()
         submitted_via = existing_via if existing_via and existing_via != "none" else "agent_auto"
         self._conn.execute(
@@ -2023,7 +2035,7 @@ class ApplyOrchestrator:
             last_message=redact_pii(msg, self._profile),
             clear_provided_code=clear_code,
         )
-        self._repo.mark_opportunity_submitted(item.opportunity_id)
+        self._repo.mark_opportunity_submitted(item.opportunity_id, today=campaign_today_iso())
         self._emit(
             "item_confirmed",
             run_id,

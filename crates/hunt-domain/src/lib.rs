@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
+pub mod calendar;
 pub mod events;
 pub mod facts;
 pub mod ids;
 pub mod opportunity;
 pub mod policy;
 
+pub use calendar::{CalendarDate, CampaignTimeZone};
 pub use events::{
     CommunicationChannel, EmailEvent, EmailEventRecord, InterviewPack, MessageDirection,
     RecruiterMessage, RecruiterThread, ReplyApprovalState,
@@ -112,20 +114,15 @@ mod tests {
     }
 
     #[test]
-    fn rolling_window_epoch_accounting_is_exact() {
-        let now = 1_800_000_000u64;
-        let day = 86_400u64;
-        let timestamps = [
-            now - 31 * day, // outside 30-day window
-            now - 30 * day, // exact boundary inside
-            now - 5 * day,  // inside
-            now,            // inside
-            now + 10,       // future ignored
-        ];
-        assert_eq!(
-            CompanyPolicy::count_recent_in_window(&timestamps, now, 30),
-            3
-        );
+    fn rolling_cap_window_counts_recent_and_undated_submissions() {
+        let cap = RollingCap::new(3, 30).expect("valid cap");
+        let today = CalendarDate::parse("2026-12-15").expect("date");
+        let on = |raw: &str| CalendarDate::parse(raw).expect("date");
+        assert!(!cap.counts_on(Some(&on("2026-11-14")), &today));
+        assert!(cap.counts_on(Some(&on("2026-11-15")), &today));
+        assert!(cap.counts_on(Some(&on("2026-12-15")), &today));
+        assert!(cap.counts_on(Some(&on("2026-12-16")), &today));
+        assert!(cap.counts_on(None, &today));
     }
 
     #[test]

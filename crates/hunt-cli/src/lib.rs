@@ -13,14 +13,23 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use std::time::Duration;
+
 use hunt_ats::{
-    discover_opportunities, inspect_pdf_file, verify_one_page_resume, AtsError, DiscoveryFilter,
-    DiscoveryTarget, HttpTransport, ResumeVerificationError, UreqTransport, WatchlistScanOutcome,
-    WatchlistScanner, WatchlistTarget,
+    check_ashby_readiness, discover_opportunities, inspect_pdf_file, verify_one_page_resume,
+    AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport, ReadinessSummary, ReadinessTarget,
+    ResumeVerificationError, UreqTransport, WatchlistScanOutcome, WatchlistScanner,
+    WatchlistTarget, DEFAULT_ASHBY_REQUEST_INTERVAL,
 };
 use hunt_comms::render_interview_pack_markdown;
-use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
-use hunt_store::{SqliteStore, StoreError, UpsertDiscoveredPosting, UpsertOutcome};
+use hunt_domain::{
+    ApplicationStatus, AtsPlatform, CalendarDate, CompanySlug, DomainError, OpportunityId,
+    OpportunityKind,
+};
+use hunt_store::{
+    campaign_today, SqliteStore, StoreError, TrackerLedgerFile, UpsertDiscoveredPosting,
+    UpsertOutcome,
+};
 use thiserror::Error;
 
 pub use demo::{
@@ -67,6 +76,14 @@ pub enum CliError {
     ResumeVerification(#[from] ResumeVerificationError),
     #[error("resume studio: {0}")]
     Studio(#[from] studio::StudioError),
+    #[error("invalid tracker ledger {path}: {source}")]
+    Ledger {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to encode report JSON: {0}")]
+    EncodeReport(#[source] serde_json::Error),
 }
 
 /// Action for the `hunt migrate` CLI subcommand.
@@ -98,6 +115,7 @@ pub enum Command {
         db_path: PathBuf,
         daily_goal: u16,
         campaign_name: String,
+        today: Option<CalendarDate>,
     },
     CheckPolicy {
         db_path: PathBuf,
@@ -150,7 +168,25 @@ pub enum Command {
         db_path: PathBuf,
         action: WatchlistAction,
     },
+    AshbyReadiness(AshbyReadinessOptions),
     Help,
+}
+
+/// Which tracker rows `hunt ashby-readiness` checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AshbySelection {
+    /// Exactly these tracker IDs, in order, whatever their status.
+    Ids(Vec<String>),
+    /// Every Ashby row whose status is in this set.
+    Statuses(BTreeSet<ApplicationStatus>),
+}
+
+/// Options for `hunt ashby-readiness`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AshbyReadinessOptions {
+    pub ledger_path: PathBuf,
+    pub selection: AshbySelection,
+    pub interval: Duration,
 }
 
 /// Outcome of executing a CLI command, mapping cleanly to shell exit codes.
@@ -162,12 +198,14 @@ pub enum CommandOutcome {
     PolicyBlocked(String),
     /// Board resources held by another agent (`exit 2`).
     ClaimDenied(String),
+    /// Output is complete but some checks failed and need a retry (`exit 3`).
+    Incomplete(String),
 }
 
 pub fn usage_text() -> &'static str {
     "Usage:
   hunt import <json_path> --db <db_path>
-  hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>]
+  hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>] [--today <YYYY-MM-DD>]
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
   hunt publish-pages --db <db_path> --out <dir> [--ui-dir <apps/ui/static>] [--encrypt-passphrase-env <ENV_VAR>] [--daily-goal <N>] [--campaign-name <NAME>] [--updated-at <ISO>]
@@ -190,6 +228,7 @@ pub fn usage_text() -> &'static str {
   hunt board status
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
   Board replies are JSON; a denied claim exits 2.
+  hunt ashby-readiness --ledger <applications.json> [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
 "
 }
 
@@ -249,6 +288,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
         "watchlist" => parse_watchlist(rest),
+        "ashby-readiness" => parse_ashby_readiness(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -293,6 +333,7 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut daily_goal = DEFAULT_DAILY_GOAL;
     let mut campaign_name = DEFAULT_CAMPAIGN_NAME.to_owned();
+    let mut today = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -303,6 +344,10 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
             }
             "--campaign-name" => {
                 campaign_name = next_flag_value(args, &mut i, "--campaign-name")?;
+            }
+            "--today" => {
+                let raw = next_flag_value(args, &mut i, "--today")?;
+                today = Some(CalendarDate::parse(&raw)?);
             }
             "-h" | "--help" => return Ok(Command::Help),
             other => {
@@ -320,6 +365,7 @@ fn parse_stats(args: &[String]) -> Result<Command, CliError> {
         db_path,
         daily_goal,
         campaign_name,
+        today,
     })
 }
 
@@ -442,6 +488,100 @@ fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
         campaign_name,
         updated_at,
     })
+}
+
+fn parse_ashby_readiness(args: &[String]) -> Result<Command, CliError> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut ids = Vec::new();
+    let mut statuses = BTreeSet::new();
+    let mut interval = DEFAULT_ASHBY_REQUEST_INTERVAL;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => ledger_path = Some(next_flag_value(args, &mut i, "--ledger")?.into()),
+            "--id" => ids.push(next_flag_value(args, &mut i, "--id")?),
+            "--status" => {
+                let raw = next_flag_value(args, &mut i, "--status")?;
+                statuses.insert(ApplicationStatus::parse_tracker_str(&raw)?);
+            }
+            "--interval-secs" => {
+                let raw = next_flag_value(args, &mut i, "--interval-secs")?;
+                interval = Duration::from_secs(u64::from(parse_u16_flag(&raw, "--interval-secs")?));
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for ashby-readiness: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let ledger_path = ledger_path.ok_or_else(|| {
+        CliError::InvalidArgs("ashby-readiness requires --ledger <applications.json>".to_owned())
+    })?;
+    let selection = match (ids.is_empty(), statuses.is_empty()) {
+        (false, false) => {
+            return Err(CliError::InvalidArgs(
+                "ashby-readiness takes --id or --status, not both".to_owned(),
+            ));
+        }
+        (false, true) => AshbySelection::Ids(ids),
+        (true, false) => AshbySelection::Statuses(statuses),
+        (true, true) => AshbySelection::Statuses(BTreeSet::from([
+            ApplicationStatus::Queued,
+            ApplicationStatus::ReadyToSubmit,
+        ])),
+    };
+    Ok(Command::AshbyReadiness(AshbyReadinessOptions {
+        ledger_path,
+        selection,
+        interval,
+    }))
+}
+
+/// Resolves the selected Ashby rows of a tracker ledger into readiness targets.
+fn select_ashby_targets(
+    ledger: &TrackerLedgerFile,
+    selection: &AshbySelection,
+) -> Result<Vec<ReadinessTarget>, CliError> {
+    let is_ashby = |ats: &str| matches!(AtsPlatform::parse(ats), Ok(AtsPlatform::Ashby));
+    let to_target = |row: &hunt_store::TrackerApplicationRow| ReadinessTarget {
+        tracker_id: row.id.clone(),
+        company: row.company.clone(),
+        tracker_role: row.role.clone(),
+        tracker_status: row.status.clone(),
+        url: row.url.clone(),
+    };
+    match selection {
+        AshbySelection::Ids(ids) => ids
+            .iter()
+            .map(|id| {
+                let row = ledger
+                    .applications
+                    .iter()
+                    .find(|row| &row.id == id)
+                    .ok_or_else(|| CliError::InvalidArgs(format!("tracker id {id:?} not found")))?;
+                if !is_ashby(&row.ats) {
+                    return Err(CliError::InvalidArgs(format!(
+                        "tracker id {id:?} uses ATS {:?}, not Ashby",
+                        row.ats
+                    )));
+                }
+                Ok(to_target(row))
+            })
+            .collect(),
+        AshbySelection::Statuses(statuses) => Ok(ledger
+            .applications
+            .iter()
+            .filter(|row| is_ashby(&row.ats))
+            .filter(|row| {
+                ApplicationStatus::parse_tracker_str(&row.status)
+                    .is_ok_and(|status| statuses.contains(&status))
+            })
+            .map(to_target)
+            .collect()),
+    }
 }
 
 fn parse_verify_resume(args: &[String]) -> Result<Command, CliError> {
@@ -883,6 +1023,33 @@ pub fn execute_with_transport(
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
         Command::Board { db_path, command } => board::execute(db_path, command),
+        Command::AshbyReadiness(opts) => {
+            let raw =
+                fs::read_to_string(&opts.ledger_path).map_err(|source| CliError::ReadFile {
+                    path: opts.ledger_path.clone(),
+                    source,
+                })?;
+            let ledger: TrackerLedgerFile =
+                serde_json::from_str(&raw).map_err(|source| CliError::Ledger {
+                    path: opts.ledger_path.clone(),
+                    source,
+                })?;
+            let targets = select_ashby_targets(&ledger, &opts.selection)?;
+            let total = targets.len();
+            let mut done = 0_usize;
+            let reports = check_ashby_readiness(transport, &targets, opts.interval, &mut |r| {
+                done += 1;
+                eprintln!("[{done}/{total}] {} {:?}", r.tracker_id, r.verdict);
+            });
+            let summary = ReadinessSummary::from_reports(&reports);
+            let body = serde_json::json!({ "summary": summary, "reports": reports });
+            let rendered = serde_json::to_string_pretty(&body).map_err(CliError::EncodeReport)?;
+            Ok(if summary.error > 0 {
+                CommandOutcome::Incomplete(rendered)
+            } else {
+                CommandOutcome::Ok(rendered)
+            })
+        }
         Command::Import { json_path, db_path } => {
             let raw_json = fs::read_to_string(&json_path).map_err(|source| CliError::ReadFile {
                 path: json_path.clone(),
@@ -904,9 +1071,12 @@ pub fn execute_with_transport(
             db_path,
             daily_goal,
             campaign_name,
+            today,
         } => {
             let store = SqliteStore::open(&db_path)?;
-            let stats = store.compute_stats(daily_goal, &campaign_name, DEFAULT_UPDATED_AT)?;
+            let today = today.unwrap_or_else(campaign_today);
+            let stats =
+                store.compute_stats(daily_goal, &campaign_name, DEFAULT_UPDATED_AT, &today)?;
             let mut out = String::new();
             let _ = writeln!(
                 out,
@@ -958,7 +1128,7 @@ pub fn execute_with_transport(
             opportunity,
         } => {
             let store = SqliteStore::open(&db_path)?;
-            match store.check_submission_policy(&company, &opportunity) {
+            match store.check_submission_policy(&company, &opportunity, &campaign_today()) {
                 Ok(()) => Ok(CommandOutcome::Ok(format!(
                     "ALLOW: {company} / {opportunity}"
                 ))),
@@ -1569,5 +1739,92 @@ mod tests {
         assert_eq!(stored[0].req_id, "GH-1");
 
         let _ = fs::remove_file(&db_path);
+    }
+
+    fn ledger_row(id: &str, ats: &str, status: &str, url: &str) -> Value {
+        json!({
+            "id": id, "company": "Anyscale", "role": "Inference Engineer", "reqId": id,
+            "ats": ats, "track": "AI Infra", "location": "SF", "remoteEligible": false,
+            "compensation": "", "resume": "r.pdf", "url": url, "wave": "w",
+            "status": status, "appliedDate": null, "submittedVia": "", "notes": ""
+        })
+    }
+
+    #[test]
+    fn ashby_readiness_selects_ledger_rows_and_emits_batch_json() {
+        let posting_id = "1cf38233-8aa0-47f8-9d85-65ce27bc3047";
+        let url = format!("https://jobs.ashbyhq.com/anyscale/{posting_id}");
+        let ledger = json!({
+            "schemaVersion": 1, "updatedAt": "2026-12-15T00:00:00Z", "dailyGoal": 100,
+            "campaignName": "Fixture",
+            "applications": [
+                ledger_row("queued-ashby", "Ashby", "queued", &url),
+                ledger_row("submitted-ashby", "Ashby", "submitted", &url),
+                ledger_row("queued-gh", "Greenhouse", "queued", "https://job-boards.greenhouse.io/x/jobs/1"),
+            ]
+        });
+        let ledger_path =
+            env::temp_dir().join(format!("hunt-ashby-readiness-{}.json", std::process::id()));
+        fs::write(&ledger_path, ledger.to_string()).expect("write ledger fixture");
+        let ledger_arg = ledger_path.to_str().expect("utf8 path").to_owned();
+        let args = |extra: &[&str]| -> Vec<String> {
+            [
+                "ashby-readiness",
+                "--ledger",
+                &ledger_arg,
+                "--interval-secs",
+                "0",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect()
+        };
+
+        let mut responses = BTreeMap::new();
+        responses.insert(
+            "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting".to_owned(),
+            json!({ "data": { "jobPosting": {
+                "id": posting_id, "title": "Inference Engineer", "isListed": true,
+                "locationName": "San Francisco", "workplaceType": "Hybrid",
+                "applicationForm": { "sections": [{ "fieldEntries": [
+                    { "isRequired": true, "field": { "path": "_systemfield_name", "title": "Name", "type": "String" } },
+                    { "isRequired": true, "field": { "path": "q1", "title": "Why us?", "type": "LongText" } }
+                ] }] }
+            } } }),
+        );
+        let transport = MockTransport { responses };
+
+        let run = |cmd| match execute_with_transport(cmd, &transport).expect("execute") {
+            CommandOutcome::Ok(out) => serde_json::from_str::<Value>(&out).expect("json output"),
+            other => panic!("unexpected outcome {other:?}"),
+        };
+
+        let default_run = run(parse_args(&args(&[])).expect("parse"));
+        assert_eq!(
+            default_run["summary"]["checked"], 1,
+            "only queued/ready Ashby rows"
+        );
+        let report = &default_run["reports"][0];
+        assert_eq!(report["tracker_id"], "queued-ashby");
+        assert_eq!(report["state"], "live");
+        assert_eq!(report["verdict"], "needs_human");
+        assert_eq!(report["title_matches_tracker"], true);
+        assert_eq!(
+            report["posting"]["required_fields"][1]["class"],
+            "needs_human"
+        );
+
+        let by_id = run(parse_args(&args(&["--id", "submitted-ashby"])).expect("parse"));
+        assert_eq!(by_id["reports"][0]["tracker_id"], "submitted-ashby");
+
+        let non_ashby = execute_with_transport(
+            parse_args(&args(&["--id", "queued-gh"])).expect("parse"),
+            &transport,
+        );
+        assert!(matches!(non_ashby, Err(CliError::InvalidArgs(msg)) if msg.contains("not Ashby")));
+        assert!(parse_args(&args(&["--id", "a", "--status", "queued"])).is_err());
+
+        let _ = fs::remove_file(&ledger_path);
     }
 }

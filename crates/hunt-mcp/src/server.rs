@@ -16,7 +16,7 @@ use hunt_domain::{
     InterviewPack, Opportunity, OpportunityId, PolicyViolation, RecruiterLock, RecruiterMessage,
     SubmittedVia,
 };
-use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, UpsertOutcome};
+use hunt_store::{campaign_today, SqliteStore, StoreError, TrackerApplicationRow, UpsertOutcome};
 use serde_json::{json, Value};
 use thiserror::Error;
 
@@ -366,7 +366,10 @@ impl McpServer {
     fn tool_check_company_policy(&self, args: &Value) -> Result<Value, String> {
         let company = parse_company_slug(args, "company_slug")?;
         let opportunity = parse_opportunity_id(args, "opportunity_id")?;
-        match self.store.check_submission_policy(&company, &opportunity) {
+        match self
+            .store
+            .check_submission_policy(&company, &opportunity, &campaign_today())
+        {
             Ok(()) => Ok(json!({
                 "status": "allowed",
                 "allowed": true,
@@ -663,7 +666,10 @@ impl McpServer {
     fn tool_prepare_application_draft(&self, args: &Value) -> Result<Value, String> {
         let company = parse_company_slug(args, "company_slug")?;
         let opportunity = parse_opportunity_id(args, "opportunity_id")?;
-        if let Err(err) = self.store.check_submission_policy(&company, &opportunity) {
+        if let Err(err) =
+            self.store
+                .check_submission_policy(&company, &opportunity, &campaign_today())
+        {
             return match err {
                 StoreError::Policy(violation) => Ok(policy_violation_pause(
                     "prepare_application_draft",
@@ -700,9 +706,9 @@ impl McpServer {
         let applied_date = required_str(args, "applied_date")?;
         validate_iso_date(applied_date).map_err(|e| e.to_string())?;
 
-        if let Err(err) = self
-            .store
-            .check_submission_policy(&company, &opportunity_id)
+        if let Err(err) =
+            self.store
+                .check_submission_policy(&company, &opportunity_id, &campaign_today())
         {
             return match err {
                 StoreError::Policy(violation) => Ok(policy_violation_pause(

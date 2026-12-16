@@ -24,6 +24,10 @@ fn main() -> ExitCode {
             println!("{message}");
             ExitCode::from(2)
         }
+        Ok(CommandOutcome::Incomplete(output)) => {
+            println!("{output}");
+            ExitCode::from(3)
+        }
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(1)

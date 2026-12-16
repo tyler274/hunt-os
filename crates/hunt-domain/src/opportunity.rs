@@ -25,6 +25,14 @@ impl ApplicationStatus {
         matches!(self, Self::Submitted | Self::Interview | Self::PriorActive)
     }
 
+    /// Returns `true` for drafts that have not been submitted to the employer yet.
+    pub fn is_pre_submission(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::ReadyToSubmit | Self::ActionNeeded
+        )
+    }
+
     /// Canonical wire string matching `job-search-tracker/data/applications.json`.
     pub fn as_tracker_str(self) -> &'static str {
         match self {
