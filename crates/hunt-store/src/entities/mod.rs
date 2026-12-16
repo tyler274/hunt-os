@@ -13,6 +13,8 @@ pub mod interview_pack;
 pub mod opportunity;
 pub mod practice_attempt;
 pub mod practice_problem;
+pub mod prep_citation;
+pub mod prep_study_module;
 pub mod recruiter_lock;
 pub mod recruiter_message;
 pub mod recruiter_thread;

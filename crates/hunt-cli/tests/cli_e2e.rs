@@ -3795,7 +3795,7 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         "up_stdout: {up_stdout}"
     );
     assert!(
-        up_stdout.contains("schema_version=2 applied=3/3"),
+        up_stdout.contains("schema_version=2 applied=4/4"),
         "up_stdout: {up_stdout}"
     );
     assert!(
@@ -3808,6 +3808,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         up_stdout.contains("m20261215_000003_company_watchlist: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000004_prep_citations_and_guide: Applied"),
         "up_stdout: {up_stdout}"
     );
 
@@ -3840,6 +3844,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         status_stdout.contains("m20261215_000003_company_watchlist: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("m20261215_000004_prep_citations_and_guide: Applied"),
         "status_stdout: {status_stdout}"
     );
 }
@@ -4554,4 +4562,138 @@ fn hunt_watchlist_api_search_and_cli_e2e() {
         cli_stdout.contains("WATCHLIST SYNC OK:"),
         "cli_stdout={cli_stdout}"
     );
+}
+
+#[test]
+fn hunt_prep_studio_citations_and_career_guide_tool_calling_roundtrip() {
+    let tmp = TempDirGuard::new("hunt-cli-prep-studio-guide");
+    let ui_dir = tmp.path.join("ui");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let handle = start_local_server(LocalServerConfig::new(
+        tmp.path.join("live.db"),
+        Some(ui_dir),
+        0,
+    ))
+    .expect("start local server");
+    let addr = handle.addr();
+
+    // 1. GET /api/prep/modules auto-seeds 6 starter study modules + 14 verified citations
+    let (s_mods, b_mods) = tcp_http_request(
+        addr,
+        "GET /api/prep/modules HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_mods, 200, "prep modules body: {b_mods}");
+    let mods_json: serde_json::Value = serde_json::from_str(&b_mods).expect("modules json");
+    assert_eq!(mods_json["modules"].as_array().expect("modules").len(), 6);
+    assert_eq!(
+        mods_json["citations"].as_array().expect("citations").len(),
+        14
+    );
+    assert!(mods_json["citations_by_key"]["ats-keywords"]["url"]
+        .as_str()
+        .is_some_and(|u| u.starts_with("https://")));
+
+    // 2. GET /api/prep/citations?q=hipaa filters glossary cleanly
+    let (s_cites, b_cites) = tcp_http_request(
+        addr,
+        "GET /api/prep/citations?q=hipaa HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_cites, 200);
+    let cites_json: serde_json::Value = serde_json::from_str(&b_cites).expect("citations json");
+    assert_eq!(cites_json["total"], serde_json::json!(1));
+    assert_eq!(
+        cites_json["citations"][0]["cite_key"],
+        serde_json::json!("hhs-hipaa")
+    );
+
+    // 3. POST /api/prep/modules/:id/progress persists SeaORM mastery %
+    let (s_prog, prog_json) = post_json_http(
+        addr,
+        "/api/prep/modules/mod-ats-plain-english/progress",
+        &serde_json::json!({ "question_id": "q-ats-1", "understood": true }),
+    );
+    assert_eq!(s_prog, 200, "progress json: {prog_json}");
+    assert_eq!(prog_json["module"]["mastery_pct"], serde_json::json!(33));
+
+    // 4. POST /api/prep/modules creates custom module (and enforces zero-PII)
+    let (s_create, created_json) = post_json_http(
+        addr,
+        "/api/prep/modules",
+        &serde_json::json!({
+            "title": "Clinic Intake Specialist Guide",
+            "track": "healthcare_ops",
+            "difficulty": "beginner",
+            "plain_english_summary": "Warm intro for patient check-in roles.",
+            "body_markdown": "Follow HIPAA minimum-necessary rules [cite:hhs-hipaa].",
+            "quiz": [
+                {
+                    "id": "q-1",
+                    "question": "What protects patient privacy at check-in?",
+                    "hint": "Think minimum necessary.",
+                    "answer": "Share only authorized minimum necessary info [cite:hhs-hipaa].",
+                    "citation_keys": ["hhs-hipaa"]
+                }
+            ]
+        }),
+    );
+    assert_eq!(s_create, 201, "create module json: {created_json}");
+    assert_eq!(
+        created_json["module"]["track"],
+        serde_json::json!("healthcare_ops")
+    );
+
+    // 5. GET /api/guide/tools lists all 6 typed Career Guide tools + quick starts
+    let (s_tools, b_tools) = tcp_http_request(
+        addr,
+        "GET /api/guide/tools HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_tools, 200);
+    let tools_json: serde_json::Value = serde_json::from_str(&b_tools).expect("tools json");
+    assert_eq!(tools_json["tools"].as_array().expect("tools").len(), 6);
+    assert!(
+        tools_json["quick_starts"]
+            .as_array()
+            .expect("quick_starts")
+            .len()
+            >= 5
+    );
+
+    // 6. POST /api/guide/chat runs create_study_guide tool, persists into SeaORM, and returns navigate_app UI action + citations
+    let (s_guide, guide_json) = post_json_http(
+        addr,
+        "/api/guide/chat",
+        &serde_json::json!({
+            "message": "Build a beginner study guide for a Warehouse Operations Coordinator role."
+        }),
+    );
+    assert_eq!(s_guide, 200, "guide chat json: {guide_json}");
+    assert_eq!(
+        guide_json["tool_calls"][0]["tool"],
+        serde_json::json!("create_study_guide")
+    );
+    assert_eq!(
+        guide_json["ui_actions"][0]["tab"],
+        serde_json::json!("prep")
+    );
+    assert_eq!(
+        guide_json["created_module"]["track"],
+        serde_json::json!("trades_operations")
+    );
+    assert!(!guide_json["citations_used"]
+        .as_array()
+        .expect("citations_used")
+        .is_empty());
+
+    // 7. GET /api/search indexes newly persisted study module & citations
+    let (s_srch, b_srch) = tcp_http_request(
+        addr,
+        "GET /api/search?q=Warehouse&kind=prep_module&limit=10 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_srch, 200);
+    let srch_json: serde_json::Value = serde_json::from_str(&b_srch).expect("search json");
+    assert!(!srch_json["hits"].as_array().expect("hits").is_empty());
+
+    handle.shutdown();
 }

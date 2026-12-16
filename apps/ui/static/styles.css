@@ -3774,3 +3774,387 @@ body.tv-mode .deadline-card:focus-visible {
   transform: translateY(-1px) scale(1.01);
   transition: transform 120ms ease, box-shadow 120ms ease;
 }
+
+/* Interactive Interview Prep Studio, Cited Educational Tooltips & Career Guide Drawer */
+.guide-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(245, 196, 81, 0.45);
+  background: linear-gradient(135deg, rgba(245, 196, 81, 0.14), rgba(56, 232, 255, 0.1));
+  color: var(--text);
+}
+
+.guide-trigger-btn:hover {
+  border-color: var(--c-gold);
+}
+
+.prep-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prep-mastery-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.prep-mastery-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--c-gold), var(--c-cyan), var(--c-submitted));
+  transition: width 0.25s ease;
+}
+
+.prep-studio-workspace {
+  display: grid;
+  grid-template-columns: minmax(250px, 320px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.prep-studio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 620px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.prep-mod-btn {
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.prep-mod-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.prep-mod-btn.is-active {
+  border-color: var(--c-cyan);
+  background: linear-gradient(135deg, rgba(56, 232, 255, 0.1), var(--surface-alt));
+}
+
+.prep-mod-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.prep-studio-reader {
+  padding: 16px 18px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.prep-reader-body p {
+  margin: 0 0 10px 0;
+  line-height: 1.62;
+  font-size: 13.5px;
+}
+
+.prep-reader-body ul {
+  margin: 0 0 10px 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.58;
+  font-size: 13.5px;
+}
+
+.prep-quiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prep-quiz-card {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.prep-quiz-card.is-understood {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.06), var(--surface));
+}
+
+.prep-quiz-q {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.prep-quiz-box {
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.prep-quiz-box.is-hint {
+  border-style: dashed;
+  border-color: rgba(245, 196, 81, 0.5);
+}
+
+.prep-glossary-panel {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prep-glossary-search {
+  max-width: 340px;
+}
+
+.prep-glossary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.prep-glossary-card {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+/* Accessible Inline Cited Educational Tooltip Pill & Popover */
+.cite-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  margin: 0 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 232, 255, 0.55);
+  background: rgba(56, 232, 255, 0.14);
+  color: var(--c-cyan);
+  cursor: pointer;
+}
+
+.cite-pill:hover,
+.cite-pill:focus-visible,
+.cite-pill[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--c-gold);
+  background: rgba(245, 196, 81, 0.22);
+  color: var(--c-gold);
+}
+
+.cite-popover {
+  position: fixed;
+  z-index: 120;
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(56, 232, 255, 0.52);
+  background: var(--surface);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.cite-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cite-popover-org {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--c-cyan);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cite-popover-takeaway {
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--c-gold-soft);
+  border: 1px solid rgba(245, 196, 81, 0.4);
+  font-size: 12px;
+}
+
+/* Global Accessible Career Guide Slide-Over Drawer */
+.guide-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 98;
+  background: rgba(5, 8, 18, 0.58);
+  backdrop-filter: blur(3px);
+}
+
+.guide-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 105;
+  width: min(460px, 100vw);
+  background: var(--surface);
+  border-left: 1px solid rgba(245, 196, 81, 0.35);
+  box-shadow: -16px 0 44px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+}
+
+.guide-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(135deg, rgba(245, 196, 81, 0.08), rgba(56, 232, 255, 0.06));
+}
+
+.guide-drawer-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.guide-quick-starts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.guide-quick-chip {
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.guide-quick-chip:hover {
+  border-color: var(--c-cyan);
+  background: rgba(56, 232, 255, 0.1);
+}
+
+.guide-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.guide-bubble {
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.guide-bubble.is-user {
+  align-self: flex-end;
+  max-width: 88%;
+  border-color: rgba(56, 232, 255, 0.45);
+  background: rgba(56, 232, 255, 0.1);
+}
+
+.guide-tool-pills,
+.guide-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.guide-tool-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 196, 81, 0.42);
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+}
+
+.guide-chat-form {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.guide-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.guide-input-row .search-input {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 860px) {
+  .prep-studio-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .guide-trigger-label {
+    display: none;
+  }
+}

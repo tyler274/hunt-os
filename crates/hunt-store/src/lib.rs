@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod entities;
 pub mod migration;
 pub mod pii;
+pub mod prep_studio;
 pub mod sqlite;
 pub mod tracker_io;
 pub mod watchlist;
@@ -22,6 +23,10 @@ pub use migration::Migrator;
 pub use pii::{
     validate_public_opportunity, validate_public_record, validate_public_text,
     validate_public_text as validate_no_pii, PiiKind, PiiViolation,
+};
+pub use prep_studio::{
+    NewPrepStudyModule, PrepCitation, PrepDifficulty, PrepQuizQuestion, PrepStudioSummary,
+    PrepStudyModule, PrepTrack,
 };
 pub use sqlite::{
     today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, ApplyItemStatus, ApplyItemUpdate,
@@ -98,6 +103,10 @@ pub enum StoreError {
     DiscoveredPostingNotFound(String),
     #[error("invalid discovered posting: {0}")]
     InvalidDiscoveredPosting(String),
+    #[error("prep study module not found: {0}")]
+    PrepModuleNotFound(String),
+    #[error("invalid prep study module: {0}")]
+    InvalidPrepModule(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -1327,13 +1336,15 @@ mod tests {
             assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
 
             let statuses = store.migration_status().expect("migration status");
-            assert_eq!(statuses.len(), 3);
+            assert_eq!(statuses.len(), 4);
             assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
             assert_eq!(statuses[0].1, "Applied");
             assert_eq!(statuses[1].0, "m20261215_000002_apply_orchestration");
             assert_eq!(statuses[1].1, "Applied");
             assert_eq!(statuses[2].0, "m20261215_000003_company_watchlist");
             assert_eq!(statuses[2].1, "Applied");
+            assert_eq!(statuses[3].0, "m20261215_000004_prep_citations_and_guide");
+            assert_eq!(statuses[3].1, "Applied");
             store.migrate_up().expect("idempotent migrate_up");
         });
 
@@ -1353,14 +1364,14 @@ mod tests {
             let applied = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after up");
-            assert_eq!(applied.len(), 3);
+            assert_eq!(applied.len(), 4);
             assert!(applied.iter().all(|m| m.status().to_string() == "Applied"));
 
             Migrator::down(&db, None).await.expect("migrator down");
             let pending = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after down");
-            assert_eq!(pending.len(), 3);
+            assert_eq!(pending.len(), 4);
             assert!(pending.iter().all(|m| m.status().to_string() == "Pending"));
 
             Migrator::up(&db, None).await.expect("migrator re-up");

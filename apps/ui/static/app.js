@@ -120,6 +120,21 @@
     applyRuns: [],
     applyCapabilities: null,
     applyVaultStatus: null,
+    prepModules: [],
+    prepCitations: [],
+    prepCitationsByKey: {},
+    prepStudioSummary: null,
+    prepStudioFilter: 'all',
+    selectedPrepModuleId: '',
+    prepStudioCreateOpen: false,
+    prepGlossaryOpen: false,
+    prepGlossaryQuery: '',
+    prepQuizRevealState: new Map(),
+    guideOpen: false,
+    guideMessages: [],
+    guideQuickStarts: [],
+    guideInFlight: false,
+    activeCiteTrigger: null,
     applyFilters: { ats: 'all', search: '' },
     applyMode: 'dry_run',
     applySelectedIds: new Set(),
@@ -821,6 +836,7 @@
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
       populateDropdowns();
       populatePrepOpportunitySelect();
+    renderPrepStudio();
       renderHeaderAndKpis();
       renderDeadlinesSection({ preserveInlineEditor: true });
       renderCharts();
@@ -851,6 +867,8 @@
     { key: 'all', label: 'All' },
     { key: 'opportunity', label: 'Applications' },
     { key: 'watchlist', label: 'Watchlist' },
+    { key: 'prep_module', label: 'Prep Studio' },
+    { key: 'citation', label: 'Citations' },
     { key: 'answer', label: 'Answer Vault' },
     { key: 'b2b_lead', label: 'B2B Leads' },
     { key: 'assessment', label: 'Deadlines' },
@@ -862,6 +880,8 @@
     opportunity: 'Application',
     watched_company: 'Watched Company',
     discovered_posting: 'New Posting',
+    prep_module: 'Prep Studio',
+    citation: 'Citation',
     answer: 'Answer Vault',
     b2b_lead: 'B2B Lead',
     assessment: 'Deadline',
@@ -1222,7 +1242,740 @@
     }
 
     if (hit.tab && VALID_TAB_SET.has(hit.tab)) {
+      if (hit.kind === 'prep_module' && hit.id) {
+        state.selectedPrepModuleId = String(hit.id);
+        state.prepStudioFilter = 'all';
+      } else if (hit.kind === 'citation' && hit.id) {
+        state.prepGlossaryOpen = true;
+        state.prepGlossaryQuery = String(hit.id);
+        if ($('prep-glossary-search')) $('prep-glossary-search').value = String(hit.id);
+      }
       switchTab(hit.tab);
+      if (hit.tab === 'prep') {
+        renderPrepStudio();
+      }
+    }
+  }
+
+  // --- Interactive Interview Prep Studio, Cited Tooltips & Career Guide ----
+  const PREP_STUDIO_FILTER_CHIPS = [
+    { key: 'all', label: 'All Guides' },
+    { key: 'beginner_non_stem', label: 'Beginner & Non-STEM' },
+    { key: 'behavioral_star', label: 'Behavioral (STAR)' },
+    { key: 'healthcare_ops', label: 'Healthcare & Ops' },
+    { key: 'systems_engineering', label: 'Technical' },
+  ];
+
+  const PREP_TRACK_LABELS = {
+    general_career: 'General Career',
+    behavioral_star: 'Behavioral & STAR',
+    healthcare_ops: 'Healthcare & Ops',
+    finance_business: 'Finance & Office',
+    trades_operations: 'Trades & Logistics',
+    systems_engineering: 'Technical & Systems',
+    custom: 'Custom',
+  };
+
+  const DEFAULT_GUIDE_QUICK_STARTS = [
+    {
+      id: 'walkthrough',
+      label: 'Walk me through HuntOS',
+      prompt: 'Walk me through HuntOS in plain English — I am new here and want to know where to start.',
+    },
+    {
+      id: 'next-steps',
+      label: 'What should I do next?',
+      prompt: 'What should I do next based on my deadlines, queued applications, and study progress?',
+    },
+    {
+      id: 'explain-ats',
+      label: 'Explain ATS & resumes in plain English',
+      prompt: 'Explain ATS, resumes, and voluntary demographic questions in plain English with citations.',
+    },
+    {
+      id: 'quiz-me',
+      label: 'Quiz me with cited explanations',
+      prompt: 'Give me a friendly behavioral STAR interview practice question with a cited explanation.',
+    },
+    {
+      id: 'build-guide',
+      label: 'Build a study guide for a new career',
+      prompt: 'Build a beginner study guide for a Medical Front Desk Coordinator role.',
+    },
+  ];
+
+  function closeCitePopover() {
+    const pop = $('cite-popover');
+    if (pop) {
+      pop.classList.add('hidden');
+      pop.replaceChildren();
+    }
+    if (state.activeCiteTrigger) {
+      state.activeCiteTrigger.setAttribute('aria-expanded', 'false');
+      state.activeCiteTrigger = null;
+    }
+  }
+
+  function openCitePopover(triggerBtn, citeKey, citationsByKey) {
+    const pop = $('cite-popover');
+    if (!pop || !triggerBtn) return;
+    const map = citationsByKey && Object.keys(citationsByKey).length ? citationsByKey : state.prepCitationsByKey;
+    const cite = map?.[citeKey] || state.prepCitations.find((c) => c && c.cite_key === citeKey);
+
+    if (state.activeCiteTrigger && state.activeCiteTrigger !== triggerBtn) {
+      state.activeCiteTrigger.setAttribute('aria-expanded', 'false');
+    }
+    state.activeCiteTrigger = triggerBtn;
+    triggerBtn.setAttribute('aria-expanded', 'true');
+
+    pop.replaceChildren();
+    const head = createEl('div', 'cite-popover-head');
+    const titleWrap = document.createElement('div');
+    titleWrap.appendChild(createEl('div', 'cite-popover-org', cite?.source_org || 'Verified Educational Reference'));
+    titleWrap.appendChild(createEl('strong', '', cite?.title || citeKey));
+    head.appendChild(titleWrap);
+
+    const closeBtn = createEl('button', 'btn btn-sm btn-ghost', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close citation');
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeCitePopover();
+      triggerBtn.focus();
+    });
+    head.appendChild(closeBtn);
+    pop.appendChild(head);
+
+    pop.appendChild(
+      createEl(
+        'div',
+        '',
+        cite?.plain_english_note || 'Plain-English educational source supporting this guidance.'
+      )
+    );
+    if (cite?.key_takeaway) {
+      const tk = createEl('div', 'cite-popover-takeaway');
+      tk.appendChild(createEl('strong', '', 'Key Takeaway: '));
+      tk.appendChild(document.createTextNode(cite.key_takeaway));
+      pop.appendChild(tk);
+    }
+    const href = safeUrl(cite?.url);
+    if (href) {
+      const link = createEl('a', 'link-a', `Read verified source (${cite?.source_org || 'External'}) ↗`);
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      pop.appendChild(link);
+    }
+
+    pop.classList.remove('hidden');
+    const rect = triggerBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popRect.width - 12));
+    const belowTop = rect.bottom + 8;
+    const top = belowTop + popRect.height <= window.innerHeight - 12
+      ? belowTop
+      : Math.max(12, rect.top - popRect.height - 8);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function appendCitedInlineText(parent, text, citationsByKey, citeIndexMap) {
+    const tokenRe = /(\[cite:[a-z0-9_-]+\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/gi;
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      }
+      const tok = m[0];
+      if (tok.startsWith('[cite:') && tok.endsWith(']')) {
+        const key = tok.slice(6, -1).trim().toLowerCase();
+        if (!citeIndexMap.has(key)) {
+          citeIndexMap.set(key, citeIndexMap.size + 1);
+        }
+        const num = citeIndexMap.get(key);
+        const btn = createEl('button', 'cite-pill', `[${num}]`);
+        btn.type = 'button';
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-haspopup', 'dialog');
+        btn.setAttribute('data-cite-key', key);
+        const cite = (citationsByKey && citationsByKey[key]) || state.prepCitationsByKey[key];
+        btn.title = cite ? `${cite.title} (${cite.source_org})` : `View citation: ${key}`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.activeCiteTrigger === btn && !$('cite-popover')?.classList.contains('hidden')) {
+            closeCitePopover();
+          } else {
+            openCitePopover(btn, key, citationsByKey);
+          }
+        });
+        btn.addEventListener('mouseenter', () => openCitePopover(btn, key, citationsByKey));
+        btn.addEventListener('focus', () => openCitePopover(btn, key, citationsByKey));
+        parent.appendChild(btn);
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        const strong = document.createElement('strong');
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (tok.startsWith('`') && tok.endsWith('`')) {
+        const code = document.createElement('code');
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      } else if (tok.startsWith('*') && tok.endsWith('*')) {
+        const em = document.createElement('em');
+        em.textContent = tok.slice(1, -1);
+        parent.appendChild(em);
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function renderCitedMarkdownInto(container, markdownText, citationsByKey) {
+    if (!container) return;
+    container.replaceChildren();
+    const citeIndexMap = new Map();
+    const lines = String(markdownText || '').split('\n');
+    let currentUl = null;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        currentUl = null;
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        if (!currentUl) {
+          currentUl = document.createElement('ul');
+          container.appendChild(currentUl);
+        }
+        const li = document.createElement('li');
+        appendCitedInlineText(li, trimmed.replace(/^[-*]\s+/, ''), citationsByKey, citeIndexMap);
+        currentUl.appendChild(li);
+      } else {
+        currentUl = null;
+        const p = document.createElement('p');
+        appendCitedInlineText(p, rawLine, citationsByKey, citeIndexMap);
+        container.appendChild(p);
+      }
+    }
+  }
+
+  function showPrepStudioFeedback(message, isError) {
+    const el = $('prep-studio-feedback');
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.classList.toggle('is-error', Boolean(isError));
+    el.classList.remove('hidden');
+  }
+
+  async function fetchPrepStudioData() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/prep/modules', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      state.prepModules = Array.isArray(body.modules) ? body.modules : [];
+      state.prepCitations = Array.isArray(body.citations) ? body.citations : [];
+      state.prepCitationsByKey = body.citations_by_key && typeof body.citations_by_key === 'object'
+        ? body.citations_by_key
+        : {};
+      state.prepStudioSummary = body.summary || null;
+      if (!state.selectedPrepModuleId || !state.prepModules.some((m) => m && m.id === state.selectedPrepModuleId)) {
+        state.selectedPrepModuleId = state.prepModules[0]?.id || '';
+      }
+      renderPrepStudio();
+    } catch (_) {}
+  }
+
+  function filteredPrepModules() {
+    const f = state.prepStudioFilter || 'all';
+    return state.prepModules.filter((m) => {
+      if (!m) return false;
+      if (f === 'all') return true;
+      if (f === 'beginner_non_stem') {
+        return m.difficulty === 'beginner' || ['general_career', 'behavioral_star', 'healthcare_ops', 'finance_business', 'trades_operations'].includes(m.track);
+      }
+      return m.track === f;
+    });
+  }
+
+  async function togglePrepQuizUnderstood(moduleId, questionId, understood, btn) {
+    if (state.mode !== 'local_live' || !moduleId || !questionId) return;
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch(`/api/prep/modules/${encodeURIComponent(moduleId)}/progress`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question_id: questionId, understood }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+      if (body.module) {
+        state.prepModules = state.prepModules.map((m) => (m && m.id === body.module.id ? body.module : m));
+      }
+      if (body.summary) {
+        state.prepStudioSummary = body.summary;
+      }
+      renderPrepStudio();
+    } catch (err) {
+      showPrepStudioFeedback(`Could not save quiz progress: ${err.message || err}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function submitNewPrepModule() {
+    if (state.mode !== 'local_live') return;
+    const title = $('prep-new-title')?.value.trim() || '';
+    const track = $('prep-new-track')?.value || 'general_career';
+    const difficulty = $('prep-new-difficulty')?.value || 'beginner';
+    const plain_english_summary = $('prep-new-summary')?.value.trim() || '';
+    const body_markdown = $('prep-new-body')?.value.trim() || '';
+    const qText = $('prep-new-question')?.value.trim() || '';
+    const qHint = $('prep-new-hint')?.value.trim() || '';
+    const qAns = $('prep-new-answer')?.value.trim() || '';
+
+    if (!title || !body_markdown) {
+      showPrepStudioFeedback('Please enter both a study guide title and lesson notes.', true);
+      return;
+    }
+
+    const quiz = qText && qAns
+      ? [{ id: 'q-1', question: qText, hint: qHint, answer: qAns, citation_keys: [] }]
+      : [];
+
+    const submitBtn = $('prep-new-submit');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+    }
+    try {
+      const resp = await fetch('/api/prep/modules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          track,
+          difficulty,
+          plain_english_summary,
+          body_markdown,
+          quiz,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+      state.prepStudioCreateOpen = false;
+      $('prep-studio-create-panel')?.classList.add('hidden');
+      $('prep-studio-create-form')?.reset();
+      if (body.module?.id) {
+        state.selectedPrepModuleId = body.module.id;
+        state.prepStudioFilter = 'all';
+      }
+      showPrepStudioFeedback(`Saved custom study guide "${body.module?.title || title}" to local SQLite.`, false);
+      await fetchPrepStudioData();
+    } catch (err) {
+      showPrepStudioFeedback(`Save failed: ${err.message || err}`, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Study Guide';
+      }
+    }
+  }
+
+  function renderPrepGlossary() {
+    const panel = $('prep-glossary-panel');
+    const listEl = $('prep-glossary-list');
+    const toggleBtn = $('prep-glossary-toggle');
+    if (!panel || !listEl) return;
+    panel.classList.toggle('hidden', !state.prepGlossaryOpen);
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(Boolean(state.prepGlossaryOpen)));
+    if (!state.prepGlossaryOpen) return;
+
+    const q = String(state.prepGlossaryQuery || '').trim().toLowerCase();
+    const filtered = state.prepCitations.filter((c) => {
+      if (!c) return false;
+      if (!q) return true;
+      const blob = [c.cite_key, c.title, c.source_org, c.plain_english_note, c.key_takeaway, c.topic_tag].join(' ').toLowerCase();
+      return blob.includes(q);
+    });
+
+    listEl.replaceChildren();
+    if (!filtered.length) {
+      listEl.appendChild(createEl('div', 'vault-item', 'No verified citations match that filter.'));
+      return;
+    }
+
+    for (const c of filtered) {
+      const card = createEl('article', 'prep-glossary-card');
+      const meta = createEl('div', 'role-meta');
+      meta.appendChild(createEl('span', 'chip', `[cite:${c.cite_key}]`));
+      meta.appendChild(createEl('span', 'chip', c.topic_tag || 'reference'));
+      card.appendChild(meta);
+      card.appendChild(createEl('strong', '', c.title));
+      card.appendChild(createEl('div', 'cite-popover-org', c.source_org));
+      card.appendChild(createEl('div', '', c.plain_english_note));
+      const href = safeUrl(c.url);
+      if (href) {
+        const link = createEl('a', 'link-a', 'Open verified source ↗');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        card.appendChild(link);
+      }
+      listEl.appendChild(card);
+    }
+  }
+
+  function renderPrepStudio() {
+    const isLive = state.mode === 'local_live';
+    const staticNote = $('prep-studio-static-note');
+    const newBtn = $('prep-new-module-btn');
+    const filtersEl = $('prep-studio-filters');
+    const listEl = $('prep-studio-list');
+    const readerEl = $('prep-studio-reader');
+    const masteryLabel = $('prep-studio-mastery-label');
+    const masteryBar = $('prep-studio-mastery-bar');
+
+    if (staticNote) staticNote.classList.toggle('hidden', isLive);
+    if (newBtn) newBtn.classList.toggle('hidden', !isLive);
+
+    const avgMastery = Number(state.prepStudioSummary?.average_mastery_pct ?? 0);
+    const completedMods = Number(state.prepStudioSummary?.completed_modules ?? 0);
+    const totalMods = Number(state.prepStudioSummary?.total_modules ?? state.prepModules.length);
+    if (masteryLabel) {
+      masteryLabel.textContent = `${avgMastery}% Mastery (${completedMods}/${totalMods} guides)`;
+    }
+    if (masteryBar) {
+      masteryBar.style.width = `${Math.max(0, Math.min(100, avgMastery))}%`;
+      masteryBar.parentElement?.setAttribute('aria-valuenow', String(avgMastery));
+    }
+
+    if (filtersEl) {
+      filtersEl.replaceChildren();
+      for (const chip of PREP_STUDIO_FILTER_CHIPS) {
+        const btn = createEl('button', `status-pill${state.prepStudioFilter === chip.key ? ' is-active' : ''}`, chip.label);
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(state.prepStudioFilter === chip.key));
+        btn.addEventListener('click', () => {
+          state.prepStudioFilter = chip.key;
+          renderPrepStudio();
+        });
+        filtersEl.appendChild(btn);
+      }
+    }
+
+    renderPrepGlossary();
+
+    if (!listEl || !readerEl) return;
+    const mods = filteredPrepModules();
+    listEl.replaceChildren();
+    if (!mods.length) {
+      listEl.appendChild(
+        createEl(
+          'div',
+          'vault-item',
+          isLive
+            ? 'No study guides match this track filter yet — click "+ New Study Guide" or ask Career Guide to build one.'
+            : 'Launch hunt serve or hunt demo locally to access the interactive cited study studio.'
+        )
+      );
+      readerEl.replaceChildren();
+      readerEl.appendChild(createEl('div', 'vault-item', 'Select a study guide to read plain-English notes and interactive self-check quizzes.'));
+      return;
+    }
+
+    if (!mods.some((m) => m.id === state.selectedPrepModuleId)) {
+      state.selectedPrepModuleId = mods[0].id;
+    }
+
+    for (const mod of mods) {
+      const active = mod.id === state.selectedPrepModuleId;
+      const btn = createEl('button', `prep-mod-btn${active ? ' is-active' : ''}`);
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', String(active));
+      btn.appendChild(createEl('div', 'prep-mod-title', mod.title));
+      const meta = createEl('div', 'role-meta');
+      meta.appendChild(createEl('span', 'chip', PREP_TRACK_LABELS[mod.track] || mod.track));
+      meta.appendChild(createEl('span', 'chip', mod.difficulty));
+      meta.appendChild(createEl('span', `pill tabular ${mod.mastery_pct >= 100 ? 'pill-vault-unlocked' : ''}`, `${mod.mastery_pct}%`));
+      btn.appendChild(meta);
+      btn.addEventListener('click', () => {
+        state.selectedPrepModuleId = mod.id;
+        closeCitePopover();
+        renderPrepStudio();
+      });
+      listEl.appendChild(btn);
+    }
+
+    const activeMod = mods.find((m) => m.id === state.selectedPrepModuleId) || mods[0];
+    readerEl.replaceChildren();
+    if (!activeMod) return;
+
+    const head = createEl('div', 'app-editor-head');
+    const titleWrap = document.createElement('div');
+    titleWrap.appendChild(createEl('h3', '', activeMod.title));
+    titleWrap.appendChild(createEl('p', 'card-desc', activeMod.plain_english_summary));
+    head.appendChild(titleWrap);
+    const metaBadges = createEl('div', 'inline-actions');
+    metaBadges.appendChild(createEl('span', 'chip', PREP_TRACK_LABELS[activeMod.track] || activeMod.track));
+    metaBadges.appendChild(createEl('span', 'pill pill-vault-unlocked tabular', `${activeMod.mastery_pct}% Mastery`));
+    head.appendChild(metaBadges);
+    readerEl.appendChild(head);
+
+    const bodyEl = createEl('div', 'prep-reader-body');
+    renderCitedMarkdownInto(bodyEl, activeMod.body_markdown, state.prepCitationsByKey);
+    readerEl.appendChild(bodyEl);
+
+    const quizItems = Array.isArray(activeMod.quiz) ? activeMod.quiz : [];
+    const completedSet = new Set(Array.isArray(activeMod.completed_questions) ? activeMod.completed_questions : []);
+
+    const quizHead = createEl('div', 'app-editor-head');
+    quizHead.appendChild(createEl('h3', '', `Interactive Self-Check Quiz (${completedSet.size}/${quizItems.length} mastered)`));
+    quizHead.appendChild(createEl('span', 'card-desc', 'Click superscript pills like [1] for verified citations'));
+    readerEl.appendChild(quizHead);
+
+    const quizList = createEl('div', 'prep-quiz-list');
+    for (let idx = 0; idx < quizItems.length; idx += 1) {
+      const q = quizItems[idx];
+      const key = `${activeMod.id}:${q.id}`;
+      const reveal = state.prepQuizRevealState.get(key) || { hint: false, answer: false };
+      const understood = completedSet.has(q.id);
+
+      const card = createEl('section', `prep-quiz-card${understood ? ' is-understood' : ''}`);
+      card.appendChild(createEl('div', 'prep-quiz-q', `${idx + 1}. ${q.question}`));
+
+      const btnRow = createEl('div', 'inline-actions');
+      if (q.hint) {
+        const hintBtn = createEl('button', 'btn btn-sm btn-ghost', reveal.hint ? 'Hide Hint' : 'Reveal Hint');
+        hintBtn.type = 'button';
+        hintBtn.addEventListener('click', () => {
+          state.prepQuizRevealState.set(key, { ...reveal, hint: !reveal.hint });
+          renderPrepStudio();
+        });
+        btnRow.appendChild(hintBtn);
+      }
+      const ansBtn = createEl('button', 'btn btn-sm', reveal.answer ? 'Hide Answer' : 'Reveal Cited Answer');
+      ansBtn.type = 'button';
+      ansBtn.addEventListener('click', () => {
+        state.prepQuizRevealState.set(key, { ...reveal, answer: !reveal.answer });
+        renderPrepStudio();
+      });
+      btnRow.appendChild(ansBtn);
+
+      const masterBtn = createEl(
+        'button',
+        `btn btn-sm ${understood ? 'btn-primary' : ''}`,
+        understood ? 'Understood ✓' : 'I understand this'
+      );
+      masterBtn.type = 'button';
+      masterBtn.disabled = !isLive;
+      masterBtn.addEventListener('click', () => togglePrepQuizUnderstood(activeMod.id, q.id, !understood, masterBtn));
+      btnRow.appendChild(masterBtn);
+      card.appendChild(btnRow);
+
+      if (reveal.hint && q.hint) {
+        const hintBox = createEl('div', 'prep-quiz-box is-hint');
+        hintBox.appendChild(createEl('strong', '', 'Hint: '));
+        hintBox.appendChild(document.createTextNode(q.hint));
+        card.appendChild(hintBox);
+      }
+
+      if (reveal.answer) {
+        const ansBox = createEl('div', 'prep-quiz-box');
+        renderCitedMarkdownInto(ansBox, q.answer, state.prepCitationsByKey);
+        card.appendChild(ansBox);
+      }
+
+      quizList.appendChild(card);
+    }
+    readerEl.appendChild(quizList);
+  }
+
+  function openGuideDrawer() {
+    state.guideOpen = true;
+    $('guide-drawer-backdrop')?.classList.remove('hidden');
+    $('guide-drawer')?.classList.remove('hidden');
+    if (!state.guideQuickStarts.length) {
+      state.guideQuickStarts = DEFAULT_GUIDE_QUICK_STARTS.slice();
+      if (state.mode === 'local_live') {
+        fetchGuideTools();
+      }
+    }
+    if (!state.guideMessages.length) {
+      state.guideMessages.push({
+        role: 'assistant',
+        reply:
+          'Hi! I am your **HuntOS Career Guide**. Whether you are brand-new to online job applications or preparing for a specialized interview, click any quick-start button above or ask me a question in plain English—I can walk you through the app, explain terms with verified citations [cite:ats-keywords] [cite:star-method], or build a custom study guide for any career!',
+        tool_calls: [],
+        ui_actions: [
+          { type: 'navigate', tab: 'prep', label: 'Go to Interview Prep →', reason: 'Start reading plain-English study guides.' },
+        ],
+        citations_by_key: state.prepCitationsByKey,
+      });
+    }
+    renderGuideDrawer();
+    const input = $('guide-chat-input');
+    if (input) requestAnimationFrame(() => input.focus());
+  }
+
+  function closeGuideDrawer() {
+    state.guideOpen = false;
+    closeCitePopover();
+    $('guide-drawer-backdrop')?.classList.add('hidden');
+    $('guide-drawer')?.classList.add('hidden');
+  }
+
+  async function fetchGuideTools() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/guide/tools', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      if (Array.isArray(body.quick_starts) && body.quick_starts.length) {
+        state.guideQuickStarts = body.quick_starts;
+        renderGuideDrawer();
+      }
+    } catch (_) {}
+  }
+
+  function renderGuideDrawer() {
+    const qsEl = $('guide-quick-starts');
+    const logEl = $('guide-messages');
+    const sendBtn = $('guide-chat-send');
+    if (sendBtn) {
+      sendBtn.disabled = state.guideInFlight;
+      sendBtn.textContent = state.guideInFlight ? 'Thinking…' : 'Ask';
+    }
+
+    if (qsEl) {
+      qsEl.replaceChildren();
+      const prompts = state.guideQuickStarts.length ? state.guideQuickStarts : DEFAULT_GUIDE_QUICK_STARTS;
+      for (const item of prompts) {
+        const chip = createEl('button', 'guide-quick-chip', item.label);
+        chip.type = 'button';
+        chip.disabled = state.guideInFlight;
+        chip.addEventListener('click', () => sendGuideMessage(item.prompt));
+        qsEl.appendChild(chip);
+      }
+    }
+
+    if (!logEl) return;
+    logEl.replaceChildren();
+    for (const msg of state.guideMessages) {
+      const bubble = createEl('article', `guide-bubble${msg.role === 'user' ? ' is-user' : ''}`);
+      if (msg.role === 'user') {
+        bubble.appendChild(createEl('div', '', msg.text));
+      } else {
+        const tools = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+        if (tools.length) {
+          const toolRow = createEl('div', 'guide-tool-pills');
+          for (const tc of tools) {
+            const pill = createEl('span', 'guide-tool-pill', `Used tool: ${tc.tool}`);
+            if (tc.summary) pill.title = String(tc.summary);
+            toolRow.appendChild(pill);
+          }
+          bubble.appendChild(toolRow);
+        }
+
+        const bodyEl = createEl('div', 'prep-reader-body');
+        renderCitedMarkdownInto(bodyEl, msg.reply || '', msg.citations_by_key || state.prepCitationsByKey);
+        bubble.appendChild(bodyEl);
+
+        const actions = Array.isArray(msg.ui_actions) ? msg.ui_actions : [];
+        if (actions.length) {
+          const actRow = createEl('div', 'guide-action-row');
+          for (const act of actions) {
+            if (act && act.type === 'navigate' && act.tab && VALID_TAB_SET.has(act.tab)) {
+              const navBtn = createEl('button', 'btn btn-sm btn-primary', act.label || `Go to ${act.tab} →`);
+              navBtn.type = 'button';
+              if (act.reason) navBtn.title = String(act.reason);
+              navBtn.addEventListener('click', () => {
+                switchTab(act.tab);
+                closeGuideDrawer();
+              });
+              actRow.appendChild(navBtn);
+            }
+          }
+          if (actRow.childNodes.length) {
+            bubble.appendChild(actRow);
+          }
+        }
+      }
+      logEl.appendChild(bubble);
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  async function sendGuideMessage(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || state.guideInFlight) return;
+    state.guideMessages.push({ role: 'user', text });
+    if ($('guide-chat-input')) $('guide-chat-input').value = '';
+    state.guideInFlight = true;
+    renderGuideDrawer();
+
+    if (state.mode !== 'local_live') {
+      state.guideInFlight = false;
+      state.guideMessages.push({
+        role: 'assistant',
+        reply:
+          'You are viewing HuntOS in **Static Read-Only Mode**. Launch `hunt serve` or `hunt demo` locally to run live tool calls that inspect your deadlines, search your workspace, and save new cited study guides into SQLite.',
+        tool_calls: [{ tool: 'navigate_app', summary: 'Static mode walkthrough' }],
+        ui_actions: [
+          { type: 'navigate', tab: 'overview', label: 'Go to Overview →', reason: 'View pipeline overview' },
+          { type: 'navigate', tab: 'prep', label: 'Go to Interview Prep →', reason: 'Open Interview Prep' },
+        ],
+        citations_by_key: state.prepCitationsByKey,
+      });
+      renderGuideDrawer();
+      return;
+    }
+
+    try {
+      const resp = await fetch('/api/guide/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+      if (body.citations_by_key && typeof body.citations_by_key === 'object') {
+        state.prepCitationsByKey = { ...state.prepCitationsByKey, ...body.citations_by_key };
+      }
+      state.guideMessages.push({
+        role: 'assistant',
+        reply: body.reply || 'Here is your next step.',
+        tool_calls: Array.isArray(body.tool_calls) ? body.tool_calls : [],
+        ui_actions: Array.isArray(body.ui_actions) ? body.ui_actions : [],
+        citations_by_key: body.citations_by_key || state.prepCitationsByKey,
+      });
+      if (body.created_module?.id) {
+        state.selectedPrepModuleId = body.created_module.id;
+        state.prepStudioFilter = 'all';
+        await fetchPrepStudioData();
+      }
+    } catch (err) {
+      state.guideMessages.push({
+        role: 'assistant',
+        reply: `Could not reach Career Guide: ${err.message || err}`,
+        tool_calls: [],
+        ui_actions: [],
+        citations_by_key: state.prepCitationsByKey,
+      });
+    } finally {
+      state.guideInFlight = false;
+      renderGuideDrawer();
     }
   }
 
@@ -4794,6 +5547,7 @@
 
     populateDropdowns();
     populatePrepOpportunitySelect();
+    renderPrepStudio();
     renderHeaderAndKpis();
     renderCharts();
     renderLedger();
@@ -5043,7 +5797,7 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, watchlistRes, applyRes, vaultStatusRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, watchlistRes, applyRes, vaultStatusRes, prepStudioRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -5055,6 +5809,7 @@
       fetch('/api/watchlist', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/prep/modules', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       probeDemoInfo(),
@@ -5117,6 +5872,22 @@
     state.applyVaultStatus = vaultStatusRes.status === 'fulfilled' && vaultStatusRes.value
       ? vaultStatusRes.value
       : null;
+    if (prepStudioRes.status === 'fulfilled' && prepStudioRes.value) {
+      state.prepModules = Array.isArray(prepStudioRes.value.modules) ? prepStudioRes.value.modules : [];
+      state.prepCitations = Array.isArray(prepStudioRes.value.citations) ? prepStudioRes.value.citations : [];
+      state.prepCitationsByKey = prepStudioRes.value.citations_by_key && typeof prepStudioRes.value.citations_by_key === 'object'
+        ? prepStudioRes.value.citations_by_key
+        : {};
+      state.prepStudioSummary = prepStudioRes.value.summary || null;
+      if (!state.selectedPrepModuleId && state.prepModules.length) {
+        state.selectedPrepModuleId = state.prepModules[0].id;
+      }
+    } else {
+      state.prepModules = [];
+      state.prepCitations = [];
+      state.prepCitationsByKey = {};
+      state.prepStudioSummary = null;
+    }
     if (practiceRes.status === 'fulfilled' && practiceRes.value && Array.isArray(practiceRes.value.problems)) {
       state.practiceProblems = practiceRes.value.problems;
       if (!state.selectedPracticeId || !state.practiceProblems.some((p) => p && p.id === state.selectedPracticeId)) {
@@ -6720,6 +7491,7 @@
     const packs = getPrepPacksList();
 
     populatePrepOpportunitySelect();
+    renderPrepStudio();
 
     if (staticNote) staticNote.classList.toggle('hidden', isLive);
     if (genBtn) {
@@ -8047,6 +8819,48 @@
     $('global-search-close').addEventListener('click', closeGlobalSearch);
     $('global-search-backdrop').addEventListener('click', closeGlobalSearch);
 
+    // Interactive Interview Prep Studio & Accessible Career Guide Slide-Over
+    $('guide-drawer-trigger').addEventListener('click', openGuideDrawer);
+    $('swarm-open-guide-btn').addEventListener('click', openGuideDrawer);
+    $('guide-drawer-close').addEventListener('click', closeGuideDrawer);
+    $('guide-drawer-backdrop').addEventListener('click', closeGuideDrawer);
+    $('guide-chat-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendGuideMessage($('guide-chat-input')?.value || '');
+    });
+
+    $('prep-new-module-btn').addEventListener('click', () => {
+      state.prepStudioCreateOpen = !state.prepStudioCreateOpen;
+      $('prep-studio-create-panel')?.classList.toggle('hidden', !state.prepStudioCreateOpen);
+      if (state.prepStudioCreateOpen) $('prep-new-title')?.focus();
+    });
+    $('prep-new-cancel').addEventListener('click', () => {
+      state.prepStudioCreateOpen = false;
+      $('prep-studio-create-panel')?.classList.add('hidden');
+    });
+    $('prep-studio-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitNewPrepModule();
+    });
+    $('prep-glossary-toggle').addEventListener('click', () => {
+      state.prepGlossaryOpen = !state.prepGlossaryOpen;
+      renderPrepGlossary();
+      if (state.prepGlossaryOpen) $('prep-glossary-search')?.focus();
+    });
+    $('prep-glossary-search').addEventListener('input', (e) => {
+      state.prepGlossaryQuery = e.target.value;
+      renderPrepGlossary();
+    });
+
+    document.addEventListener('click', (e) => {
+      const pop = $('cite-popover');
+      if (!pop || pop.classList.contains('hidden')) return;
+      if (pop.contains(e.target) || (state.activeCiteTrigger && state.activeCiteTrigger.contains(e.target))) {
+        return;
+      }
+      closeCitePopover();
+    });
+
     $('global-search-input').addEventListener('input', (e) => {
       state.globalSearchQuery = e.target.value;
       state.globalSearchSelectedIdx = 0;
@@ -8215,6 +9029,18 @@
         e.preventDefault();
         if (state.globalSearchOpen) closeGlobalSearch();
         else openGlobalSearch();
+        return;
+      }
+      if (e.key === 'Escape' && !$('cite-popover')?.classList.contains('hidden')) {
+        e.preventDefault();
+        const prevTrigger = state.activeCiteTrigger;
+        closeCitePopover();
+        if (prevTrigger) prevTrigger.focus();
+        return;
+      }
+      if (e.key === 'Escape' && state.guideOpen) {
+        e.preventDefault();
+        closeGuideDrawer();
         return;
       }
       if (e.key === 'Escape' && state.globalSearchOpen) {
