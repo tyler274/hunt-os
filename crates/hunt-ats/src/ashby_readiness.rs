@@ -790,6 +790,37 @@ mod tests {
     }
 
     #[test]
+    fn vault_patterns_saved_by_the_answers_api_match_live_ashby_titles() {
+        let facts = CandidateFacts::from_sources(
+            [
+                "Are you legally authorized to work in the United States (for any employer)?",
+                "Will you now or in the future require visa sponsorship (e.g., H-1B) / sponsorship for an immigration-related employment benefit?",
+                "Is your US work authorization pursuant to an Employment Authorization Document (EAD)? If yes, give the EAD category code; if no, put N/A.",
+                "Are you willing to relocate or work in person / on-site / hybrid at the role location?",
+            ],
+            None,
+        );
+        let titles = [
+            "Are you legally authorized to work in the United States for any employer?",
+            "Will you now or in the future require visa sponsorship (e.g., H-1B visa status, etc.)?",
+            "Are you now or in the future require sponsorship for an immigration-related employment benefit?",
+            "If you are authorized to work in the United States, is that authorization pursuant to a valid and issued Employment Authorization Document (EAD)?",
+        ];
+        for title in titles {
+            assert_eq!(
+                classify_required_field("q", title, &facts),
+                RequiredFieldClass::ProfileKnown,
+                "{title}"
+            );
+        }
+        assert_eq!(
+            classify_required_field("q", "LinkedIn Profile", &facts),
+            RequiredFieldClass::NeedsHuman,
+            "no profile LinkedIn URL"
+        );
+    }
+
+    #[test]
     fn missing_vault_answer_turns_a_ready_posting_into_needs_human() {
         let transport = ScriptedTransport::new(vec![Ok(posting(ID, true, &[]))]);
         let reports = check_ashby_readiness(
