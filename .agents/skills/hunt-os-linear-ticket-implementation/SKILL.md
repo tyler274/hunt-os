@@ -15,7 +15,7 @@ description: Implements an existing HuntOS Linear issue from its identifier, lin
 
 - Inspect `git status -sb` and `git worktree list`. Use the intended branch or an isolated worktree off current `main`. Preserve unrelated edits. Reproduce the bug or add a failing acceptance test with synthetic fixtures and a disposable DB.
 - Implement the invariant once in its owning module. Exercise it through the relevant CLI, HTTP, MCP or UI caller. Preserve error causes and check both output and side effects on failure. Use typed SeaORM migrations for schema changes; test upgrades as well as empty databases.
-- Example: for a private export path fix, create a missing configured path and a valid fallback. Assert an explicit error and an untouched fallback, then verify that an unset configuration still works. A happy-path PDF alone does not satisfy both criteria.
+- Example: for a private export path fix, create a valid fallback directory and configure a nonexistent output path without creating it. Assert an explicit error and an untouched fallback, then verify that an unset configuration still works. A happy-path PDF alone does not satisfy both criteria.
 - Run focused checks, `scripts/dev-check.sh --tier touched`, and the full pre-push checks in `hunt-os-dev` before publishing. Review the final diff against each criterion. Record failures and untested behavior without claiming completion.
 
 ## Hand off with evidence

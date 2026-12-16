@@ -58,7 +58,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 
 ## Active Roadmap & Linear Tracking
 
-- Linear project **`P-TYL-14`** tracks milestones **`M1`–`M5`**. While the workspace is at the free-tier 250-issue limit, keep **`P-TYL-14` Project Status Updates** current (or create issues/subtickets once quota is freed).
+- The HuntOS Linear project tracks milestones **`M1`–`M5`**. Publish status updates or create issues only with operator authorization for that action. If the issue quota blocks creation, retain a draft and report the blocker. Permission to create a ticket does not authorize a project update.
 - Next queued feature milestones (develop in isolated git worktrees/branches off `main` and merge via green PRs):
   1. **Multi-Provider LLM Hub + Orca & Hermes Orchestration (`Migration 000005`)** — Antigravity SDK / Gemini + BYOK/OAuth/CLI for DeepSeek, GLM, OpenRouter, GPT/Codex, Claude/Claude Code, Local, plus `hunt integrate orca|hermes` MCP/skill manifests (zero plaintext secrets in SQLite).
   2. **Unified 1Password (`op`) + Bitwarden (`bw`) Vaults & Direct Email/Calendar Control Plane (`Migration 000006`)** — `OnePasswordVault` + `BitwardenVault`, `calendar_event` conflict detection, RFC 5545 `GET /api/calendar/export.ics`, approval-gated `gcalendar`/`gmail` sync.
