@@ -10,6 +10,14 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, NoReturn, TextIO, Union
 
+from hunt_orchestrator.config import COORDINATION_MCP_TOOLS
+
+
+def is_board_telemetry(tool_name: str) -> bool:
+    """SDKs may qualify tool names. This match is for privacy, never access control."""
+    return tool_name.endswith(COORDINATION_MCP_TOOLS)
+
+
 _SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
     "api_key",
     "apikey",
@@ -131,7 +139,10 @@ class ToolCallEvent:
     event_type: str = field(default="tool_call", init=False)
 
     def __post_init__(self) -> None:
-        sanitized = redact_sensitive_arguments(self.arguments_redacted)
+        sanitized = (
+            {} if is_board_telemetry(self.tool_name)
+            else redact_sensitive_arguments(self.arguments_redacted)
+        )
         object.__setattr__(self, "arguments_redacted", sanitized)
 
     def to_dict(self) -> dict[str, Any]:
@@ -157,6 +168,10 @@ class ToolResultEvent:
     summary: str
     timestamp: str = field(default_factory=utc_now_iso)
     event_type: str = field(default="tool_result", init=False)
+
+    def __post_init__(self) -> None:
+        if is_board_telemetry(self.tool_name):
+            object.__setattr__(self, "summary", "[REDACTED]")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -386,11 +401,14 @@ class SafetyGateEnforcer:
         *,
         role: str,
         emitter: EventStreamEmitter | None = None,
+        tool_name: str = "",
     ) -> None:
         """Emit ``SafetyPauseEvent`` and raise ``SafetyPauseHalted`` if a safety gate fires."""
         pause_event = self.detect_pause(payload, role=role)
         if pause_event is None:
             return
+        if is_board_telemetry(tool_name):
+            self.halt(pause_event.reason, role=role, detail="[REDACTED]", emitter=emitter)
         if emitter is not None:
             emitter.emit(pause_event)
         raise SafetyPauseHalted(pause_event)

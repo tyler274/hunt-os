@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 from hunt_orchestrator import (
     CONFIRMATION_REQUIRED_MCP_TOOLS,
+    COORDINATION_MCP_TOOLS,
+    McpClientError,
     DEFAULT_ROLE_SPECS,
     READ_ONLY_MCP_TOOLS,
     AgentRole,
@@ -23,6 +26,35 @@ from hunt_orchestrator import (
     VertexExpressConfig,
     VertexStandardConfig,
 )
+
+
+class BoardPolicyTests(unittest.TestCase):
+    def test_sdk_allows_only_reads_and_coordination_without_approval(self) -> None:
+        hooks = Mock()
+        server = object()
+        with patch.dict("sys.modules", {"google.antigravity.hooks": hooks}):
+            SafetyPolicySpec().to_sdk_policies(server)
+        hooks.policy.allow.assert_called_once_with(server, list(READ_ONLY_MCP_TOOLS + COORDINATION_MCP_TOOLS))
+        self.assertEqual(hooks.policy.ask_user.call_args.args, (server, list(CONFIRMATION_REQUIRED_MCP_TOOLS)))
+
+    def test_coordination_is_exact_and_does_not_expand_discovery_permissions(self) -> None:
+        expected = ("board_join", "board_post", "board_read", "board_claim", "board_release", "board_status")
+        self.assertCountEqual(COORDINATION_MCP_TOOLS, expected)
+        self.assertEqual(SafetyPolicySpec().coordination_mcp_tools, COORDINATION_MCP_TOOLS)
+        for spec in DEFAULT_ROLE_SPECS.values():
+            self.assertTrue(set(expected).issubset(spec.enabled_mcp_tools))
+            self.assertNotIn("send_outbound_message", spec.enabled_mcp_tools)
+        discovery = DEFAULT_ROLE_SPECS[AgentRole.DISCOVERY]
+        self.assertFalse(discovery.requires_human_gate)
+        client = HuntOrchestrator(OrchestratorConfig(backend=GeminiHostedConfig())).open_mcp_client(
+            AgentRole.DISCOVERY
+        )
+        for name in (*CONFIRMATION_REQUIRED_MCP_TOOLS, "board_delete", "board_*"):
+            with self.subTest(name=name):
+                with self.assertRaises(ConfigValidationError):
+                    SafetyPolicySpec(coordination_mcp_tools=(name,))
+                with self.assertRaisesRegex(McpClientError, "not enabled"):
+                    client.call_tool(name, {"human_approved": True})
 
 
 class BackendConfigTests(unittest.TestCase):

@@ -15,6 +15,7 @@ use hunt_domain::{
     InterviewPack, Opportunity, OpportunityId, PolicyViolation, RecruiterLock, RecruiterMessage,
     SubmittedVia,
 };
+use hunt_store::board::{board_db_path, BoardStore};
 use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, UpsertOutcome};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -52,6 +53,8 @@ pub enum McpServerError {
 /// Stateful HuntOS MCP JSON-RPC 2.0 server backed by SQLite, ATS connectors, and a FactGraph.
 pub struct McpServer {
     registry: ToolRegistry,
+    board_path: Option<PathBuf>,
+    board: Option<BoardStore>,
     store: SqliteStore,
     fact_graph: FactGraph,
     transport: Box<dyn HttpTransport>,
@@ -72,6 +75,15 @@ impl McpServer {
         db_path: Option<&Path>,
         fact_graph_path: Option<&Path>,
     ) -> Result<Self, McpServerError> {
+        Self::open_with_board(db_path, fact_graph_path, None)
+    }
+
+    /// The separate board database is opened only on the first board command.
+    pub fn open_with_board(
+        db_path: Option<&Path>,
+        fact_graph_path: Option<&Path>,
+        board_path: Option<&Path>,
+    ) -> Result<Self, McpServerError> {
         let store = match db_path {
             Some(path) if path != Path::new(":memory:") => SqliteStore::open(path)?,
             _ => SqliteStore::open_in_memory()?,
@@ -80,7 +92,9 @@ impl McpServer {
             Some(path) => load_fact_graph(path)?,
             None => FactGraph::default(),
         };
-        Self::with_components(store, fact_graph, Box::new(UreqTransport::new()))
+        let mut server = Self::with_components(store, fact_graph, Box::new(UreqTransport::new()))?;
+        server.board_path = board_path.map(Path::to_owned);
+        Ok(server)
     }
 
     /// Constructs an MCP server with explicit components (useful for deterministic unit tests).
@@ -92,6 +106,8 @@ impl McpServer {
         let registry = ToolRegistry::default_hunt_tools()?;
         Ok(Self {
             registry,
+            board_path: None,
+            board: None,
             store,
             fact_graph,
             transport,
@@ -256,7 +272,12 @@ impl McpServer {
             }
         }
 
-        match self.dispatch_tool(spec.name, &args) {
+        let result = if spec.capability == crate::ToolCapability::AgentCoordination {
+            crate::board::command(&spec, args).and_then(|command| self.execute_board(command))
+        } else {
+            self.dispatch_tool(spec.name, &args)
+        };
+        match result {
             Ok(payload) => jsonrpc_ok(id, mcp_tool_result(&payload, false)),
             Err(err_msg) => {
                 let payload = json!({
@@ -267,6 +288,25 @@ impl McpServer {
                 jsonrpc_ok(id, mcp_tool_result(&payload, true))
             }
         }
+    }
+
+    fn execute_board(
+        &mut self,
+        command: hunt_domain::board::BoardCommand,
+    ) -> Result<Value, String> {
+        let board = match &mut self.board {
+            Some(board) => board,
+            None => self.board.insert(
+                BoardStore::open(board_db_path(self.board_path.clone()))
+                    .map_err(|_private_error| "failed to open board database")?,
+            ),
+        };
+        let reply = board.execute(command).map_err(|error| match error {
+            StoreError::Board(reason) => reason.to_string(),
+            _ => "board database operation failed".to_owned(),
+        })?;
+        serde_json::to_value(reply)
+            .map_err(|_private_error| "failed to serialize board reply".to_owned())
     }
 
     fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {

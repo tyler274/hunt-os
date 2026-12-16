@@ -48,6 +48,8 @@ impl McpStdioHarness {
             .arg("--stdio")
             .arg("--db")
             .arg(db_path)
+            .arg("--board-db")
+            .arg(db_path.with_file_name("board.db"))
             .arg("--fact-graph")
             .arg(fact_graph_path)
             .stdin(Stdio::piped())
@@ -107,6 +109,86 @@ impl McpStdioHarness {
         let status = self.child.wait().expect("wait hunt-mcp exit");
         assert!(status.success(), "hunt-mcp exited with {status}");
     }
+}
+
+#[test]
+fn board_stdio_is_lazy_strict_and_independent_of_approval() {
+    let tmp = TempDirGuard::new("hunt-mcp-board");
+    let db = tmp.path.join("hunt.db");
+    let board = tmp.path.join("board.db");
+    let facts = tmp.path.join("facts.json");
+    fs::write(&facts, serde_json::to_vec(&FactGraph::default()).unwrap()).unwrap();
+    let mut mcp = McpStdioHarness::spawn(&db, &facts);
+    assert!(!mcp.call_tool(1, "list_opportunities", json!({})).1);
+    for (name, args) in [
+        ("board_status", json!({"action":"join"})),
+        ("board_status", json!({"human_approved":true})),
+        ("board_status", json!([])),
+        (
+            "board_join",
+            json!({"agent":"a","role":"a","harness":"h","extra":1}),
+        ),
+        (
+            "board_post",
+            json!({"from":"a","topic":"t","body":"private","kind":{"reply":[1]}}),
+        ),
+        (
+            "board_post",
+            json!({"from":"a","topic":"t","body":"private","kind":"private"}),
+        ),
+        (
+            "board_read",
+            json!({"agent":"a","topic":"t","ack_through":1}),
+        ),
+        ("board_claim", json!({"agent":"a","resources":["x","x"]})),
+    ] {
+        let (payload, error) = mcp.call_tool(2, name, args);
+        assert!(error, "{name}");
+        assert!(!payload.to_string().contains("private"));
+    }
+    assert!(!board.exists());
+    for agent in ["a", "b"] {
+        let (joined, err) = mcp.call_tool(
+            3,
+            "board_join",
+            json!({"agent":agent,"harness":"shell","role":"worker"}),
+        );
+        assert!(!err, "{joined}");
+        assert_eq!(joined["status"], "joined");
+    }
+    assert!(board.is_file());
+    let (posted, err) = mcp.call_tool(
+        4,
+        "board_post",
+        json!({"from":"a","topic":"t","to":"b","kind":"request","body":"ready?"}),
+    );
+    assert!(!err, "{posted}");
+    let reply = json!({"reply":{"to":posted["seq"]}});
+    let (posted, err) = mcp.call_tool(
+        5,
+        "board_post",
+        json!({"from":"b","topic":"t","to":"a","kind":reply,"body":"yes"}),
+    );
+    assert!(!err, "{posted}");
+    let (read, err) = mcp.call_tool(6, "board_read", json!({"agent":"a"}));
+    assert!(!err, "{read}");
+    assert_eq!(read["messages"][0]["kind"], reply);
+    for (name, agent, status) in [
+        ("board_claim", "a", "claimed"),
+        ("board_claim", "b", "claim_denied"),
+        ("board_release", "a", "released"),
+    ] {
+        let (payload, err) =
+            mcp.call_tool(7, name, json!({"agent":agent,"resources":["crate:test"]}));
+        assert!(!err, "{payload}");
+        assert_eq!(payload["status"], status);
+    }
+    let (status, err) = mcp.call_tool(8, "board_status", json!({}));
+    assert!(!err, "{status}");
+    assert_eq!(status["claims"], json!([]));
+    let (paused, _) = mcp.call_tool(9, "send_outbound_message", json!({}));
+    assert_eq!(paused["pause_reason"], "HUMAN_APPROVAL_REQUIRED");
+    mcp.shutdown();
 }
 
 #[test]
@@ -178,7 +260,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     }));
     assert_eq!(ping["result"], json!({}));
 
-    // 2. tools/list returns all 18 Python-identifier tools
+    // 2. tools/list returns all 24 Python-identifier tools
     let list_resp = mcp.request(&json!({
         "jsonrpc": "2.0",
         "id": 3,
@@ -187,12 +269,18 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 24);
     let names: BTreeSet<&str> = tools
         .iter()
         .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
     for expected in [
+        "board_join",
+        "board_post",
+        "board_read",
+        "board_claim",
+        "board_release",
+        "board_status",
         "list_opportunities",
         "get_opportunity",
         "check_company_policy",

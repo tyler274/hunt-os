@@ -47,6 +47,15 @@ READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "get_interview_pack",
 )
 
+COORDINATION_MCP_TOOLS: tuple[str, ...] = (
+    "board_join",
+    "board_post",
+    "board_read",
+    "board_claim",
+    "board_release",
+    "board_status",
+)
+
 CONFIRMATION_REQUIRED_MCP_TOOLS: tuple[str, ...] = (
     "upsert_opportunity",
     "compile_tailored_resume",
@@ -65,7 +74,7 @@ DEFAULT_DENIED_TOOLS: tuple[str, ...] = (
 )
 
 ALL_DECLARED_MCP_TOOLS: frozenset[str] = frozenset(
-    READ_ONLY_MCP_TOOLS + CONFIRMATION_REQUIRED_MCP_TOOLS
+    READ_ONLY_MCP_TOOLS + CONFIRMATION_REQUIRED_MCP_TOOLS + COORDINATION_MCP_TOOLS
 )
 
 ApprovalHandler = Callable[[Any], Awaitable[bool]]
@@ -261,6 +270,7 @@ class SafetyPolicySpec:
     read_only_mcp_tools: tuple[str, ...] = READ_ONLY_MCP_TOOLS
     confirmation_required_mcp_tools: tuple[str, ...] = CONFIRMATION_REQUIRED_MCP_TOOLS
     denied_tools: tuple[str, ...] = DEFAULT_DENIED_TOOLS
+    coordination_mcp_tools: tuple[str, ...] = COORDINATION_MCP_TOOLS
 
     def __post_init__(self) -> None:
         if not self.deny_by_default:
@@ -293,6 +303,13 @@ class SafetyPolicySpec:
         confirm_set = set(self.confirmation_required_mcp_tools)
         denied_set = set(self.denied_tools)
 
+        coordination = set(self.coordination_mcp_tools)
+        if not coordination.issubset(COORDINATION_MCP_TOOLS):
+            raise ConfigValidationError("Only declared board tools can be coordination tools")
+        if not read_set.issubset(READ_ONLY_MCP_TOOLS):
+            raise ConfigValidationError("Only declared read-only tools can run as read-only")
+        if coordination & (confirm_set | denied_set):
+            raise ConfigValidationError("Coordination tools cannot also require approval or be denied")
         if read_set & confirm_set:
             raise ConfigValidationError(
                 f"Tools cannot be both read-only and confirmation-required: {sorted(read_set & confirm_set)}"
@@ -332,8 +349,9 @@ class SafetyPolicySpec:
         rules: list[Any] = [policy.deny_all()]
         for tool_name in self.denied_tools:
             rules.append(policy.deny(tool_name))
-        if self.read_only_mcp_tools:
-            rules.append(policy.allow(sdk_mcp_server, list(self.read_only_mcp_tools)))
+        allowed = self.read_only_mcp_tools + self.coordination_mcp_tools
+        if allowed:
+            rules.append(policy.allow(sdk_mcp_server, list(allowed)))
         if self.confirmation_required_mcp_tools:
             rules.append(
                 policy.ask_user(
