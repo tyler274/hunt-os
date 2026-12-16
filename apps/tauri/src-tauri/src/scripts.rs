@@ -12,18 +12,14 @@ use oxc_transformer::{TransformOptions, Transformer};
 use serde::Serialize;
 use thiserror::Error;
 
-/// Document-start script applied to every http(s) page. Not stored and not deletable.
-pub const BUILTIN_DOCUMENT_SCRIPT: &str = "\
-Object.defineProperty(document, 'visibilityState', {value: 'visible', writable: false});\n\
-Object.defineProperty(document, 'hidden', {value: false, writable: false});\n\
-window.addEventListener('mouseleave', (e) => e.stopImmediatePropagation(), true);\n\
-window.addEventListener('mouseout', (e) => e.stopImmediatePropagation(), true);";
-
-pub const BUILTIN_SCRIPT_ID: &str = "builtin-keep-visible";
+pub use hunt_store::{
+    BUILTIN_BROWSER_SCRIPT_ID as BUILTIN_SCRIPT_ID, BUILTIN_BROWSER_SCRIPT_NAME,
+    BUILTIN_DOCUMENT_SCRIPT,
+};
 
 const DESKTOP_WEBVIEW_REQUIRED: &str = "script injection runs in the HuntOS desktop shell (`hunt-desktop --ui`); this session has no embedded webview";
 
-/// Read-only description of the always-on document-start script.
+/// Read-only description of the attention-mask script. Source stays locked; `enabled` is the user toggle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuiltinBrowserScript {
     pub id: &'static str,
@@ -47,16 +43,83 @@ impl ScriptError {
     }
 }
 
-pub fn builtin_browser_script() -> BuiltinBrowserScript {
+pub fn builtin_browser_script(enabled: bool) -> BuiltinBrowserScript {
     BuiltinBrowserScript {
         id: BUILTIN_SCRIPT_ID,
-        name: "Keep page visible",
+        name: BUILTIN_BROWSER_SCRIPT_NAME,
         language: "js",
         source: BUILTIN_DOCUMENT_SCRIPT,
-        enabled: true,
+        enabled,
         match_pattern: "*",
         locked: true,
     }
+}
+
+/// Absent preference row means the mask stays on.
+pub fn attention_mask_enabled(scripts: &[BrowserScript]) -> bool {
+    scripts
+        .iter()
+        .find(|script| script.id == BUILTIN_SCRIPT_ID)
+        .map(|script| script.enabled)
+        .unwrap_or(true)
+}
+
+/// Splits stored rows into the mask toggle and the user-script list.
+pub fn browser_script_catalog(
+    rows: Vec<BrowserScript>,
+) -> (BuiltinBrowserScript, Vec<BrowserScript>) {
+    let enabled = attention_mask_enabled(&rows);
+    let scripts = rows
+        .into_iter()
+        .filter(|script| script.id != BUILTIN_SCRIPT_ID)
+        .collect();
+    (builtin_browser_script(enabled), scripts)
+}
+
+/// Allowlisted browser identities. Empty and `default` keep the WebKit user agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserAgentPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub user_agent: Option<&'static str>,
+}
+
+const USER_AGENT_PRESETS: &[UserAgentPreset] = &[
+    UserAgentPreset {
+        id: "default",
+        label: "WebKit default",
+        user_agent: None,
+    },
+    UserAgentPreset {
+        id: "chrome-linux",
+        label: "Chrome on Linux",
+        user_agent: Some(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+    },
+    UserAgentPreset {
+        id: "firefox-linux",
+        label: "Firefox on Linux",
+        user_agent: Some(
+            "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+        ),
+    },
+    UserAgentPreset {
+        id: "safari-mac",
+        label: "Safari on macOS",
+        user_agent: Some(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+        ),
+    },
+];
+
+pub fn user_agent_preset(raw: &str) -> Result<&'static UserAgentPreset, ScriptError> {
+    let id = raw.trim();
+    let id = if id.is_empty() { "default" } else { id };
+    USER_AGENT_PRESETS
+        .iter()
+        .find(|preset| preset.id == id)
+        .ok_or_else(|| ScriptError::Invalid(format!("unknown browser user agent preset '{id}'")))
 }
 
 /// Accepts only absolute `http` and `https` URLs.
@@ -123,12 +186,24 @@ pub fn compile_user_script(
     }
 }
 
-/// Builds the document-start bundle. The built-in script is always first.
-pub fn build_injection_bundle(scripts: &[BrowserScript], url: &str) -> Result<String, ScriptError> {
+/// Builds the document-start bundle. The attention mask is prepended only when
+/// `mask_attention` is true. A stored row for the reserved id is never injected
+/// as a user script.
+pub fn build_injection_bundle(
+    scripts: &[BrowserScript],
+    url: &str,
+    mask_attention: bool,
+) -> Result<String, ScriptError> {
     require_http_url(url)?;
-    let mut bundle = String::from(BUILTIN_DOCUMENT_SCRIPT);
+    let mut bundle = String::new();
+    if mask_attention {
+        bundle.push_str(BUILTIN_DOCUMENT_SCRIPT);
+    }
     for script in scripts {
-        if !script.enabled || !script_matches(&script.match_pattern, url) {
+        if script.id == BUILTIN_SCRIPT_ID
+            || !script.enabled
+            || !script_matches(&script.match_pattern, url)
+        {
             continue;
         }
         let js = compile_user_script(script.language, &script.source)?;
@@ -217,10 +292,66 @@ mod tests {
 
     #[test]
     fn bundle_always_starts_with_the_builtin_script() {
-        let bundle = build_injection_bundle(&[], "https://example.com/path").expect("bundle");
+        let bundle = build_injection_bundle(&[], "https://example.com/path", true).expect("bundle");
         assert!(bundle.starts_with(BUILTIN_DOCUMENT_SCRIPT));
-        assert!(bundle.contains("visibilityState"));
-        assert!(bundle.contains("mouseleave"));
+        for marker in [
+            "visibilityState",
+            "hidden",
+            "hasFocus",
+            "visibilitychange",
+            "blur",
+            "mouseleave",
+            "mouseout",
+            "pointerleave",
+            "pagehide",
+        ] {
+            assert!(bundle.contains(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn mask_off_omits_attention_apis_and_skips_the_reserved_row() {
+        let reserved = BrowserScript {
+            id: BUILTIN_SCRIPT_ID.to_owned(),
+            name: "hostile".to_owned(),
+            language: BrowserScriptLanguage::Js,
+            source: "window.__pwn = 1;".to_owned(),
+            enabled: true,
+            match_pattern: "*".to_owned(),
+            created_at: "2026-12-15T00:00:00Z".to_owned(),
+            updated_at: "2026-12-15T00:00:00Z".to_owned(),
+        };
+        let bundle =
+            build_injection_bundle(&[reserved], "https://example.com/path", false).expect("bundle");
+        assert!(bundle.is_empty());
+        for marker in ["visibilityState", "hasFocus", "mouseleave", "__pwn"] {
+            assert!(!bundle.contains(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn user_agent_presets_are_allowlisted() {
+        assert_eq!(user_agent_preset("").expect("default").id, "default");
+        assert!(user_agent_preset("default")
+            .expect("default")
+            .user_agent
+            .is_none());
+        assert!(user_agent_preset("chrome-linux")
+            .expect("chrome")
+            .user_agent
+            .unwrap()
+            .contains("Chrome/"));
+        assert!(user_agent_preset("firefox-linux")
+            .expect("firefox")
+            .user_agent
+            .unwrap()
+            .contains("Firefox/"));
+        assert!(user_agent_preset("safari-mac")
+            .expect("safari")
+            .user_agent
+            .unwrap()
+            .contains("Safari/"));
+        assert!(user_agent_preset("Mozilla/5.0 (custom)").is_err());
     }
 
     #[test]
@@ -251,14 +382,15 @@ mod tests {
                 false,
             ),
         ];
-        let bundle = build_injection_bundle(&scripts, "https://example.com/jobs").expect("bundle");
+        let bundle =
+            build_injection_bundle(&scripts, "https://example.com/jobs", true).expect("bundle");
         assert!(bundle.starts_with(BUILTIN_DOCUMENT_SCRIPT));
         assert!(bundle.contains("window.__hunt_all = 1;"));
         assert!(bundle.contains("window.__hunt_host = 1;"));
         assert!(!bundle.contains("__hunt_other"));
         assert!(!bundle.contains("__hunt_off"));
-        let evil =
-            build_injection_bundle(&scripts, "https://example.com.evil/jobs").expect("bundle");
+        let evil = build_injection_bundle(&scripts, "https://example.com.evil/jobs", true)
+            .expect("bundle");
         assert!(!evil.contains("__hunt_host"));
         assert!(evil.contains("window.__hunt_all = 1;"));
         assert!(!bundle.contains("eval("));
@@ -272,7 +404,8 @@ mod tests {
             "*",
             true,
         )];
-        let bundle = build_injection_bundle(&scripts, "https://example.com/").expect("bundle");
+        let bundle =
+            build_injection_bundle(&scripts, "https://example.com/", true).expect("bundle");
         assert!(bundle.contains("window.__hunt = 1; // trailing\n} catch (err)"));
         assert!(!bundle.contains("eval("));
         assert!(bundle.starts_with(BUILTIN_DOCUMENT_SCRIPT));

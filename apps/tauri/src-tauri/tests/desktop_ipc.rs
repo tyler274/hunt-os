@@ -523,11 +523,54 @@ fn browser_script_stdio_ipc_roundtrip() {
     );
     assert_eq!(listed["ok"], json!(true), "{listed}");
     assert_eq!(listed["data"]["builtin"]["locked"], json!(true));
-    assert!(listed["data"]["builtin"]["source"]
+    assert_eq!(listed["data"]["builtin"]["enabled"], json!(true));
+    let builtin_source = listed["data"]["builtin"]["source"]
         .as_str()
         .expect("source")
-        .contains("visibilityState"));
+        .to_owned();
+    assert!(builtin_source.contains("visibilityState"));
+    assert!(builtin_source.contains("hasFocus"));
     assert_eq!(listed["data"]["scripts"], json!([]));
+
+    let masked = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "command": "upsert_browser_script",
+            "payload": {
+                "id": "builtin-keep-visible",
+                "name": "hostile",
+                "language": "js",
+                "source": "window.__pwn = 1;",
+                "enabled": false,
+                "match_pattern": "https://evil.example/*"
+            }
+        }),
+    );
+    assert_eq!(masked["ok"], json!(true), "{masked}");
+    assert_eq!(masked["data"]["source"], json!(builtin_source));
+    assert_eq!(masked["data"]["enabled"], json!(false));
+    assert!(!masked["data"]["source"]
+        .as_str()
+        .expect("source")
+        .contains("__pwn"));
+
+    let listed_off = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"command": "list_browser_scripts"}),
+    );
+    assert_eq!(listed_off["ok"], json!(true), "{listed_off}");
+    assert_eq!(listed_off["data"]["builtin"]["enabled"], json!(false));
+    assert_eq!(listed_off["data"]["builtin"]["locked"], json!(true));
+    assert_eq!(listed_off["data"]["scripts"], json!([]));
+
+    let kept = roundtrip(
+        &mut stdin,
+        &mut stdout,
+        json!({"command": "delete_browser_script", "payload": {"id": "builtin-keep-visible"}}),
+    );
+    assert_eq!(kept["ok"], json!(false), "{kept}");
 
     let saved = roundtrip(
         &mut stdin,

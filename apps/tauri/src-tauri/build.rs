@@ -12,6 +12,7 @@ fn main() {
                 "browser_delete_script",
                 "browser_navigate",
                 "browser_set_viewport",
+                "browser_set_user_agent",
             ]));
         if let Err(err) = tauri_build::try_build(attributes) {
             panic!("tauri-build failed: {err}");

@@ -8,6 +8,7 @@
     "allow-browser-upsert-script",
     "allow-browser-delete-script",
     "allow-browser-navigate",
-    "allow-browser-set-viewport"
+    "allow-browser-set-viewport",
+    "allow-browser-set-user-agent"
   ]
 }

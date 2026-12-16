@@ -757,17 +757,16 @@ impl HuntDesktopHost {
     }
 
     pub fn list_browser_scripts(&self) -> Result<BrowserScriptCatalog, IpcError> {
-        let scripts = self.store.list_browser_scripts(BrowserScriptFilter::All)?;
-        Ok(BrowserScriptCatalog {
-            builtin: scripts::builtin_browser_script(),
-            scripts,
-        })
+        let rows = self.store.list_browser_scripts(BrowserScriptFilter::All)?;
+        let (builtin, scripts) = scripts::browser_script_catalog(rows);
+        Ok(BrowserScriptCatalog { builtin, scripts })
     }
 
     pub fn upsert_browser_script(
         &mut self,
         input: NewBrowserScript,
     ) -> Result<BrowserScript, IpcError> {
+        let input = input.canonicalize_builtin();
         scripts::compile_user_script(input.language, &input.source).map_err(script_ipc_error)?;
         Ok(self.store.upsert_browser_script(&input)?)
     }

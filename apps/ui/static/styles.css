@@ -2915,6 +2915,7 @@ td.col-action { text-align: right; white-space: nowrap; }
   align-items: end;
 }
 .browser-nav-row .search-input,
+.browser-nav-row .discover-select,
 .browser-script-form .search-input,
 .browser-script-meta .search-input {
   flex: 1 1 180px;

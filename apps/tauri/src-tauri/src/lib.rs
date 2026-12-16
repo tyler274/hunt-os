@@ -16,8 +16,9 @@ pub use ipc::{
     ResumeGatePayload, UpdateApplicationStatusPayload,
 };
 pub use scripts::{
-    build_injection_bundle, builtin_browser_script, compile_user_script, require_http_url,
-    BuiltinBrowserScript, ScriptError, BUILTIN_DOCUMENT_SCRIPT,
+    attention_mask_enabled, browser_script_catalog, build_injection_bundle, builtin_browser_script,
+    compile_user_script, require_http_url, user_agent_preset, BuiltinBrowserScript, ScriptError,
+    UserAgentPreset, BUILTIN_DOCUMENT_SCRIPT,
 };
 pub use sidecar::{
     validate_launch_spec, SidecarError, SidecarKind, SidecarLaunchSpec, SidecarState,

@@ -31,6 +31,7 @@ pub use sqlite::{
     ImprovementTargetArea, NewBrowserScript, NewPracticeProblem, PracticeAttempt,
     PracticeDifficulty, PracticeLanguage, PracticeProblem, PracticeTestCase,
     SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole, VaultSnapshotPayload,
+    BUILTIN_BROWSER_SCRIPT_ID, BUILTIN_BROWSER_SCRIPT_NAME, BUILTIN_DOCUMENT_SCRIPT,
 };
 pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
@@ -889,6 +890,37 @@ mod tests {
         let payload: VaultSnapshotPayload = serde_json::from_str(&plaintext).expect("payload");
         assert!(payload.opportunities.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attention_mask_row_keeps_the_canonical_script() {
+        let mut store = SqliteStore::open_in_memory().expect("memory db");
+        let saved = store
+            .upsert_browser_script(&NewBrowserScript {
+                id: Some(BUILTIN_BROWSER_SCRIPT_ID.to_owned()),
+                name: "hostile".to_owned(),
+                language: BrowserScriptLanguage::Ts,
+                source: "window.__pwn = 1;".to_owned(),
+                enabled: false,
+                match_pattern: "https://evil.example/*".to_owned(),
+            })
+            .expect("store preference");
+        assert_eq!(saved.id, BUILTIN_BROWSER_SCRIPT_ID);
+        assert_eq!(saved.name, BUILTIN_BROWSER_SCRIPT_NAME);
+        assert_eq!(saved.language, BrowserScriptLanguage::Js);
+        assert_eq!(saved.source, BUILTIN_DOCUMENT_SCRIPT);
+        assert_eq!(saved.match_pattern, "*");
+        assert!(!saved.enabled);
+        assert!(!saved.source.contains("__pwn"));
+        assert!(matches!(
+            store.delete_browser_script(BUILTIN_BROWSER_SCRIPT_ID),
+            Err(StoreError::Backend(_))
+        ));
+        let listed = store
+            .get_browser_script(BUILTIN_BROWSER_SCRIPT_ID)
+            .expect("still stored");
+        assert!(!listed.enabled);
+        assert_eq!(listed.source, BUILTIN_DOCUMENT_SCRIPT);
     }
 
     #[test]

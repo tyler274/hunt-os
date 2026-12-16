@@ -37,7 +37,24 @@ use crate::tracker_io::{
 };
 use crate::StoreError;
 
-const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
+pub const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
+pub const BUILTIN_BROWSER_SCRIPT_NAME: &str = "Keep page visible";
+
+/// Document-start attention mask. Injection uses this text; a stored row with
+/// the reserved id only records whether the user left the mask on.
+pub const BUILTIN_DOCUMENT_SCRIPT: &str = "\
+Object.defineProperty(document, 'visibilityState', {value: 'visible', writable: false});\n\
+Object.defineProperty(document, 'hidden', {value: false, writable: false});\n\
+Object.defineProperty(document, 'hasFocus', {value: function () { return true; }, writable: false});\n\
+window.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('webkitvisibilitychange', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('blur', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('focus', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('mouseleave', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('mouseout', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('pointerleave', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('pointerout', (e) => e.stopImmediatePropagation(), true);\n\
+window.addEventListener('pagehide', (e) => e.stopImmediatePropagation(), true);";
 static BROWSER_SCRIPT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Execution mode for a native HuntOS browser apply orchestration run.
@@ -877,6 +894,26 @@ fn default_browser_script_enabled() -> bool {
 
 fn default_browser_match_pattern() -> String {
     "*".to_owned()
+}
+
+impl NewBrowserScript {
+    /// The reserved attention-mask id stores the on/off flag and the canonical
+    /// script. Caller-supplied name, language, source, and match pattern are ignored.
+    pub fn canonicalize_builtin(mut self) -> Self {
+        let reserved = self
+            .id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|id| id == BUILTIN_BROWSER_SCRIPT_ID);
+        if reserved {
+            self.id = Some(BUILTIN_BROWSER_SCRIPT_ID.to_owned());
+            self.name = BUILTIN_BROWSER_SCRIPT_NAME.to_owned();
+            self.language = BrowserScriptLanguage::Js;
+            self.source = BUILTIN_DOCUMENT_SCRIPT.to_owned();
+            self.match_pattern = "*".to_owned();
+        }
+        self
+    }
 }
 
 /// Plaintext payload packaged inside an `EncryptedVaultEnvelope` for client-side WebCrypto unlock.
@@ -3510,11 +3547,13 @@ impl SqliteStore {
         Ok(out)
     }
 
-    /// Inserts or replaces a userscript. The built-in document-start script is not a row.
+    /// Inserts or replaces a userscript. The reserved attention-mask id keeps the
+    /// canonical script and records only whether that mask is enabled.
     pub fn upsert_browser_script(
         &mut self,
         input: &NewBrowserScript,
     ) -> Result<BrowserScript, StoreError> {
+        let input = input.clone().canonicalize_builtin();
         let name = input.name.trim();
         if name.is_empty() || name.len() > 80 {
             return Err(StoreError::Backend(
@@ -3821,7 +3860,6 @@ pub(crate) fn now_iso_utc() -> String {
 fn valid_browser_script_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id != BUILTIN_BROWSER_SCRIPT_ID
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
