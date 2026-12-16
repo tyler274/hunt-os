@@ -84,6 +84,8 @@ pub enum MessageKind {
     },
 }
 
+pub const MAX_PAGE_SIZE: u16 = 200;
+
 fn default_limit() -> u16 {
     50
 }
@@ -157,7 +159,7 @@ impl BoardCommand {
                 limit,
                 ..
             } => {
-                if !(1..=200).contains(limit) {
+                if !(1..=MAX_PAGE_SIZE).contains(limit) {
                     return Err(BoardError::Invalid("limit"));
                 }
                 if topic.is_some() && ack_through.is_some() {
