@@ -978,12 +978,9 @@ impl SqliteStore {
                     .create_if_missing(false)
                     .busy_timeout(Duration::from_secs(5))
             });
-        let rt = RuntimeBuilder::new_current_thread()
-            .enable_time()
-            .build()
-            .map_err(StoreError::Io)?;
-        let db = run_on_runtime(&rt, Database::connect(opts))?;
-        Ok(Self { db, rt: Some(rt) })
+        let rt = StoreRuntime::new()?;
+        let db = rt.run(Database::connect(opts))?;
+        Ok(Self { db, rt })
     }
 
     /// Opens an isolated in-memory SQLite store (ideal for tests and ephemeral workflows).
