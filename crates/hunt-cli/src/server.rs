@@ -1887,23 +1887,31 @@ fn is_safe_resume_filename(filename: &str) -> bool {
 }
 
 fn resolve_live_resume_dir() -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("HUNT_RESUME_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            if let Ok(canon) = fs::canonicalize(trimmed) {
-                if canon.is_dir() {
-                    return Some(canon);
-                }
-            }
-        }
-    }
-    let sibling = Path::new("../Resume/tailored");
-    if let Ok(canon) = fs::canonicalize(sibling) {
-        if canon.is_dir() {
-            return Some(canon);
-        }
-    }
-    None
+    resolve_resume_dir(
+        std::env::var_os("HUNT_RESUME_DIR")
+            .as_deref()
+            .map(Path::new),
+        Path::new("../Resume/tailored"),
+    )
+}
+
+fn resolve_resume_dir(configured: Option<&Path>, fallback: &Path) -> Option<PathBuf> {
+    configured
+        .unwrap_or(fallback)
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_dir())
+}
+
+#[test]
+fn invalid_configured_directory_never_uses_the_sibling_resume_folder() {
+    let fallback = tempfile::tempdir().unwrap();
+    let missing = fallback.path().join("missing");
+    assert_eq!(resolve_resume_dir(Some(&missing), fallback.path()), None);
+    assert_eq!(
+        resolve_resume_dir(None, fallback.path()),
+        Some(fallback.path().canonicalize().unwrap())
+    );
 }
 
 fn collect_resume_defects(report: &ResumeArtifactReport) -> Vec<String> {

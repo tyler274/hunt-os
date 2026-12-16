@@ -186,7 +186,15 @@ pub fn tailor(source: &str, jd: &str) -> Result<TailoredResume, StudioError> {
             .get(i)
             .and_then(|line| line.trim_start().strip_prefix("\\item "))
         {
-            let text = bullet.split('%').next().unwrap_or_default();
+            let comment = bullet.match_indices('%').find(|(idx, _)| {
+                let escapes = bullet[..*idx]
+                    .bytes()
+                    .rev()
+                    .take_while(|b| *b == b'\\')
+                    .count();
+                escapes % 2 == 0
+            });
+            let text = comment.map_or(bullet, |(idx, _)| &bullet[..idx]);
             let words = keywords(text);
             let hits: Vec<_> = terms.intersection(&words).cloned().collect();
             ranked.push((lines[i], hits));
@@ -213,6 +221,17 @@ pub fn tailor(source: &str, jd: &str) -> Result<TailoredResume, StudioError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_after_literal_percent_but_not_inside_comments() {
+        let source = "\\begin{itemize}\n\\item Python % Rust SQL Java\n\\item Saved 25\\% with Rust and SQL\n\\end{itemize}";
+        let result = tailor(source, "Rust SQL Java").unwrap();
+        assert_eq!(
+            result.matches,
+            BTreeSet::from(["rust".into(), "sql".into()])
+        );
+        assert!(result.latex.lines().nth(1).unwrap().contains("25\\%"));
+    }
 
     #[test]
     fn ranks_only_existing_whole_bullets_in_their_original_roles() {
