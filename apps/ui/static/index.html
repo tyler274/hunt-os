@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'self'; base-uri 'self'">
   <title>HuntOS — Reignbow Arbiter · Path of the Hunt</title>
   <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
   <meta name="theme-color" content="#070b14">
@@ -562,6 +562,33 @@
           </div>
         </div>
 
+        <section id="resume-studio" class="hidden" aria-labelledby="studio-title">
+          <div class="card-head">
+            <h3 id="studio-title">LaTeX Resume Studio</h3>
+            <div class="inline-actions">
+              <label class="btn">Open .tex<input id="studio-file" type="file" accept=".tex,text/plain"></label>
+              <button id="studio-compile" type="button" class="btn btn-primary">Compile &amp; preview</button>
+            </div>
+          </div>
+          <p class="card-desc">Compile locally with Tectonic. Each passing draft saves a new PDF in your resume directory. Check all claims before applying.</p>
+          <div class="studio-panes">
+            <div class="studio-inputs">
+              <label for="studio-jd">Job description</label>
+              <textarea id="studio-jd" rows="4" placeholder="Paste a job description to prioritize relevant bullets."></textarea>
+              <button id="studio-tailor" class="btn" type="button">Reorder existing bullets by match</button>
+              <label for="studio-latex">LaTeX source</label>
+              <textarea id="studio-latex" spellcheck="false" rows="16" placeholder="Open a .tex file or paste a complete document."></textarea>
+            </div>
+            <div class="studio-preview">
+              <div class="inline-actions">
+                <strong>PDF preview</strong>
+                <a id="studio-open" class="btn hidden" target="_blank" rel="noopener">Open PDF</a>
+              </div>
+              <p id="studio-status" role="status">Compile to check the one-page Letter and text requirements.</p>
+              <iframe id="studio-pdf" class="hidden" title="Compiled resume PDF"></iframe>
+            </div>
+          </div>
+        </section>
         <div id="resumes-summary" class="contracts-strip"></div>
         <div id="resumes-feedback" class="vault-feedback hidden" role="status"></div>
 
