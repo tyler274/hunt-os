@@ -4840,7 +4840,7 @@
       });
       const r = body.report || {};
       showFundFeedback(
-        `Imported ${r.firms_in_file ?? 0} firms: ${r.inserted ?? 0} new, ${r.updated ?? 0} updated, ` +
+        `Imported ${r.firms_in_file ?? 0} firms: ${r.inserted ?? 0} new, ${r.updated ?? 0} updated, ${r.unchanged ?? 0} unchanged, ` +
           `${r.contacts_added ?? 0} contacts added, ${r.drafts_added ?? 0} drafts added, ${r.drafts_kept ?? 0} edited drafts kept.`,
         false
       );

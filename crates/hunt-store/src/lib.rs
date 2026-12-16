@@ -3,6 +3,7 @@
 pub mod crypto;
 pub mod entities;
 pub mod fundraising;
+pub mod fundraising_brief;
 pub mod migration;
 pub mod pii;
 pub mod prep_studio;
@@ -25,6 +26,7 @@ pub use fundraising::{
     FundraisingImportReport, FundraisingSummary, IntroDraft, InvestorContact, SourceLink,
     FUNDRAISING_IMPORT_SCHEMA_VERSION,
 };
+pub use fundraising_brief::ResearchBrief;
 pub use hunt_ledger::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, KindSplitStats, PipelineStats,
     ResumeCount, StatusCount, TotalsStats, TrackCount, TrackerApplicationRow, TrackerLedgerFile,
