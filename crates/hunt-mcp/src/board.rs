@@ -1,4 +1,4 @@
-use hunt_domain::board::BoardCommand;
+use agent_board::BoardCommand;
 use serde_json::{json, Value};
 
 use crate::{McpToolSpec, ToolCapability};

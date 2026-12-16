@@ -10,6 +10,7 @@ name = "hunt-mcp"
 path = "src/main.rs"
 
 [dependencies]
+agent-board = { path = "../agent-board" }
 hunt-ats.workspace = true
 hunt-domain.workspace = true
 hunt-store.workspace = true

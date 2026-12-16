@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use agent_board::{board_db_path, BoardCommand, BoardStore};
 use hunt_ats::{
     compile_and_verify_resume, discover_opportunities, inspect_pdf_file, verify_one_page_resume,
     DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeCompiler, TailoredClaims, UreqTransport,
@@ -15,7 +16,6 @@ use hunt_domain::{
     InterviewPack, Opportunity, OpportunityId, PolicyViolation, RecruiterLock, RecruiterMessage,
     SubmittedVia,
 };
-use hunt_store::board::{board_db_path, BoardStore};
 use hunt_store::{SqliteStore, StoreError, TrackerApplicationRow, UpsertOutcome};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -290,10 +290,7 @@ impl McpServer {
         }
     }
 
-    fn execute_board(
-        &mut self,
-        command: hunt_domain::board::BoardCommand,
-    ) -> Result<Value, String> {
+    fn execute_board(&mut self, command: BoardCommand) -> Result<Value, String> {
         let board = match &mut self.board {
             Some(board) => board,
             None => self.board.insert(
@@ -302,7 +299,7 @@ impl McpServer {
             ),
         };
         let reply = board.execute(command).map_err(|error| match error {
-            StoreError::Board(reason) => reason.to_string(),
+            agent_board::StoreError::Board(reason) => reason.to_string(),
             _ => "board database operation failed".to_owned(),
         })?;
         serde_json::to_value(reply)

@@ -301,7 +301,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run core workspace crate tests
-        run: cargo test -p hunt-domain -p hunt-search -p hunt-store -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
+        run: cargo test -p agent-board -p hunt-domain -p hunt-search -p hunt-store -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
 
   rust-test-cli-desktop:
     name: Rust tests (CLI E2E & desktop IPC)

@@ -7,7 +7,7 @@ mod migration;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hunt_domain::board::{
+use crate::{
     AgentId, BoardAgent, BoardClaim, BoardCommand, BoardError, BoardMessage, BoardReply,
     MessageKind, ResourceKey, Seq, Topic,
 };
@@ -17,8 +17,21 @@ use sea_orm::{
 };
 use sea_orm_migration::{MigratorTrait, SchemaManager};
 
-use crate::sqlite::{file_options, immediate, StoreRuntime};
-use crate::StoreError;
+use local_sqlite::{file_options, immediate, StoreRuntime};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Board(#[from] BoardError),
+    #[error("database error: {0}")]
+    Database(#[from] sea_orm::DbErr),
+    #[error("filesystem error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Backend(String),
+}
 use entities::{agent, claim, message};
 
 pub fn board_db_path(explicit: Option<PathBuf>) -> PathBuf {
@@ -194,7 +207,7 @@ async fn dispatch(
                 let page = inbox(&agent, cursor)
                     .select_only()
                     .column(message::Column::Seq)
-                    .limit(u64::from(hunt_domain::board::MAX_PAGE_SIZE))
+                    .limit(u64::from(crate::MAX_PAGE_SIZE))
                     .into_tuple::<i64>()
                     .all(tx)
                     .await?;

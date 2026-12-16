@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/agent-board",
+    "crates/local-sqlite",
     "crates/hunt-domain",
     "crates/hunt-search",
     "crates/hunt-store",

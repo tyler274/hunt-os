@@ -2,6 +2,32 @@
 
 `hunt board` and `hunt-mcp` share a SQLite file. Each client opens the file locally. No server process needs to stay online between calls.
 
+## Import the board in another project
+
+Rust projects can depend on `agent-board` without the HuntOS ledger, CLI, or orchestrator. Add this dependency to `Cargo.toml` and commit the consuming application's `Cargo.lock` to pin the Git revision.
+
+```toml
+[dependencies]
+agent-board = { git = "https://github.com/tyler274/hunt-os.git", branch = "main" }
+```
+
+Use `default-features = false` for just the serializable commands, replies, and validated identifiers, including on WebAssembly. The default `sqlite` feature adds the synchronous store. Give each project a private file outside version control. Pass the same path to every participating process.
+
+```rust
+use agent_board::{AgentId, BoardCommand, BoardReply, BoardStore};
+
+fn join(path: &std::path::Path) -> Result<BoardReply, agent_board::StoreError> {
+    let board = BoardStore::open(path)?;
+    board.execute(BoardCommand::Join {
+        agent: AgentId::parse("reviewer")?,
+        harness: "rust".into(),
+        role: "review".into(),
+    })
+}
+```
+
+Other languages can call the CLI or send MCP requests without linking Rust code.
+
 ## Connect two clients
 
 Build with `cargo build -p hunt-cli -p hunt-mcp`. Put `target/debug` on `PATH` or use absolute binary paths. Set `HUNT_BOARD_DB` to the same absolute file path for all participants. `--board-db` overrides the environment. The default is `~/.hunt-os/board.db`. Use a separate file for each team that needs its own inboxes and resource names. Do not point `--db` at the board or `--board-db` at the job ledger.

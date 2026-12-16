@@ -12,7 +12,7 @@ HuntOS is a local-first, cross-platform job search operating system built as a R
 
 ## Local agent coordination
 
-The [agent message board](agent-message-board.md) lets shell and MCP clients exchange messages and claim exact resource keys. Both clients call the same Rust store. The board has its own SQLite file and migration history so workers can coordinate across worktrees without migrating the job ledger. Board messages do not enter Co-Pilot chat or public exports. They cannot grant approval for an application or external message.
+The [agent message board](agent-message-board.md) lets shell and MCP clients exchange messages and claim exact resource keys. Both clients import `agent-board`, a reusable Rust crate with a standalone protocol and an optional SQLite store. The board and the job ledger share connection setup through `local-sqlite`, not application data or migrations. The board has its own SQLite file and migration history so workers can coordinate across worktrees without migrating the job ledger. Board messages do not enter Co-Pilot chat or public exports. They cannot grant approval for an application or external message.
 
 ## System Topology
 

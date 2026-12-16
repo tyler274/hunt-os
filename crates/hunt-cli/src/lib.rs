@@ -46,7 +46,9 @@ pub enum CliError {
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
     #[error("board argument error: {0}")]
-    Board(#[from] hunt_domain::board::BoardError),
+    Board(#[from] agent_board::BoardError),
+    #[error(transparent)]
+    BoardStore(#[from] agent_board::StoreError),
     #[error("failed to serialize board reply: {0}")]
     BoardJson(#[from] serde_json::Error),
     #[error("failed to read file {path}: {source}")]
@@ -86,7 +88,7 @@ pub enum WatchlistAction {
 pub enum Command {
     Board {
         db_path: PathBuf,
-        command: hunt_domain::board::BoardCommand,
+        command: agent_board::BoardCommand,
     },
     Import {
         json_path: PathBuf,

@@ -7,21 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
-    EmailEventRecord, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
-    RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
-    RoleTrack, RollingCap, SubmittedVia,
-};
-use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
-use sea_orm::sqlx::sqlite::SqliteJournalMode;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
-    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-};
-use serde::{Deserialize, Serialize};
-use tokio::runtime::{Builder as RuntimeBuilder, Handle as RuntimeHandle, Runtime};
-
 use crate::crypto::encrypt_vault_json;
 use crate::entities::{
     apply_run, apply_run_item, assessment, b2b_lead, browser_script, candidate_answer,
@@ -36,6 +21,19 @@ use crate::tracker_io::{
     TrackerLedgerFile, UpsertOutcome,
 };
 use crate::StoreError;
+use hunt_domain::{
+    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
+    EmailEventRecord, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
+    RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
+    RoleTrack, RollingCap, SubmittedVia,
+};
+use local_sqlite::{file_options, immediate, StoreRuntime};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
+    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
+use serde::{Deserialize, Serialize};
 
 pub const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
 pub const BUILTIN_BROWSER_SCRIPT_NAME: &str = "Keep page visible";
@@ -942,60 +940,6 @@ pub struct EncryptedVaultReport {
 pub struct SqliteStore {
     pub(crate) db: DatabaseConnection,
     rt: StoreRuntime,
-}
-
-#[derive(Debug)]
-pub(crate) struct StoreRuntime(Option<Runtime>);
-
-impl StoreRuntime {
-    pub(crate) fn new() -> Result<Self, StoreError> {
-        Ok(Self(Some(
-            RuntimeBuilder::new_current_thread().enable_time().build()?,
-        )))
-    }
-
-    pub(crate) fn run<F>(&self, fut: F) -> F::Output
-    where
-        F: Future + Send,
-        F::Output: Send,
-    {
-        run_on_runtime(self.0.as_ref().expect("runtime present while live"), fut)
-    }
-}
-
-impl Drop for StoreRuntime {
-    fn drop(&mut self) {
-        if let Some(rt) = self.0.take() {
-            if RuntimeHandle::try_current().is_ok() {
-                // Dropping a Tokio Runtime directly inside an active async runtime panics;
-                // `shutdown_background()` cleanly tears it down without blocking.
-                rt.shutdown_background();
-            } else {
-                drop(rt);
-            }
-        }
-    }
-}
-
-pub(crate) fn file_options(path: &Path) -> Result<ConnectOptions, StoreError> {
-    let db_path = path.to_path_buf();
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(StoreError::Io)?;
-        }
-    }
-    let mut opts = ConnectOptions::new("sqlite://hunt-os.db");
-    opts.max_connections(1)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .map_sqlx_sqlite_opts(move |s| {
-            s.filename(&db_path)
-                .create_if_missing(true)
-                .foreign_keys(true)
-                .journal_mode(SqliteJournalMode::Wal)
-                .busy_timeout(Duration::from_secs(5))
-        });
-    Ok(opts)
 }
 
 impl SqliteStore {
@@ -3678,35 +3622,6 @@ impl SqliteStore {
             return Err(StoreError::BrowserScriptNotFound(id.to_owned()));
         }
         Ok(())
-    }
-}
-
-pub(crate) async fn immediate(
-    db: &DatabaseConnection,
-) -> Result<sea_orm::DatabaseTransaction, StoreError> {
-    use sea_orm::{SqliteTransactionMode, TransactionOptions, TransactionTrait};
-    Ok(db
-        .begin_with_options(TransactionOptions {
-            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-            ..Default::default()
-        })
-        .await?)
-}
-
-fn run_on_runtime<F>(rt: &Runtime, fut: F) -> F::Output
-where
-    F: Future + Send,
-    F::Output: Send,
-{
-    if RuntimeHandle::try_current().is_ok() {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| rt.block_on(fut))
-                .join()
-                .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-        })
-    } else {
-        rt.block_on(fut)
     }
 }
 

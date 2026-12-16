@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use hunt_domain::board::{
+use agent_board::{
     AgentId, BoardCommand, BoardError, BoardMessage, BoardReply, MessageKind, ResourceKey, Seq,
     Topic,
 };
-use hunt_store::{board::BoardStore, StoreError};
+use agent_board::{BoardStore, StoreError};
 
 struct BoardDir(PathBuf);
 

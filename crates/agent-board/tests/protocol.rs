@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use hunt_domain::board::{AgentId, BoardCommand, BoardError, ResourceKey, Seq, Topic};
+use agent_board::{AgentId, BoardCommand, BoardError, ResourceKey, Seq, Topic};
 use serde_json::{json, Value};
 
 fn validate(input: Value) -> Result<(), BoardError> {

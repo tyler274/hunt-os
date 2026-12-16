@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hunt_domain::board::{AgentId, BoardCommand, BoardReply, MessageKind, ResourceKey, Seq, Topic};
-use hunt_store::board::{board_db_path, BoardStore};
+use agent_board::{
+    board_db_path, AgentId, BoardCommand, BoardReply, BoardStore, MessageKind, ResourceKey, Seq,
+    Topic,
+};
 
 use crate::{parse_u16_flag, CliError, Command, CommandOutcome};
 
