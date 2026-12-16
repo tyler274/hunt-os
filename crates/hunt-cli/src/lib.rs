@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod board;
 pub mod demo;
 mod prep_guide;
 pub mod server;
@@ -53,6 +54,12 @@ pub(crate) const DEFAULT_UPDATED_AT: &str = "2026-12-14T23:59:00Z";
 pub enum CliError {
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
+    #[error("board argument error: {0}")]
+    Board(#[from] agent_board::BoardError),
+    #[error(transparent)]
+    BoardStore(#[from] agent_board::StoreError),
+    #[error("failed to serialize board reply: {0}")]
+    BoardJson(#[from] serde_json::Error),
     #[error("failed to read file {path}: {source}")]
     ReadFile {
         path: PathBuf,
@@ -96,6 +103,10 @@ pub enum WatchlistAction {
 /// Parsed CLI subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    Board {
+        db_path: PathBuf,
+        command: agent_board::BoardCommand,
+    },
     Import {
         json_path: PathBuf,
         db_path: PathBuf,
@@ -185,6 +196,8 @@ pub enum CommandOutcome {
     Ok(String),
     /// Submission blocked by a domain policy (`exit 2`).
     PolicyBlocked(String),
+    /// Board resources held by another agent (`exit 2`).
+    ClaimDenied(String),
     /// Output is complete but some checks failed and need a retry (`exit 3`).
     Incomplete(String),
 }
@@ -207,6 +220,14 @@ pub fn usage_text() -> &'static str {
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
+  hunt board join --agent ID --harness NAME --role ROLE
+  hunt board post --from ID --topic TOPIC [--to ID] [--kind note|request | --reply-to SEQ] --body TEXT [--dedupe-key KEY]
+  hunt board read --agent ID [--topic TOPIC | --ack-through SEQ] [--limit N]
+  hunt board claim --agent ID --resource KEY [--resource KEY ...] [--ttl-secs N] [--note TEXT]
+  hunt board release --agent ID --resource KEY [--resource KEY ...]
+  hunt board status
+  All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
+  Board replies are JSON; a denied claim exits 2.
   hunt ashby-readiness --ledger <applications.json> [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
 "
 }
@@ -247,6 +268,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
 
     let rest = &args[1..];
     match subcmd {
+        "board" => board::parse(rest),
         "import" => parse_import(rest),
         "stats" => parse_stats(rest),
         "check-policy" => parse_check_policy(rest),
@@ -1000,6 +1022,7 @@ pub fn execute_with_transport(
 ) -> Result<CommandOutcome, CliError> {
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
+        Command::Board { db_path, command } => board::execute(db_path, command),
         Command::AshbyReadiness(opts) => {
             let raw =
                 fs::read_to_string(&opts.ledger_path).map_err(|source| CliError::ReadFile {

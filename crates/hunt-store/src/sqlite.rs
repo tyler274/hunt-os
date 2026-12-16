@@ -7,21 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CalendarDate, CampaignTimeZone, CommunicationChannel,
-    CompanyPolicy, CompanySlug, EmailEvent, EmailEventRecord, InterviewPack, MessageDirection,
-    Opportunity, OpportunityId, OpportunityKind, RecruiterChannel, RecruiterLock, RecruiterMessage,
-    RecruiterThread, ReplyApprovalState, RoleTrack, RollingCap, SubmittedVia,
-};
-use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
-use sea_orm::sqlx::sqlite::SqliteJournalMode;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
-    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-};
-use serde::{Deserialize, Serialize};
-use tokio::runtime::{Builder as RuntimeBuilder, Handle as RuntimeHandle, Runtime};
-
 use crate::crypto::encrypt_vault_json;
 use crate::entities::{
     apply_run, apply_run_item, assessment, b2b_lead, browser_script, candidate_answer,
@@ -33,9 +18,23 @@ use crate::migration::{Migrator, MigratorTrait};
 use crate::pii::{validate_public_opportunity, validate_public_text};
 use crate::reports::{ExportReport, ImportReport, UpsertOutcome};
 use crate::StoreError;
+use hunt_domain::{
+    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
+    EmailEventRecord, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
+    RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
+    RoleTrack, RollingCap, SubmittedVia,
+};
+use hunt_domain::{CalendarDate, CampaignTimeZone};
 use hunt_ledger::{
     compute_pipeline_stats, PipelineStats, TrackerApplicationRow, TrackerLedgerFile,
 };
+use local_sqlite::{file_options, immediate, StoreRuntime};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
+    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
+use serde::{Deserialize, Serialize};
 
 pub const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
 pub const BUILTIN_BROWSER_SCRIPT_NAME: &str = "Keep page visible";
@@ -957,44 +956,13 @@ pub struct EncryptedVaultReport {
 #[derive(Debug)]
 pub struct SqliteStore {
     pub(crate) db: DatabaseConnection,
-    rt: Option<Runtime>,
-}
-
-impl Drop for SqliteStore {
-    fn drop(&mut self) {
-        if let Some(rt) = self.rt.take() {
-            if RuntimeHandle::try_current().is_ok() {
-                // Dropping a Tokio Runtime directly inside an active async runtime panics;
-                // `shutdown_background()` cleanly tears it down without blocking.
-                rt.shutdown_background();
-            } else {
-                drop(rt);
-            }
-        }
-    }
+    rt: StoreRuntime,
 }
 
 impl SqliteStore {
     /// Opens or creates a SQLite database at `path` and applies idempotent SeaORM migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let db_path = path.as_ref().to_path_buf();
-        if let Some(parent) = db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(StoreError::Io)?;
-            }
-        }
-        let mut opts = ConnectOptions::new("sqlite://hunt-os.db");
-        opts.max_connections(1)
-            .min_connections(1)
-            .sqlx_logging(false)
-            .map_sqlx_sqlite_opts(move |s| {
-                s.filename(&db_path)
-                    .create_if_missing(true)
-                    .foreign_keys(true)
-                    .journal_mode(SqliteJournalMode::Wal)
-                    .busy_timeout(Duration::from_secs(5))
-            });
-        Self::connect_with_options(opts)
+        Self::connect_with_options(file_options(path.as_ref())?)
     }
 
     /// Opens an isolated in-memory SQLite store (ideal for tests and ephemeral workflows).
@@ -1008,16 +976,23 @@ impl SqliteStore {
     }
 
     fn connect_with_options(opts: ConnectOptions) -> Result<Self, StoreError> {
-        let rt = RuntimeBuilder::new_current_thread()
-            .enable_time()
-            .build()
-            .map_err(StoreError::Io)?;
-        let db = run_on_runtime(&rt, async {
+        let rt = StoreRuntime::new()?;
+        let db = rt.run(async {
             let db = Database::connect(opts).await?;
-            Migrator::up(&db, None).await?;
+            let tx = immediate(&db).await?;
+            if crate::migration::SchemaManager::new(&tx)
+                .has_table("board_agent")
+                .await?
+            {
+                return Err(StoreError::Backend(
+                    "cannot open a board as a ledger".into(),
+                ));
+            }
+            Migrator::up(&tx, None).await?;
+            tx.commit().await?;
             Ok::<_, StoreError>(db)
         })?;
-        Ok(Self { db, rt: Some(rt) })
+        Ok(Self { db, rt })
     }
 
     pub(crate) fn run<F>(&self, fut: F) -> F::Output
@@ -1025,11 +1000,7 @@ impl SqliteStore {
         F: Future + Send,
         F::Output: Send,
     {
-        let rt = self
-            .rt
-            .as_ref()
-            .expect("SqliteStore runtime present while live");
-        run_on_runtime(rt, fut)
+        self.rt.run(fut)
     }
 
     /// Applies any pending official SeaORM migrations idempotently via `Migrator::up`.
@@ -3712,23 +3683,6 @@ impl SqliteStore {
             return Err(StoreError::BrowserScriptNotFound(id.to_owned()));
         }
         Ok(())
-    }
-}
-
-fn run_on_runtime<F>(rt: &Runtime, fut: F) -> F::Output
-where
-    F: Future + Send,
-    F::Output: Send,
-{
-    if RuntimeHandle::try_current().is_ok() {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| rt.block_on(fut))
-                .join()
-                .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-        })
-    } else {
-        rt.block_on(fut)
     }
 }
 

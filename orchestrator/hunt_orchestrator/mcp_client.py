@@ -14,6 +14,7 @@ from hunt_orchestrator.events import (
     SafetyGateEnforcer,
     ToolCallEvent,
     ToolResultEvent,
+    is_board_telemetry,
 )
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -63,6 +64,7 @@ class HuntMcpStdioClient:
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         role: str = "orchestrator",
+        enabled_tools: Sequence[str] | None = None,
         emitter: EventStreamEmitter | None = None,
         safety_gate: SafetyGateEnforcer | None = None,
         shutdown_timeout_secs: float = 5.0,
@@ -73,6 +75,7 @@ class HuntMcpStdioClient:
         self._cwd = cwd
         self._env = dict(env) if env is not None else None
         self._role = role
+        self._enabled_tools = frozenset(enabled_tools) if enabled_tools is not None else None
         self._emitter = emitter
         self._safety_gate = safety_gate or SafetyGateEnforcer()
         self._shutdown_timeout_secs = shutdown_timeout_secs
@@ -86,16 +89,20 @@ class HuntMcpStdioClient:
         db_path: str = ":memory:",
         *,
         binary: str = "hunt-mcp",
+        board_db_path: str | None = None,
         fact_graph: str | None = None,
         role: str = "orchestrator",
+        enabled_tools: Sequence[str] | None = None,
         emitter: EventStreamEmitter | None = None,
         safety_gate: SafetyGateEnforcer | None = None,
     ) -> HuntMcpStdioClient:
         """Create a client configured to spawn ``hunt-mcp --db <db_path>``."""
         cmd: list[str] = [binary, "--db", db_path]
+        if board_db_path is not None:
+            cmd.extend(["--board-db", board_db_path])
         if fact_graph is not None:
             cmd.extend(["--fact-graph", fact_graph])
-        return cls(cmd, role=role, emitter=emitter, safety_gate=safety_gate)
+        return cls(cmd, role=role, enabled_tools=enabled_tools, emitter=emitter, safety_gate=safety_gate)
 
     @property
     def server_info(self) -> dict[str, Any] | None:
@@ -275,6 +282,8 @@ class HuntMcpStdioClient:
         for entry in raw_tools:
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
                 raise McpProtocolError(f"Invalid tool descriptor in tools/list: {entry!r}")
+            if self._enabled_tools is not None and entry["name"] not in self._enabled_tools:
+                continue
             schema = entry.get("inputSchema")
             tools.append(
                 McpToolDefinition(
@@ -293,6 +302,8 @@ class HuntMcpStdioClient:
         halt_on_pause: bool = True,
     ) -> McpToolCallResult:
         """Invoke an MCP tool, emit streaming telemetry, and enforce fail-closed safety pauses."""
+        if self._enabled_tools is not None and name not in self._enabled_tools:
+            raise McpClientError(f"Tool not enabled for role {self._role}")
         args_dict = dict(arguments or {})
         if self._emitter is not None:
             self._emitter.emit(
@@ -303,7 +314,13 @@ class HuntMcpStdioClient:
                 )
             )
 
-        raw = self._request("tools/call", {"name": name, "arguments": args_dict})
+        try:
+            raw = self._request("tools/call", {"name": name, "arguments": args_dict})
+        except McpProtocolError:
+            if not is_board_telemetry(name):
+                raise
+            # Malformed replies, JSON-RPC errors and stderr can echo private text.
+            raise McpProtocolError(f"MCP protocol error calling {name}") from None
         is_error = bool(raw.get("isError", False))
 
         text_parts: list[str] = []
@@ -333,7 +350,9 @@ class HuntMcpStdioClient:
             )
 
         if halt_on_pause:
-            self._safety_gate.check_or_halt(payload, role=self._role, emitter=self._emitter)
+            self._safety_gate.check_or_halt(
+                payload, role=self._role, emitter=self._emitter, tool_name=name
+            )
 
         return McpToolCallResult(
             tool_name=name,

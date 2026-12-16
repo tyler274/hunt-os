@@ -20,7 +20,7 @@ fn main() -> ExitCode {
             println!("{output}");
             ExitCode::SUCCESS
         }
-        Ok(CommandOutcome::PolicyBlocked(message)) => {
+        Ok(CommandOutcome::PolicyBlocked(message) | CommandOutcome::ClaimDenied(message)) => {
             println!("{message}");
             ExitCode::from(2)
         }

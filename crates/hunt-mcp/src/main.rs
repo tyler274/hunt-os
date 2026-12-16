@@ -9,6 +9,7 @@ use hunt_mcp::McpServer;
 
 struct LaunchOptions {
     db_path: Option<PathBuf>,
+    board_path: Option<PathBuf>,
     fact_graph_path: Option<PathBuf>,
     show_help: bool,
 }
@@ -16,6 +17,7 @@ struct LaunchOptions {
 fn parse_cli(args: &[String]) -> Result<LaunchOptions, String> {
     let mut db_path: Option<PathBuf> = None;
     let mut fact_graph_path: Option<PathBuf> = None;
+    let mut board_path = None;
     let mut i = 0;
 
     while i < args.len() {
@@ -28,6 +30,13 @@ fn parse_cli(args: &[String]) -> Result<LaunchOptions, String> {
                 db_path = Some(PathBuf::from(val));
                 i += 1;
             }
+            "--board-db" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --board-db".to_owned())?;
+                board_path = Some(PathBuf::from(val));
+                i += 1;
+            }
             "--fact-graph" => {
                 let val = args
                     .get(i + 1)
@@ -38,6 +47,7 @@ fn parse_cli(args: &[String]) -> Result<LaunchOptions, String> {
             "-h" | "--help" => {
                 return Ok(LaunchOptions {
                     db_path: None,
+                    board_path: None,
                     fact_graph_path: None,
                     show_help: true,
                 });
@@ -49,6 +59,7 @@ fn parse_cli(args: &[String]) -> Result<LaunchOptions, String> {
 
     Ok(LaunchOptions {
         db_path,
+        board_path,
         fact_graph_path,
         show_help: false,
     })
@@ -60,18 +71,21 @@ fn main() -> ExitCode {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
-            eprintln!("Usage: hunt-mcp [--stdio] [--db <path|:memory:>] [--fact-graph <path>]");
+            eprintln!("Usage: hunt-mcp [--stdio] [--db <path|:memory:>] [--fact-graph <path>] [--board-db <path>]");
             return ExitCode::from(1);
         }
     };
 
     if opts.show_help {
-        println!("Usage: hunt-mcp [--stdio] [--db <path|:memory:>] [--fact-graph <path>]");
+        println!("Usage: hunt-mcp [--stdio] [--db <path|:memory:>] [--fact-graph <path>] [--board-db <path>]");
         return ExitCode::SUCCESS;
     }
 
-    let mut server = match McpServer::open(opts.db_path.as_deref(), opts.fact_graph_path.as_deref())
-    {
+    let mut server = match McpServer::open_with_board(
+        opts.db_path.as_deref(),
+        opts.fact_graph_path.as_deref(),
+        opts.board_path.as_deref(),
+    ) {
         Ok(server) => server,
         Err(err) => {
             eprintln!("error: {err}");

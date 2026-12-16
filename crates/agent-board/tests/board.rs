@@ -1,0 +1,213 @@
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+
+use agent_board::{
+    AgentId, BoardCommand, BoardError, BoardMessage, BoardReply, MessageKind, ResourceKey, Seq,
+    Topic,
+};
+use agent_board::{BoardStore, StoreError};
+
+struct BoardDir(PathBuf);
+
+impl BoardDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("hunt-board-{:x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn open(&self) -> BoardStore {
+        BoardStore::open(self.0.join("board.db")).unwrap()
+    }
+}
+
+impl Drop for BoardDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn id(name: &str) -> AgentId {
+    AgentId::parse(name).unwrap()
+}
+
+fn join(store: &BoardStore, name: &str) {
+    let cmd = BoardCommand::Join {
+        agent: id(name),
+        harness: "shell".into(),
+        role: "worker".into(),
+    };
+    assert!(matches!(
+        store.apply(cmd, 100).unwrap(),
+        BoardReply::Joined { .. }
+    ));
+}
+
+fn post(from: &str, to: Option<&str>, topic: &str, body: &str, key: Option<&str>) -> BoardCommand {
+    BoardCommand::Post {
+        from: id(from),
+        topic: Topic::parse(topic).unwrap(),
+        to: to.map(id),
+        kind: MessageKind::Note,
+        body: body.into(),
+        dedupe_key: key.map(String::from),
+    }
+}
+
+fn send(store: &BoardStore, cmd: BoardCommand) -> Seq {
+    let BoardReply::Posted { seq } = store.apply(cmd, 101).unwrap() else {
+        panic!("expected posted sequence")
+    };
+    seq
+}
+
+fn read(ack_through: Option<Seq>, topic: Option<&str>) -> BoardCommand {
+    BoardCommand::Read {
+        agent: id("reader"),
+        ack_through,
+        topic: topic.map(|t| Topic::parse(t).unwrap()),
+        limit: 50,
+    }
+}
+
+fn inbox(store: &BoardStore, cmd: BoardCommand) -> Vec<BoardMessage> {
+    let BoardReply::Messages { messages, .. } = store.apply(cmd, 102).unwrap() else {
+        panic!("expected inbox")
+    };
+    messages
+}
+
+#[test]
+fn inbox_is_private_ordered_and_redelivered_until_acknowledged() {
+    let dir = BoardDir::new();
+    let writer = dir.open();
+    let reader = dir.open();
+    for name in ["writer", "reader", "other"] {
+        join(&writer, name);
+    }
+    let first = send(&writer, post("writer", None, "work", "task-1", None));
+    send(&writer, post("reader", None, "work", "own post", None));
+    send(
+        &writer,
+        post("writer", Some("other"), "work", "private", None),
+    );
+    let last = send(
+        &writer,
+        post("writer", Some("reader"), "review", "ready", None),
+    );
+    let messages = inbox(&reader, read(None, None));
+    assert_eq!(
+        messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [first, last]
+    );
+    assert_eq!(messages[0].body, "task-1");
+    assert_eq!(messages[1].to, Some(id("reader")));
+    drop(reader);
+    drop(writer);
+
+    let reopened = dir.open();
+    assert_eq!(inbox(&reopened, read(None, None)), messages);
+    assert_eq!(inbox(&reopened, read(Some(first), None)), messages[1..]);
+    assert!(inbox(&reopened, read(Some(last), None)).is_empty());
+    join(&reopened, "reader");
+    assert!(inbox(&reopened, read(Some(first), None)).is_empty());
+}
+
+#[test]
+fn topic_preview_cannot_skip_unread_messages() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "writer");
+    join(&store, "reader");
+    send(&store, post("writer", None, "work", "first", None));
+    let last = send(&store, post("writer", None, "review", "second", None));
+    let preview = inbox(&store, read(None, Some("review")));
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].seq, last);
+    assert!(matches!(
+        store.apply(read(Some(last), Some("review")), 102),
+        Err(StoreError::Board(BoardError::Invalid(_)))
+    ));
+    assert_eq!(inbox(&store, read(None, None)).len(), 2);
+    // The next page size must not invalidate the previous page's acknowledgment.
+    let mut next = read(Some(last), None);
+    if let BoardCommand::Read { limit, .. } = &mut next {
+        *limit = 1;
+    }
+    assert!(inbox(&store, next).is_empty());
+}
+
+#[test]
+fn retries_are_deduplicated_per_sender_across_handles() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    let other = dir.open();
+    for name in ["writer", "other", "reader"] {
+        join(&store, name);
+    }
+    let cmd = post("writer", None, "work", "ready", Some("task-1"));
+    let first = send(&store, cmd.clone());
+    assert_eq!(send(&other, cmd), first);
+    assert!(matches!(
+        store.apply(post("writer", None, "work", "changed", Some("task-1")), 101),
+        Err(StoreError::Board(BoardError::DedupeConflict))
+    ));
+    let second = send(&other, post("other", None, "work", "ready", Some("task-1")));
+    assert!(second > first);
+    assert_eq!(inbox(&store, read(None, None)).len(), 2);
+}
+
+fn keys(resources: &[&str]) -> Vec<ResourceKey> {
+    resources
+        .iter()
+        .map(|key| ResourceKey::parse(key).unwrap())
+        .collect()
+}
+
+fn claim(name: &str, resources: &[&str]) -> BoardCommand {
+    BoardCommand::Claim {
+        agent: id(name),
+        resources: keys(resources),
+        ttl_secs: 60,
+        note: "editing".into(),
+    }
+}
+
+#[test]
+fn denied_batch_leaves_free_keys_unclaimed_and_renewal_extends_expiry() {
+    let dir = BoardDir::new();
+    let owner = dir.open();
+    let contender = dir.open();
+    join(&owner, "a");
+    join(&contender, "b");
+    let held = "crate:hunt-store";
+    let free = "crate:hunt-cli";
+    for now in [100, 120] {
+        assert!(
+            matches!(owner.apply(claim("a", &[held]), now).unwrap(), BoardReply::Claimed { claims } if claims.len() == 1 && claims[0].expires_at == now + 60)
+        );
+    }
+    assert!(
+        matches!(contender.apply(claim("b", &[free, held]), 160).unwrap(), BoardReply::ClaimDenied { held } if held.len() == 1 && held[0].agent == id("a"))
+    );
+    assert!(
+        matches!(owner.apply(BoardCommand::Status, 160).unwrap(), BoardReply::Status { claims, .. } if claims.len() == 1 && claims[0].resource.as_str() == held)
+    );
+    assert!(
+        matches!(contender.apply(BoardCommand::Status, 180).unwrap(), BoardReply::Status { claims, .. } if claims.is_empty())
+    );
+    assert!(
+        matches!(contender.apply(claim("b", &[held, free]), 180).unwrap(), BoardReply::Claimed { claims } if claims.len() == 2)
+    );
+    for (name, count) in [("a", 0), ("b", 2), ("b", 0)] {
+        let release = BoardCommand::Release {
+            agent: id(name),
+            resources: keys(&[held, free]),
+        };
+        assert_eq!(
+            owner.apply(release, 181).unwrap(),
+            BoardReply::Released { count }
+        );
+    }
+}

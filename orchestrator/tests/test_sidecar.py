@@ -11,6 +11,10 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
+
+from hunt_orchestrator.config import ALL_DECLARED_MCP_TOOLS
+from hunt_orchestrator.mcp_client import McpProtocolError
 
 from hunt_orchestrator import (
     EventStreamEmitter,
@@ -388,6 +392,35 @@ class HuntMcpStdioClientTests(unittest.TestCase):
             ],
         )
 
+    def test_board_telemetry_omits_private_inputs_results_and_errors(self) -> None:
+        private = "private-board-canary"
+        buf = io.StringIO()
+        emitter = EventStreamEmitter(stream=buf)
+        client = HuntMcpStdioClient.from_db(emitter=emitter)
+        raw = {"content": [{"type": "text", "text": private}], "isError": True}
+        with patch.object(client, "_request", return_value=raw):
+            result = client.call_tool("board_post", {"body": private, "topic": private})
+            self.assertTrue(result.is_error)
+            self.assertEqual(result.text, private)
+        with patch.object(client, "_request", side_effect=McpProtocolError(private)):
+            with self.assertRaises(McpProtocolError) as error:
+                client.call_tool("board_status")
+            self.assertNotIn(private, str(error.exception))
+        response = _FakeSdkResponse(
+            thoughts=[private], usage={}, final_text="done",
+            tool_calls=[
+                _FakeToolCall("board_read", {}, {"messages": [{"body": private}]}),
+                _FakeToolCall("mcp__hunt_mcp__board_claim", {"note": private},
+                              {"status": "paused", "message": private, "action_required": private}, False),
+            ],
+        )
+        with self.assertRaises(SafetyPauseHalted) as pause:
+            asyncio.run(stream_sdk_response(response, role="test", emitter=emitter))
+        self.assertNotIn(private, str(pause.exception))
+        self.assertNotIn(private, buf.getvalue())
+        self.assertNotIn(private, repr(emitter.events))
+        self.assertIn("board_read", buf.getvalue())
+
     def test_live_rust_hunt_mcp_binary_when_env_set(self) -> None:
         hunt_mcp_bin = os.environ.get("HUNT_MCP_BIN")
         if not hunt_mcp_bin:
@@ -400,14 +433,32 @@ class HuntMcpStdioClientTests(unittest.TestCase):
             with HuntMcpStdioClient.from_db(
                 db_path=db_path,
                 binary=hunt_mcp_bin,
+                board_db_path=os.path.join(tmp_dir, "board.db"),
                 role="hunt_safe_drafting",
                 emitter=emitter,
             ) as client:
                 self.assertEqual(client.ping(), {})
                 tools = client.list_tools()
                 tool_names = [t.name for t in tools]
-                self.assertEqual(len(tool_names), 18)
+                self.assertEqual(len(tool_names), 24)
+                self.assertCountEqual(tool_names, ALL_DECLARED_MCP_TOOLS)
                 self.assertTrue(all(name.isidentifier() for name in tool_names))
+
+                for agent in ("sender", "reader"):
+                    self.assertTrue(client.call_tool("board_join", {
+                        "agent": agent, "harness": "python", "role": "test",
+                    }).ok)
+                private = "local-only-message"
+                self.assertTrue(client.call_tool("board_post", {
+                    "from": "sender", "topic": "test", "body": private,
+                }).ok)
+                messages = client.call_tool("board_read", {"agent": "reader"})
+                self.assertEqual(messages.payload["messages"][0]["body"], private)
+                claim = {"agent": "reader", "resources": ["task:test"]}
+                self.assertTrue(client.call_tool("board_claim", {**claim, "note": private}).ok)
+                self.assertEqual(client.call_tool("board_status").payload["claims"][0]["note"], private)
+                self.assertTrue(client.call_tool("board_release", claim).ok)
+                self.assertNotIn(private, buf.getvalue())
 
                 sample_opp = {
                     "id": "nvidia-jr2029015",
