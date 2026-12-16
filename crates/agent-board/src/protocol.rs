@@ -96,11 +96,14 @@ fn default_ttl() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardCommand {
+    /// Register or refresh an identity without resetting its inbox cursor.
     Join {
         agent: AgentId,
         harness: String,
         role: String,
     },
+    /// Send up to 8192 bytes to a registered recipient, or broadcast with `to: None`.
+    /// A deduplication key is unique per sender.
     Post {
         from: AgentId,
         topic: Topic,
@@ -110,6 +113,8 @@ pub enum BoardCommand {
         body: String,
         dedupe_key: Option<String>,
     },
+    /// Read up to 200 messages after optionally acknowledging a visible sequence.
+    /// A topic filter cannot be combined with an acknowledgment.
     Read {
         agent: AgentId,
         ack_through: Option<Seq>,
@@ -117,6 +122,7 @@ pub enum BoardCommand {
         #[serde(default = "default_limit")]
         limit: u16,
     },
+    /// Acquire or renew all requested keys for 1–14,400 seconds, or acquire none.
     Claim {
         agent: AgentId,
         resources: Vec<ResourceKey>,
@@ -125,10 +131,12 @@ pub enum BoardCommand {
         #[serde(default)]
         note: String,
     },
+    /// Release only keys held by this agent.
     Release {
         agent: AgentId,
         resources: Vec<ResourceKey>,
     },
+    /// List registered agents and unexpired leases without reading any inbox.
     Status,
 }
 

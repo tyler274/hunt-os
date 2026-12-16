@@ -1,0 +1,27 @@
+[package]
+name = "agent-board-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = ["crates-io"]
+description = "Set up a local agent board in a Cargo project and coordinate workers from the terminal"
+repository = "https://github.com/tyler274/hunt-os"
+readme = "README.md"
+include = ["src/**", "tests/**", "README.md", "Cargo.toml"]
+categories = ["command-line-utilities", "concurrency"]
+keywords = ["agents", "coordination", "sqlite", "cli"]
+
+[[bin]]
+name = "agent-board"
+path = "src/main.rs"
+
+[dependencies]
+agent-board = { version = "0.1.0", path = "../agent-board" }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
+
+[lints]
+workspace = true

@@ -34,6 +34,8 @@ pub enum StoreError {
 }
 use entities::{agent, claim, message};
 
+/// Resolve an explicit path, `HUNT_BOARD_DB`, or the default `~/.hunt-os/board.db`.
+/// Without a home directory the default is relative to the working directory.
 pub fn board_db_path(explicit: Option<PathBuf>) -> PathBuf {
     explicit
         .or_else(|| {
@@ -48,6 +50,7 @@ pub fn board_db_path(explicit: Option<PathBuf>) -> PathBuf {
         })
 }
 
+/// Synchronous handle to a persistent local board. Open one per cooperating process.
 #[derive(Debug)]
 pub struct BoardStore {
     db: DatabaseConnection,
@@ -55,6 +58,8 @@ pub struct BoardStore {
 }
 
 impl BoardStore {
+    /// Open or create a dedicated SQLite file and apply the board schema.
+    /// Use the same path for peers; do not share the file with an application database.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let opts = file_options(path.as_ref())?;
         let rt = StoreRuntime::new()?;
@@ -93,6 +98,8 @@ impl BoardStore {
         Ok(Self { db, rt })
     }
 
+    /// Validate and execute one command atomically using the system clock.
+    /// Contention returns [`BoardReply::ClaimDenied`], not a storage error.
     pub fn execute(&self, cmd: BoardCommand) -> Result<BoardReply, StoreError> {
         self.run(cmd, || {
             SystemTime::now()
@@ -103,6 +110,8 @@ impl BoardStore {
         })
     }
 
+    /// Execute at a supplied Unix timestamp in seconds for deterministic tests.
+    /// Prefer [`Self::execute`] for live boards so peers agree on lease expiry.
     pub fn apply(&self, cmd: BoardCommand, now: i64) -> Result<BoardReply, StoreError> {
         self.run(cmd, || Ok(now))
     }

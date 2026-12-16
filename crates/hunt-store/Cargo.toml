@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-local-sqlite = { path = "../local-sqlite" }
+local-sqlite = { package = "agent-board-sqlite", path = "../local-sqlite" }
 aes-gcm.workspace = true
 base64.workspace = true
 getrandom.workspace = true

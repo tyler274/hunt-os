@@ -10,6 +10,7 @@ name = "hunt"
 path = "src/main.rs"
 
 [dependencies]
+agent-board-cli = { path = "../agent-board-cli" }
 agent-board = { path = "../agent-board" }
 hunt-ats = { workspace = true }
 hunt-desktop = { workspace = true }
