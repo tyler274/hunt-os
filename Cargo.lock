@@ -2024,6 +2024,7 @@ dependencies = [
  "hunt-comms",
  "hunt-desktop",
  "hunt-domain",
+ "hunt-mcp",
  "hunt-search",
  "hunt-store",
  "serde_json",

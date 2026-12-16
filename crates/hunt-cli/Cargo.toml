@@ -20,5 +20,8 @@ serde_json = { workspace = true }
 tempfile = { version = "3", default-features = false }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+hunt-mcp.workspace = true
+
 [lints]
 workspace = true
