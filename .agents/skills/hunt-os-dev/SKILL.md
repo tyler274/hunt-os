@@ -16,6 +16,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 - `crates/hunt-search` — Standalone `#![forbid(unsafe_code)]`, `wasm32`-compatible Hybrid BM25 + L2-validated `DenseVector` + `RRF-60` search crate powering `GET /api/search` and the Global `⌘K` palette.
 - `crates/hunt-mcp` — Typed MCP tool server integrating HuntOS state into the Google Antigravity SDK and external agent harnesses.
 - `crates/hunt-cli` — Binary entrypoint (`hunt`), Axum HTTP server (`src/server.rs`), `--demo` synthetic seed (`src/demo.rs`), Prep Studio / Career Guide harness (`src/prep_guide.rs`), and end-to-end integration tests (`tests/cli_e2e.rs`).
+- `crates/hunt-cli/src/studio.rs` — Resume Studio keyword ranking and sandboxed Tectonic compilation. Verify the one-page gate, private output directory and same-origin preview together.
 - `apps/tauri/src-tauri/` — Native cross-platform desktop/mobile IPC host and supervised sidecar launcher.
 - `apps/ui/static/` — Responsive web/PWA/TV UI (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`) verified by `node scripts/check-ui-static.mjs`.
 - `orchestrator/` — Python orchestration modules (`apply_runner.py`, `bitwarden.py`, `career_guide.py`, `swarm_chat.py`, `comms_bridge.py`) and offline unit tests (`orchestrator/tests/`).
@@ -59,7 +60,6 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 
 - Linear project **`P-TYL-14`** tracks milestones **`M1`–`M5`**. While the workspace is at the free-tier 250-issue limit, keep **`P-TYL-14` Project Status Updates** current (or create issues/subtickets once quota is freed).
 - Next queued feature milestones (develop in isolated git worktrees/branches off `main` and merge via green PRs):
-  1. **Tectonic LaTeX Resume Studio & Live PDF Preview** — `pkgs.tectonic` in `flake.nix`, 1-page ATS gate, JD tailoring (`POST /api/resumes/tailor`, `POST /api/resumes/compile`, same-origin `GET /api/resumes/pdf/<name>.pdf` with `frame-src 'self'; object-src 'self'`).
-  2. **Multi-Provider LLM Hub + Orca & Hermes Orchestration (`Migration 000005`)** — Antigravity SDK / Gemini + BYOK/OAuth/CLI for DeepSeek, GLM, OpenRouter, GPT/Codex, Claude/Claude Code, Local, plus `hunt integrate orca|hermes` MCP/skill manifests (zero plaintext secrets in SQLite).
-  3. **Unified 1Password (`op`) + Bitwarden (`bw`) Vaults & Direct Email/Calendar Control Plane (`Migration 000006`)** — `OnePasswordVault` + `BitwardenVault`, `calendar_event` conflict detection, RFC 5545 `GET /api/calendar/export.ics`, approval-gated `gcalendar`/`gmail` sync.
-  4. **Indeed Integration** — URL/RSS/JSON/email-alert parser, search URL builder, `POST /api/integrations/indeed/import`, and fail-closed `IndeedAdapter` (never bypasses Cloudflare/CAPTCHA).
+  1. **Multi-Provider LLM Hub + Orca & Hermes Orchestration (`Migration 000005`)** — Antigravity SDK / Gemini + BYOK/OAuth/CLI for DeepSeek, GLM, OpenRouter, GPT/Codex, Claude/Claude Code, Local, plus `hunt integrate orca|hermes` MCP/skill manifests (zero plaintext secrets in SQLite).
+  2. **Unified 1Password (`op`) + Bitwarden (`bw`) Vaults & Direct Email/Calendar Control Plane (`Migration 000006`)** — `OnePasswordVault` + `BitwardenVault`, `calendar_event` conflict detection, RFC 5545 `GET /api/calendar/export.ics`, approval-gated `gcalendar`/`gmail` sync.
+  3. **Indeed Integration** — URL/RSS/JSON/email-alert parser, search URL builder, `POST /api/integrations/indeed/import`, and fail-closed `IndeedAdapter` (never bypasses Cloudflare/CAPTCHA).

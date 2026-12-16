@@ -2,6 +2,15 @@
 
 HuntOS is a local-first, Rust-core job search operating system paired with a typed MCP tool boundary and a Python Antigravity SDK agent sidecar.
 
+## Repository skills
+
+Use [hunt-os-dev](.agents/skills/hunt-os-dev/SKILL.md) for the engineering and verification workflow. Choose the task-specific skill by the requested outcome:
+
+- [Code review](.agents/skills/hunt-os-code-review/SKILL.md): inspect a diff or recheck a fix against the exact revision.
+- [PR writing](.agents/skills/hunt-os-pr-writing/SKILL.md): turn the branch diff and test evidence into a pull request.
+- [Linear ticket writing](.agents/skills/hunt-os-linear-ticket-writing/SKILL.md): scope an issue and define observable acceptance criteria.
+- [Linear ticket implementation](.agents/skills/hunt-os-linear-ticket-implementation/SKILL.md): implement an existing issue and report evidence for each criterion.
+
 ## Architecture boundaries
 
 - **`crates/hunt-domain`**: Pure, WASM-safe domain core owning typed identifiers, lifecycle statuses, rolling application caps, recruiter locks, and policy violations. Never depends on I/O, storage backends, browser automation, or UI frameworks.
