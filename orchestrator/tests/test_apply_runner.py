@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -372,6 +373,49 @@ class ApplyRunnerTests(unittest.TestCase):
         self.assertEqual(ans_row["hit_count"], 3)
         opp_row = self._query_one("SELECT status FROM opportunities WHERE id = ?", ("opp-acme-gh",))
         self.assertEqual(opp_row["status"], "queued")
+
+    @unittest.skipUnless(os.environ.get("HUNT_OS_SHELL_PROFILE") == "apply", "requires nix develop .#apply")
+    def test_chromium_stops_before_actions_on_late_challenge(self) -> None:
+        driver = ar.PlaywrightBrowserDriver(headless=True)
+        self.addCleanup(driver.close)
+        page = driver.goto("data:text/html,<input id=test required><button type=submit>Apply</button>")
+        field = page.fields[0]
+        driver.fill_field(field, "sample")
+        driver._page.evaluate("""() => {
+            document.body.append(document.createTextNode('x'.repeat(20000)));
+            const widget = document.createElement('div');
+            widget.className = 'cf-turnstile';
+            document.body.append(widget);
+        }""")
+        with self.assertRaises(ar.HumanVerificationRequired):
+            driver.fill_field(field, "changed")
+        with self.assertRaises(ar.HumanVerificationRequired):
+            driver.submit_form(None)
+        self.assertEqual(driver._page.locator("#test").input_value(), "sample")
+
+    def test_challenge_during_fill_pauses_without_submitting(self) -> None:
+        class ChallengedDriver(_FakeBrowserDriver):
+            def fill_field(self, field: ar.FormField, value: str) -> None:
+                raise ar.HumanVerificationRequired("Human verification required")
+
+        url = "https://job-boards.greenhouse.io/acmesystems/jobs/9001"
+        _insert_run_and_item(
+            self.db_path, run_id="late", item_id="late-item", opportunity_id="opp-acme-gh",
+            ats="greenhouse", apply_url=url,
+        )
+        driver = ChallengedDriver(initial_page=ar.PageSnapshot(url=url, fields=_standard_gh_fields()))
+        out = io.StringIO()
+        rc = ar.main(
+            ["--db", str(self.db_path), "--run-id", "late", "--mode", "submit_verified",
+             "--profile", str(self.profile_path), "--resume-dir", str(self.resume_dir)],
+            stdout=out, driver_factory=lambda: driver,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(driver.submitted_count, 0)
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertTrue(any(event["event"] == "item_paused" and event["status"] == "bot_check" for event in events))
+        self.assertEqual(events[-1]["paused"], 1)
+        self.assertEqual(events[-1]["confirmed"], 0)
 
     def test_bot_check_halts_fail_closed_and_never_submits(self) -> None:
         _insert_run_and_item(

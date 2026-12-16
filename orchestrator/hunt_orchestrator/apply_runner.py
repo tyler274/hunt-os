@@ -75,6 +75,10 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _SECURITY_CODE_RE = re.compile(r"^[A-Za-z0-9]{6,12}$")
 
 _BOT_CHECK_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("recaptcha.net/recaptcha", "reCAPTCHA detected"),
+    ("recaptcha/enterprise", "reCAPTCHA Enterprise detected"),
+    ("captcha-delivery.com", "CAPTCHA challenge detected"),
+    ("just a moment...\nsecurity check", "Security check detected"),
     ("g-recaptcha", "reCAPTCHA widget detected"),
     ("google.com/recaptcha", "reCAPTCHA iframe detected"),
     ("recaptcha/api", "reCAPTCHA script detected"),
@@ -949,6 +953,10 @@ def resolve_adapter(ats_name: str, apply_url: str) -> BaseAtsAdapter | None:
     return None
 
 
+class HumanVerificationRequired(ApplyRunnerError):
+    """A challenge appeared after the initial page snapshot."""
+
+
 class PlaywrightBrowserDriver:
     """Lazy Playwright sync_api driver used only during live browser runs."""
 
@@ -970,7 +978,13 @@ class PlaywrightBrowserDriver:
         self._page.goto(url, wait_until="domcontentloaded")
         return self._snapshot()
 
+    def _check_before_action(self) -> None:
+        reason = BaseAtsAdapter().detect_bot_check(self._page_signals())
+        if reason:
+            raise HumanVerificationRequired(reason)
+
     def fill_field(self, field: FormField, value: str) -> None:
+        self._check_before_action()
         locator = self._page.locator(field.selector).first
         if field.field_type == "select":
             locator.select_option(label=value)
@@ -980,16 +994,20 @@ class PlaywrightBrowserDriver:
             locator.fill(value)
 
     def attach_file(self, field: FormField, file_path: Path) -> None:
+        self._check_before_action()
         self._page.locator(field.selector).first.set_input_files(str(file_path))
 
     def enter_security_code(self, selector: str, code: str) -> PageSnapshot:
+        self._check_before_action()
         self._page.locator(selector).first.fill(code)
+        self._check_before_action()
         self._page.keyboard.press("Enter")
         self._page.wait_for_timeout(1200)
         return self._snapshot()
 
     def submit_form(self, submit_selector: str | None) -> PageSnapshot:
         sel = submit_selector or "button[type='submit'], input[type='submit']"
+        self._check_before_action()
         self._page.locator(sel).first.click()
         self._page.wait_for_timeout(1500)
         return self._snapshot()
@@ -1003,10 +1021,16 @@ class PlaywrightBrowserDriver:
             finally:
                 self._pw.stop()
 
+    def _page_signals(self) -> PageSnapshot:
+        return PageSnapshot(
+            url=self._page.url,
+            title=self._page.title(),
+            body_text=self._page.locator("body").inner_text(),
+            html_snippet=self._page.content(),
+        )
+
     def _snapshot(self) -> PageSnapshot:
-        title = self._page.title()
-        body_text = self._page.locator("body").inner_text()
-        html_snippet = self._page.content()[:16_384]
+        signals = self._page_signals()
         raw_fields = self._page.evaluate(
             """() => {
                 const nodes = Array.from(document.querySelectorAll('input, textarea, select'));
@@ -1062,10 +1086,10 @@ class PlaywrightBrowserDriver:
             None,
         )
         return PageSnapshot(
-            url=self._page.url,
-            title=title,
-            body_text=body_text,
-            html_snippet=html_snippet,
+            url=signals.url,
+            title=signals.title,
+            body_text=signals.body_text,
+            html_snippet=signals.html_snippet,
             fields=fields,
             security_code_selector=code_sel,
         )
@@ -1517,14 +1541,25 @@ class ApplyOrchestrator:
                         else PlaywrightBrowserDriver()
                     )
 
-                outcome_status = self._process_with_browser(
-                    run_id=run_id,
-                    item=item,
-                    adapter=adapter,
-                    driver=driver,
-                    matcher=matcher,
-                    resume_path=resume_path,
-                )
+                try:
+                    outcome_status = self._process_with_browser(
+                        run_id=run_id,
+                        item=item,
+                        adapter=adapter,
+                        driver=driver,
+                        matcher=matcher,
+                        resume_path=resume_path,
+                    )
+                except HumanVerificationRequired as exc:
+                    outcome_status = ItemStatus.BOT_CHECK
+                    reason = redact_pii(str(exc), self._profile)
+                    self._repo.update_item(
+                        item.id, status=outcome_status, last_message=reason, clear_provided_code=True
+                    )
+                    self._emit(
+                        "item_paused", run_id, item_id=item.id, opportunity_id=item.opportunity_id,
+                        status=outcome_status.value, reason=reason,
+                    )
                 if outcome_status == ItemStatus.CONFIRMED:
                     confirmed += 1
                 elif outcome_status == ItemStatus.FAILED:

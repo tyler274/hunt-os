@@ -34,7 +34,6 @@
             rustToolchain
             clang
             lld
-            python3
             cargo-deny
             wasm-bindgen-cli
             binaryen
@@ -46,7 +45,7 @@
           mkShellWithProfile = profile: extraPackages: shellHook:
             pkgs.mkShell {
               name = "hunt-os-${profile}";
-              packages = basePackages ++ extraPackages;
+              packages = basePackages ++ extraPackages ++ pkgs.lib.optional (profile != "apply") pkgs.python3;
               HUNT_OS_DEV_SHELL = "1";
               HUNT_OS_SHELL_PROFILE = profile;
               inherit shellHook;
@@ -71,6 +70,11 @@
         {
           default = mkShellWithProfile "default" [ ] "";
           agent = mkShellWithProfile "agent" [ ] "";
+          apply = mkShellWithProfile "apply" [
+            (pkgs.python3.withPackages (ps: [ ps.playwright ]))
+          ] ''
+            export PLAYWRIGHT_BROWSERS_PATH="${pkgs.playwright-driver.browsers}"
+          '';
           # glib-networking ships no setup hook, so the desktop shell has to
           # put its GIO module and the CA bundle on the command path itself.
           desktop = mkShellWithProfile "desktop" desktopPackages ''
