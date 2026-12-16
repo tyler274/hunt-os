@@ -1263,6 +1263,44 @@ td.col-action { text-align: right; white-space: nowrap; }
 /* Resumes & 1-Page Hard Gate */
 .resumes-card { display: flex; flex-direction: column; gap: 12px; }
 
+#resume-studio {
+  container-type: inline-size;
+  margin-block: 1rem;
+  padding-block: 1rem;
+  border-block: 1px solid var(--border);
+}
+.studio-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.studio-inputs, .studio-preview {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  min-width: 0;
+}
+#resume-studio .btn { min-height: 44px; position: relative; }
+#studio-file { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+#resume-studio label:focus-within { outline: 2px solid var(--text); }
+#resume-studio textarea, #studio-pdf {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: .6rem;
+  font: inherit;
+  padding: .75rem;
+  resize: vertical;
+}
+#resume-studio #studio-latex { flex: 1; font-family: monospace; min-height: 22rem; }
+#studio-pdf { flex: 1; min-height: 55vh; }
+#studio-status { overflow-wrap: anywhere; }
+@container (max-width: 48rem) {
+  .studio-panes { grid-template-columns: minmax(0, 1fr); }
+}
+
 .resumes-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));

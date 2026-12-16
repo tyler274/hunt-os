@@ -5239,6 +5239,79 @@
     } catch (_) {}
   }
 
+  function bindResumeStudio() {
+    const source = $('studio-latex');
+    const jd = $('studio-jd');
+    const status = $('studio-status');
+    const preview = $('studio-pdf');
+    const open = $('studio-open');
+    const compile = $('studio-compile');
+    const tailor = $('studio-tailor');
+    function invalidate() {
+      preview.classList.add('hidden');
+      preview.removeAttribute('src');
+      open.classList.add('hidden');
+      open.removeAttribute('href');
+      status.textContent = 'Compile to preview this draft.';
+    }
+    source.addEventListener('input', invalidate);
+    $('studio-file').addEventListener('change', async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        source.value = await file.text();
+        invalidate();
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    });
+    async function run(action) {
+      if (state.mode !== 'local_live' || state.demoInfo?.demo) return;
+      const latex = source.value;
+      const description = jd.value;
+      const matching = action === 'tailor';
+      if (matching && !description.trim()) {
+        status.textContent = 'Enter a job description first.';
+        jd.focus();
+        return;
+      }
+      invalidate();
+      compile.disabled = tailor.disabled = true;
+      status.textContent = matching ? 'Matching existing bullets…' : 'Compiling and checking the PDF…';
+      try {
+        const resp = await fetch(`/api/resumes/${action}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(matching ? { latex, jd: description } : { latex }),
+        });
+        const result = await resp.json();
+        if (!resp.ok) throw new Error(result.error || 'Could not process this draft.');
+        if (source.value !== latex || (matching && jd.value !== description)) {
+          invalidate();
+          return;
+        }
+        if (matching) {
+          source.value = result.latex;
+          status.textContent = result.matches.length
+            ? `Matched ${result.matches.join(', ')}. Review the order and compile.`
+            : 'No matches. Use one line per item in an itemize list.';
+          return;
+        }
+        const url = `/api/resumes/pdf/${encodeURIComponent(result.filename)}`;
+        preview.src = open.href = url;
+        preview.classList.remove('hidden');
+        open.classList.remove('hidden');
+        status.textContent = `Passed the one-page gate. SHA-256 ${result.sha256}`;
+        await fetchLiveResumes();
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        compile.disabled = tailor.disabled = false;
+      }
+    }
+    compile.addEventListener('click', () => run('compile'));
+    tailor.addEventListener('click', () => run('tailor'));
+  }
+
   async function verifyResumeGate(resume, btn) {
     if (state.mode !== 'local_live' || !resume || !resume.filename) return;
     if (btn) {
@@ -6902,6 +6975,7 @@
   function renderResumesView() {
     const isLive = state.mode === 'local_live';
     const isDemo = Boolean(state.demoInfo && state.demoInfo.demo);
+    $('resume-studio').classList.toggle('hidden', !isLive || isDemo || state.liveResumesMode === 'demo');
     const modePill = $('resumes-mode-pill');
     const refreshBtn = $('resumes-refresh-btn');
     const staticNote = $('resumes-static-note');
@@ -8408,6 +8482,7 @@
       submitDraftReply();
     });
 
+    bindResumeStudio();
     $('resumes-refresh-btn').addEventListener('click', fetchLiveResumes);
 
     $('prep-opportunity-select').addEventListener('change', (e) => {

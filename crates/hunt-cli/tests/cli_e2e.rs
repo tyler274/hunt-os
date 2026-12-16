@@ -304,6 +304,54 @@ fn hunt_cli_import_stats_contracts_policy_and_publish_end_to_end() {
 }
 
 #[test]
+fn resume_studio_matches_cli_and_rejects_cross_origin_or_unsafe_requests() {
+    let tmp = TempDirGuard::new("hunt-studio");
+    let server =
+        start_local_server(LocalServerConfig::new(tmp.path.join("hunt.db"), None, 0)).unwrap();
+    let addr = server.addr();
+    let source = "\\begin{itemize} \\itemsep -2pt\n\\item Python\n\\item Rust\n\\end{itemize}";
+    let body = serde_json::json!({"latex": source, "jd": "Rust Java"}).to_string();
+    let request = format!("POST /api/resumes/tailor HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let (status, response) = tcp_http_request(addr, &request);
+    assert_eq!(status, 200);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(json["matches"], serde_json::json!(["rust"]));
+    let tex = tmp.path.join("base.tex");
+    let jd = tmp.path.join("jd.txt");
+    fs::write(&tex, source).unwrap();
+    fs::write(&jd, "Rust Java").unwrap();
+    let cli = hunt_bin()
+        .args(["resume", "tailor"])
+        .arg(&tex)
+        .arg(&jd)
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert_eq!(
+        json["latex"],
+        String::from_utf8(cli.stdout).unwrap().trim_end()
+    );
+    assert_eq!(fs::read_to_string(&tex).unwrap(), source);
+    let existing = tmp.path.join("existing.pdf");
+    fs::write(&existing, b"original").unwrap();
+    let result = hunt_bin()
+        .args(["resume", "compile"])
+        .arg(&tex)
+        .arg(&existing)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read(&existing).unwrap(), b"original");
+    for invalid in [
+        request.replace(&format!("http://{addr}"), "https://external.invalid"),
+        request.replace("application/json", "text/plain"),
+        format!("GET /api/resumes/pdf/%2e%2e%2fsecret.pdf HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+    ] {
+        assert_eq!(tcp_http_request(addr, &invalid).0, 400);
+    }
+}
+
+#[test]
 fn hunt_cli_verify_resume_and_discover_reject_invalid_inputs_cleanly() {
     let tmp = TempDirGuard::new("hunt-cli-ats-err");
     let missing_pdf = tmp.path.join("does-not-exist.pdf");
