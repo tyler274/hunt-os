@@ -263,7 +263,9 @@ jobs:
           cache-on-failure: true
 
       - name: Run wasm32 Clippy (-D warnings)
-        run: cargo clippy -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          cargo clippy -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-ui --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p hunt-comms --no-default-features --target wasm32-unknown-unknown -- -D warnings
 
   rust-test-core:
     name: Rust tests (core library crates)

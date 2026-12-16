@@ -5,10 +5,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["store"]
+# SQLite-backed reconciliation and reply dispatch. Without it the crate keeps only the pure,
+# WASM-safe classifier, Gmail parser, matcher and receipt report.
+store = ["dep:hunt-ats", "dep:hunt-store"]
+
 [dependencies]
-hunt-ats.workspace = true
+hunt-ats = { workspace = true, optional = true }
 hunt-domain.workspace = true
-hunt-store.workspace = true
+hunt-store = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

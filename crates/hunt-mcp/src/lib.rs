@@ -246,6 +246,24 @@ fn canonical_tool_specs() -> Vec<McpToolSpec> {
             }),
         },
         McpToolSpec {
+            name: "reconcile_receipts",
+            description: "Read-only receipt report for one America/Phoenix campaign day: pairs submitted applications with ATS receipt emails from saved Gmail JSON and lists applications with no receipt, receipts with no application, and ambiguous receipts. Never needs Gmail credentials and never writes.",
+            capability: ToolCapability::ReadOnlyQuery,
+            requires_human_approval: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["account"],
+                "properties": {
+                    "account": { "type": "string", "description": "Mailbox the Gmail messages were read from." },
+                    "gmail_json_path": { "type": "string", "description": "Saved Gmail MCP, Gmail API or RawInboundMessage JSON file." },
+                    "gmail_json": { "description": "The same JSON inline, instead of gmail_json_path." },
+                    "ledger_path": { "type": "string", "description": "Tracker applications.json; defaults to the server's ledger." },
+                    "day": { "type": "string", "description": "Campaign day YYYY-MM-DD; defaults to today in America/Phoenix." }
+                },
+                "additionalProperties": false
+            }),
+        },
+        McpToolSpec {
             name: "get_interview_pack",
             description: "Fetch the persisted InterviewPack for an opportunity.",
             capability: ToolCapability::ReadOnlyQuery,
@@ -412,7 +430,7 @@ pub fn check_public_export_gate(record: &LedgerRecord) -> Result<(), PiiViolatio
 mod tests {
     use super::*;
 
-    const EXPECTED_READ_ONLY: [&str; 11] = [
+    const EXPECTED_READ_ONLY: [&str; 12] = [
         "list_opportunities",
         "get_opportunity",
         "check_company_policy",
@@ -423,6 +441,7 @@ mod tests {
         "get_fact_graph",
         "verify_resume_pdf",
         "list_inbox_events",
+        "reconcile_receipts",
         "get_interview_pack",
     ];
 
@@ -437,9 +456,9 @@ mod tests {
     ];
 
     #[test]
-    fn default_registry_contains_all_24_python_identifier_tools_with_exact_gates() {
+    fn default_registry_contains_all_25_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 24);
+        assert_eq!(registry.list().len(), 25);
 
         for name in [
             "board_join",

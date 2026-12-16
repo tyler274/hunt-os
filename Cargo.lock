@@ -2108,6 +2108,7 @@ version = "0.1.0"
 dependencies = [
  "agent-board",
  "hunt-ats",
+ "hunt-comms",
  "hunt-domain",
  "hunt-store",
  "serde",
