@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod events;
 pub mod facts;
 pub mod ids;

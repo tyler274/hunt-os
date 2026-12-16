@@ -1,0 +1,243 @@
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum BoardError {
+    #[error("invalid board field: {0}")]
+    Invalid(&'static str),
+    #[error("agent is not registered")]
+    UnknownAgent,
+    #[error("reply target not visible or not in this topic")]
+    InvalidReply,
+    #[error("dedupe key was already used for another message")]
+    DedupeConflict,
+}
+
+macro_rules! key {
+    ($name:ident, $max:literal, $extra:literal) => {
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String")]
+        pub struct $name(String);
+        impl $name {
+            pub fn parse(raw: impl AsRef<str>) -> Result<Self, BoardError> {
+                let raw = raw.as_ref();
+                if raw.is_empty()
+                    || raw.len() > $max
+                    || !raw.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || "._-".contains(c) || $extra.contains(c)
+                    })
+                {
+                    return Err(BoardError::Invalid(stringify!($name)));
+                }
+                Ok(Self(raw.to_owned()))
+            }
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = BoardError;
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::parse(value)
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+key!(AgentId, 64, "");
+key!(Topic, 128, ":/");
+key!(ResourceKey, 512, ":/");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct Seq(i64);
+impl Seq {
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+impl TryFrom<i64> for Seq {
+    type Error = BoardError;
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        if n > 0 {
+            Ok(Self(n))
+        } else {
+            Err(BoardError::Invalid("seq"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageKind {
+    #[default]
+    Note,
+    Request,
+    Reply {
+        to: Seq,
+    },
+}
+
+fn default_limit() -> u16 {
+    50
+}
+fn default_ttl() -> u32 {
+    900
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoardCommand {
+    Join {
+        agent: AgentId,
+        harness: String,
+        role: String,
+    },
+    Post {
+        from: AgentId,
+        topic: Topic,
+        to: Option<AgentId>,
+        #[serde(default)]
+        kind: MessageKind,
+        body: String,
+        dedupe_key: Option<String>,
+    },
+    Read {
+        agent: AgentId,
+        ack_through: Option<Seq>,
+        topic: Option<Topic>,
+        #[serde(default = "default_limit")]
+        limit: u16,
+    },
+    Claim {
+        agent: AgentId,
+        resources: Vec<ResourceKey>,
+        #[serde(default = "default_ttl")]
+        ttl_secs: u32,
+        #[serde(default)]
+        note: String,
+    },
+    Release {
+        agent: AgentId,
+        resources: Vec<ResourceKey>,
+    },
+    Status,
+}
+
+impl BoardCommand {
+    pub fn validate(&self) -> Result<(), BoardError> {
+        fn text(field: &'static str, value: &str, max: usize) -> Result<(), BoardError> {
+            if value.trim().is_empty() || value.len() > max {
+                return Err(BoardError::Invalid(field));
+            }
+            Ok(())
+        }
+        match self {
+            Self::Join { harness, role, .. } => {
+                text("harness", harness, 128)?;
+                text("role", role, 128)?;
+            }
+            Self::Post {
+                body, dedupe_key, ..
+            } => {
+                text("body", body, 8192)?;
+                if let Some(key) = dedupe_key {
+                    text("dedupe_key", key, 128)?;
+                }
+            }
+            Self::Read {
+                topic,
+                ack_through,
+                limit,
+                ..
+            } => {
+                if !(1..=200).contains(limit) {
+                    return Err(BoardError::Invalid("limit"));
+                }
+                if topic.is_some() && ack_through.is_some() {
+                    return Err(BoardError::Invalid("ack_through"));
+                }
+            }
+            Self::Claim { resources, .. } | Self::Release { resources, .. } => {
+                if !(1..=64).contains(&resources.len())
+                    || resources
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != resources.len()
+                {
+                    return Err(BoardError::Invalid("resources"));
+                }
+                if let Self::Claim { ttl_secs, note, .. } = self {
+                    if !(1..=14400).contains(ttl_secs) {
+                        return Err(BoardError::Invalid("ttl_secs"));
+                    }
+                    if note.len() > 512 {
+                        return Err(BoardError::Invalid("note"));
+                    }
+                }
+            }
+            Self::Status => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardAgent {
+    pub agent: AgentId,
+    pub harness: String,
+    pub role: String,
+    pub last_seen: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardClaim {
+    pub resource: ResourceKey,
+    pub agent: AgentId,
+    pub expires_at: i64,
+    pub note: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardMessage {
+    pub seq: Seq,
+    pub from: AgentId,
+    pub topic: Topic,
+    pub to: Option<AgentId>,
+    pub kind: MessageKind,
+    pub body: String,
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BoardReply {
+    Joined {
+        agents: Vec<BoardAgent>,
+        claims: Vec<BoardClaim>,
+    },
+    Posted {
+        seq: Seq,
+    },
+    Messages {
+        messages: Vec<BoardMessage>,
+        cursor: Option<Seq>,
+    },
+    Claimed {
+        claims: Vec<BoardClaim>,
+    },
+    ClaimDenied {
+        held: Vec<BoardClaim>,
+    },
+    Released {
+        count: u64,
+    },
+    Status {
+        agents: Vec<BoardAgent>,
+        claims: Vec<BoardClaim>,
+    },
+}
