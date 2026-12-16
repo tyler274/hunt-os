@@ -5715,7 +5715,8 @@ fn build_b2b_pitch_draft(lead: &B2bLead, custom_focus: Option<&str>) -> (String,
     (subject, body)
 }
 
-fn resolve_apply_profile_path(db_path: &Path) -> PathBuf {
+/// Local-only candidate profile JSON stored beside the database.
+pub(crate) fn resolve_apply_profile_path(db_path: &Path) -> PathBuf {
     db_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

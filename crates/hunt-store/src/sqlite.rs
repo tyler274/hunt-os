@@ -965,6 +965,24 @@ impl SqliteStore {
         Self::connect_with_options(file_options(path.as_ref())?)
     }
 
+    /// Opens an existing database for reads only: never creates the file, runs migrations or writes.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let db_path = path.as_ref().to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://hunt-os.db");
+        opts.max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |s| {
+                s.filename(&db_path)
+                    .read_only(true)
+                    .create_if_missing(false)
+                    .busy_timeout(Duration::from_secs(5))
+            });
+        let rt = StoreRuntime::new()?;
+        let db = rt.run(Database::connect(opts))?;
+        Ok(Self { db, rt })
+    }
+
     /// Opens an isolated in-memory SQLite store (ideal for tests and ephemeral workflows).
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let mut opts = ConnectOptions::new("sqlite::memory:");

@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use hunt_ats::{
     check_ashby_readiness, discover_opportunities, inspect_pdf_file, verify_one_page_resume,
-    AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport, ReadinessSummary, ReadinessTarget,
-    ResumeVerificationError, UreqTransport, WatchlistScanOutcome, WatchlistScanner,
-    WatchlistTarget, DEFAULT_ASHBY_REQUEST_INTERVAL,
+    AtsError, CandidateFacts, DiscoveryFilter, DiscoveryTarget, HttpTransport, ReadinessSummary,
+    ReadinessTarget, ResumeVerificationError, UreqTransport, WatchlistScanOutcome,
+    WatchlistScanner, WatchlistTarget, DEFAULT_ASHBY_REQUEST_INTERVAL,
 };
 use hunt_comms::render_interview_pack_markdown;
 use hunt_domain::{
@@ -28,8 +28,8 @@ use hunt_domain::{
     OpportunityKind,
 };
 use hunt_store::{
-    campaign_today, SqliteStore, StoreError, TrackerLedgerFile, UpsertDiscoveredPosting,
-    UpsertOutcome,
+    campaign_today, AnswerStatus, SqliteStore, StoreError, TrackerLedgerFile,
+    UpsertDiscoveredPosting, UpsertOutcome,
 };
 use thiserror::Error;
 
@@ -90,6 +90,12 @@ pub enum CliError {
     Studio(#[from] studio::StudioError),
     #[error("invalid tracker ledger {path}: {source}")]
     Ledger {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("invalid candidate profile {path}: {source}")]
+    Profile {
         path: PathBuf,
         #[source]
         source: serde_json::Error,
@@ -214,6 +220,9 @@ pub struct AshbyReadinessOptions {
     pub ledger_path: PathBuf,
     pub selection: AshbySelection,
     pub interval: Duration,
+    /// Store whose verified answers and sibling profile say which questions are answerable.
+    /// Without it, every question that needs a candidate fact is `needs_human`.
+    pub db_path: Option<PathBuf>,
 }
 
 /// Outcome of executing a CLI command, mapping cleanly to shell exit codes.
@@ -257,7 +266,7 @@ pub fn usage_text() -> &'static str {
   hunt board status
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
   Board replies are JSON; a denied claim exits 2.
-  hunt ashby-readiness --ledger <applications.json> [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
+  hunt ashby-readiness --ledger <applications.json> [--db <db_path>] [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
 "
 }
 
@@ -565,6 +574,7 @@ fn parse_publish_pages(args: &[String]) -> Result<Command, CliError> {
 
 fn parse_ashby_readiness(args: &[String]) -> Result<Command, CliError> {
     let mut ledger_path: Option<PathBuf> = None;
+    let mut db_path: Option<PathBuf> = None;
     let mut ids = Vec::new();
     let mut statuses = BTreeSet::new();
     let mut interval = DEFAULT_ASHBY_REQUEST_INTERVAL;
@@ -572,6 +582,7 @@ fn parse_ashby_readiness(args: &[String]) -> Result<Command, CliError> {
     while i < args.len() {
         match args[i].as_str() {
             "--ledger" => ledger_path = Some(next_flag_value(args, &mut i, "--ledger")?.into()),
+            "--db" => db_path = Some(next_flag_value(args, &mut i, "--db")?.into()),
             "--id" => ids.push(next_flag_value(args, &mut i, "--id")?),
             "--status" => {
                 let raw = next_flag_value(args, &mut i, "--status")?;
@@ -610,7 +621,39 @@ fn parse_ashby_readiness(args: &[String]) -> Result<Command, CliError> {
         ledger_path,
         selection,
         interval,
+        db_path,
     }))
+}
+
+/// Reads which question kinds the candidate can answer, opening the store read-only.
+fn load_candidate_facts(db_path: Option<&Path>) -> Result<CandidateFacts, CliError> {
+    let Some(db_path) = db_path else {
+        return Ok(CandidateFacts::default());
+    };
+    let store = SqliteStore::open_read_only(db_path)?;
+    let (verified, _) = store.list_candidate_answers(None, Some(AnswerStatus::Verified))?;
+    let profile_path = server::resolve_apply_profile_path(db_path);
+    let linkedin_url = match fs::read_to_string(&profile_path) {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|source| CliError::Profile {
+                path: profile_path.clone(),
+                source,
+            })?
+            .get("linkedin_url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CliError::ReadFile {
+                path: profile_path,
+                source,
+            })
+        }
+    };
+    Ok(CandidateFacts::from_sources(
+        verified.iter().map(|a| a.question_pattern.as_str()),
+        linkedin_url.as_deref(),
+    ))
 }
 
 /// Resolves the selected Ashby rows of a tracker ledger into readiness targets.
@@ -1105,12 +1148,14 @@ pub fn execute_with_transport(
                     source,
                 })?;
             let targets = select_ashby_targets(&ledger, &opts.selection)?;
+            let facts = load_candidate_facts(opts.db_path.as_deref())?;
             let total = targets.len();
             let mut done = 0_usize;
-            let reports = check_ashby_readiness(transport, &targets, opts.interval, &mut |r| {
-                done += 1;
-                eprintln!("[{done}/{total}] {} {:?}", r.tracker_id, r.verdict);
-            });
+            let reports =
+                check_ashby_readiness(transport, &targets, &facts, opts.interval, &mut |r| {
+                    done += 1;
+                    eprintln!("[{done}/{total}] {} {:?}", r.tracker_id, r.verdict);
+                });
             let summary = ReadinessSummary::from_reports(&reports);
             let body = serde_json::json!({ "summary": summary, "reports": reports });
             let rendered = serde_json::to_string_pretty(&body).map_err(CliError::EncodeReport)?;
@@ -1924,5 +1969,108 @@ mod tests {
         assert!(parse_args(&args(&["--id", "a", "--status", "queued"])).is_err());
 
         let _ = fs::remove_file(&ledger_path);
+    }
+
+    #[test]
+    fn ashby_readiness_reads_vault_answers_and_profile_from_db() {
+        let posting_id = "1cf38233-8aa0-47f8-9d85-65ce27bc3047";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("applications.json");
+        let ledger = json!({
+            "schemaVersion": 1, "updatedAt": "2026-12-15T00:00:00Z", "dailyGoal": 100,
+            "campaignName": "Fixture",
+            "applications": [ledger_row(
+                "queued-ashby", "Ashby", "queued",
+                &format!("https://jobs.ashbyhq.com/anyscale/{posting_id}"),
+            )]
+        });
+        fs::write(&ledger_path, ledger.to_string()).expect("write ledger fixture");
+
+        let db_path = dir.path().join("hunt.db");
+        let mut store = SqliteStore::open(&db_path).expect("create store");
+        store
+            .upsert_candidate_answer(&hunt_store::CandidateAnswer {
+                id: "work_auth".to_owned(),
+                category: hunt_store::AnswerCategory::Compliance,
+                question_pattern: "Are you authorized to work in the United States?".to_owned(),
+                answer_text: "Yes".to_owned(),
+                status: AnswerStatus::Verified,
+                notes: String::new(),
+                hit_count: 1,
+                updated_at: String::new(),
+            })
+            .expect("seed verified answer");
+        store
+            .upsert_candidate_answer(&hunt_store::CandidateAnswer {
+                id: "sponsorship".to_owned(),
+                category: hunt_store::AnswerCategory::Compliance,
+                question_pattern: "Will you require visa sponsorship?".to_owned(),
+                answer_text: String::new(),
+                status: AnswerStatus::NeedsInput,
+                notes: String::new(),
+                hit_count: 1,
+                updated_at: String::new(),
+            })
+            .expect("seed unanswered template");
+        drop(store);
+        fs::write(
+            dir.path().join("profile.local.json"),
+            json!({ "linkedin_url": "https://linkedin.example.test/in/alex-example" }).to_string(),
+        )
+        .expect("write profile fixture");
+
+        let mut responses = BTreeMap::new();
+        responses.insert(
+            "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting".to_owned(),
+            json!({ "data": { "jobPosting": {
+                "id": posting_id, "title": "Inference Engineer", "isListed": true,
+                "applicationForm": { "sections": [{ "fieldEntries": [
+                    { "isRequired": true, "field": { "path": "q1", "title": "Are you legally authorized to work in the US?", "type": "Boolean" } },
+                    { "isRequired": true, "field": { "path": "q2", "title": "Please include a link to your LinkedIn profile", "type": "String" } },
+                    { "isRequired": true, "field": { "path": "q3", "title": "Will you now or in the future require sponsorship?", "type": "Boolean" } }
+                ] }] }
+            } } }),
+        );
+        let transport = MockTransport { responses };
+        let run = |extra: &[&str]| {
+            let args: Vec<String> = [
+                "ashby-readiness",
+                "--ledger",
+                ledger_path.to_str().expect("utf8 path"),
+                "--interval-secs",
+                "0",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            let cmd = parse_args(&args).expect("parse");
+            match execute_with_transport(cmd, &transport).expect("execute") {
+                CommandOutcome::Ok(out) => serde_json::from_str::<Value>(&out).expect("json"),
+                other => panic!("unexpected outcome {other:?}"),
+            }
+        };
+        let classes = |report: &Value| -> Vec<String> {
+            report["reports"][0]["posting"]["required_fields"]
+                .as_array()
+                .expect("required fields")
+                .iter()
+                .map(|f| f["class"].as_str().expect("class").to_owned())
+                .collect()
+        };
+
+        let with_db = run(&["--db", db_path.to_str().expect("utf8 path")]);
+        assert_eq!(
+            classes(&with_db),
+            ["profile_known", "profile_known", "needs_human"],
+            "verified work auth and LinkedIn are known; the unanswered sponsorship template is not"
+        );
+        assert_eq!(with_db["reports"][0]["verdict"], "needs_human");
+
+        let without_db = run(&[]);
+        assert_eq!(
+            classes(&without_db),
+            ["needs_human", "needs_human", "needs_human"]
+        );
     }
 }

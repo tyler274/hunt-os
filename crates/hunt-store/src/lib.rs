@@ -1192,6 +1192,36 @@ mod tests {
     }
 
     #[test]
+    fn read_only_store_reads_answers_but_never_creates_or_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "hunt-store-read-only-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let db_path = dir.join("hunt.db");
+        assert!(SqliteStore::open_read_only(&db_path).is_err());
+        assert!(!db_path.exists(), "a missing database is not created");
+
+        let mut writer = SqliteStore::open(&db_path).expect("create store");
+        writer
+            .seed_default_candidate_answers_if_empty()
+            .expect("seed");
+        drop(writer);
+
+        let mut reader = SqliteStore::open_read_only(&db_path).expect("open read-only");
+        let (_, summary) = reader.list_candidate_answers(None, None).expect("list");
+        assert_eq!(summary.total, 15);
+        assert!(matches!(
+            reader.delete_candidate_answer("why_this_company_framework"),
+            Err(StoreError::Database(_))
+        ));
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn candidate_answers_seed_crud_invariant_and_never_export_publicly() {
         let mut store = SqliteStore::open_in_memory().expect("open sqlite");
 
