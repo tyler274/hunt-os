@@ -18,7 +18,7 @@ use hunt_ats::{
     ResumeGateError, UreqTransport, MIN_RESUME_EXTRACTED_CHARS,
 };
 use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyDispatcher};
-use hunt_desktop::{builtin_browser_script, compile_user_script, require_http_url};
+use hunt_desktop::{browser_script_catalog, compile_user_script, require_http_url};
 use hunt_domain::{
     slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel, FactGraph,
     MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
@@ -659,7 +659,8 @@ fn api_list_browser_scripts(config: &LocalServerConfig) -> HttpResponse {
         Ok(scripts) => scripts,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    let builtin = match serde_json::to_value(builtin_browser_script()) {
+    let (builtin, scripts) = browser_script_catalog(scripts);
+    let builtin = match serde_json::to_value(builtin) {
         Ok(value) => value,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -675,8 +676,8 @@ fn api_list_browser_scripts(config: &LocalServerConfig) -> HttpResponse {
 }
 
 fn api_upsert_browser_script(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
-    let input: NewBrowserScript = match serde_json::from_slice(body) {
-        Ok(input) => input,
+    let input: NewBrowserScript = match serde_json::from_slice::<NewBrowserScript>(body) {
+        Ok(input) => input.canonicalize_builtin(),
         Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
     };
     if let Err(err) = compile_user_script(input.language, &input.source) {

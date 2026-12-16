@@ -1324,6 +1324,15 @@
               <input id="browser-url" class="search-input" type="url" inputmode="url" placeholder="https://example.com" autocomplete="off" spellcheck="false">
               <button id="browser-go-btn" class="btn btn-primary" type="submit">Open</button>
             </div>
+            <label class="field-label" for="browser-user-agent">Identity</label>
+            <div class="browser-nav-row">
+              <select id="browser-user-agent" class="discover-select">
+                <option value="default">WebKit default</option>
+                <option value="chrome-linux">Chrome on Linux</option>
+                <option value="firefox-linux">Firefox on Linux</option>
+                <option value="safari-mac">Safari on macOS</option>
+              </select>
+            </div>
           </form>
           <p id="browser-shell-note" class="card-desc">Checking where this page is running…</p>
           <p id="browser-status" class="browser-status" role="status"></p>

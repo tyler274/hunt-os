@@ -33,8 +33,9 @@ struct Viewport {
 struct BrowserSession {
     url: Mutex<Option<String>>,
     viewport: Mutex<Viewport>,
-    /// URL plus initialization script of the child webview currently open.
+    /// URL, user-agent preset, and initialization script of the child currently open.
     loaded: Mutex<Option<String>>,
+    user_agent: Mutex<String>,
 }
 
 pub fn run_desktop_shell(db_path: Option<std::path::PathBuf>) -> Result<(), String> {
@@ -51,6 +52,7 @@ pub fn run_desktop_shell(db_path: Option<std::path::PathBuf>) -> Result<(), Stri
                 height: 0.0,
             }),
             loaded: Mutex::new(None),
+            user_agent: Mutex::new("default".to_owned()),
         })
         .invoke_handler(tauri::generate_handler![
             browser_list_scripts,
@@ -58,6 +60,7 @@ pub fn run_desktop_shell(db_path: Option<std::path::PathBuf>) -> Result<(), Stri
             browser_delete_script,
             browser_navigate,
             browser_set_viewport,
+            browser_set_user_agent,
         ])
         .run(tauri::generate_context!("../tauri.conf.json"))
         .map_err(|err| err.to_string())
@@ -140,6 +143,22 @@ async fn browser_set_viewport(
     Ok(json!({ "visible": visible, "shown": shown }))
 }
 
+#[tauri::command]
+async fn browser_set_user_agent(
+    app: AppHandle,
+    session: State<'_, BrowserSession>,
+    id: String,
+) -> Result<Value, String> {
+    let preset = scripts::user_agent_preset(&id).map_err(|err| err.to_string())?;
+    *session.user_agent.lock().map_err(|err| err.to_string())? = preset.id.to_owned();
+    let shown = reload_embedded_page(&app)?;
+    Ok(json!({
+        "id": preset.id,
+        "label": preset.label,
+        "shown": shown,
+    }))
+}
+
 /// Returns whether a child webview is on screen. A stored URL with a hidden
 /// or zero-size viewport does not count: the shell placeholder is still what
 /// the person sees.
@@ -165,15 +184,25 @@ fn reload_embedded_page(app: &AppHandle) -> Result<bool, String> {
     }
 
     let host = app.state::<Mutex<HuntDesktopHost>>();
-    let scripts = {
+    let user_agent_id = session
+        .user_agent
+        .lock()
+        .map_err(|err| err.to_string())?
+        .clone();
+    let preset = scripts::user_agent_preset(&user_agent_id)
+        .or_else(|_| scripts::user_agent_preset("default"))
+        .map_err(|err| err.to_string())?;
+    let rows = {
         let host = host.lock().map_err(|err| err.to_string())?;
         host.store()
-            .list_browser_scripts(BrowserScriptFilter::Enabled)
+            .list_browser_scripts(BrowserScriptFilter::All)
             .map_err(|err| err.to_string())?
     };
-    let bundle = scripts::build_injection_bundle(&scripts, &url).map_err(|err| err.to_string())?;
+    let mask = scripts::attention_mask_enabled(&rows);
+    let bundle =
+        scripts::build_injection_bundle(&rows, &url, mask).map_err(|err| err.to_string())?;
     let init = format!("{STRIP_HOST_BRIDGE}{bundle}");
-    let signature = format!("{url}\n{init}");
+    let signature = format!("{url}\n{}\n{init}", preset.id);
     let unchanged = session
         .loaded
         .lock()
@@ -198,10 +227,13 @@ fn reload_embedded_page(app: &AppHandle) -> Result<bool, String> {
     let window = app
         .get_window("main")
         .ok_or_else(|| "main window is not open".to_owned())?;
-    let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed))
+    let mut builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed))
         .initialization_script(init)
         .background_color(Color(255, 255, 255, 255))
         .on_navigation(|next| next.scheme() == "http" || next.scheme() == "https");
+    if let Some(user_agent) = preset.user_agent {
+        builder = builder.user_agent(user_agent);
+    }
     window
         .add_child(
             builder,

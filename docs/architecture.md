@@ -113,7 +113,7 @@ Every application workflow passes hard-coded domain and SDK safety invariants:
 
 `hunt-desktop --ui` (crate feature `webview`) opens the existing Tauri v2 shell and a child wry webview over the Browser tab. The shell keeps its strict CSP. The child webview loads only `http` and `https` URLs, receives no Tauri capability, and is given a document-start initialization script built by `hunt-desktop`:
 
-- A built-in script is always first and always matches every http(s) page. It reports `document.visibilityState` as `visible`, `document.hidden` as `false`, and stops `mouseleave` / `mouseout` during the capture phase.
+- A built-in attention mask is first when the user leaves it on (the default). It reports `document.visibilityState` as `visible`, `document.hidden` as `false`, and `document.hasFocus()` as true, and stops `visibilitychange`, `webkitvisibilitychange`, `blur`, `focus`, `mouseleave`, `mouseout`, `pointerleave`, `pointerout`, and `pagehide` during the capture phase. The source stays locked. The user can turn the mask off; that preference is the reserved `builtin-keep-visible` row. The mask does not bypass sign-in or anti-bot checks.
 - Additional user scripts live in the local `browser_scripts` table (`js` or `ts`, enabled flag, glob match pattern). TypeScript is type-stripped with oxc before injection. A script that fails to parse is rejected on save.
-- User scripts are wrapped so a throw cannot skip the built-in script. Public snapshot and encrypted vault exports do not read this table.
+- User scripts are wrapped so a throw cannot skip the attention mask. The Browser tab can swap the child webview among allowlisted user-agent presets. Public snapshot and encrypted vault exports do not read this table.
 - `hunt serve` can edit the same rows. Injection itself runs only inside the desktop webview.

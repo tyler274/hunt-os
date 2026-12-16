@@ -8300,7 +8300,9 @@
     name.textContent = script.name || script.id;
     const meta = document.createElement('span');
     meta.className = 'card-desc';
-    const stateLabel = locked ? 'always on' : (script.enabled ? 'enabled' : 'disabled');
+    const stateLabel = locked
+      ? (script.enabled ? 'on' : 'off')
+      : (script.enabled ? 'enabled' : 'disabled');
     meta.textContent = `${script.language || 'js'} · ${script.match_pattern || '*'} · ${stateLabel}`;
     btn.appendChild(name);
     btn.appendChild(meta);
@@ -8311,7 +8313,7 @@
   function selectBrowserScript(script, locked) {
     state.browserSelectedId = script.id;
     state.browserLocked = locked;
-    $('browser-script-id').value = locked ? '' : (script.id || '');
+    $('browser-script-id').value = script.id || '';
     $('browser-script-name').value = script.name || '';
     $('browser-script-language').value = script.language === 'ts' ? 'ts' : 'js';
     $('browser-script-pattern').value = script.match_pattern || '*';
@@ -8321,10 +8323,10 @@
     $('browser-script-name').disabled = lockedFields;
     $('browser-script-language').disabled = lockedFields;
     $('browser-script-pattern').disabled = lockedFields;
-    $('browser-script-enabled').disabled = lockedFields;
+    $('browser-script-enabled').disabled = false;
     $('browser-script-source').readOnly = lockedFields;
     $('browser-script-source').disabled = lockedFields;
-    $('browser-save-script-btn').disabled = lockedFields;
+    $('browser-save-script-btn').disabled = false;
     $('browser-delete-script-btn').disabled = lockedFields;
     renderBrowserScripts();
   }
@@ -8360,7 +8362,7 @@
     }
     if (note) {
       note.textContent = desktop
-        ? 'Document-start injection is active in this desktop shell. The built-in script stays enabled for every http(s) page.'
+        ? 'Document-start injection is active in this desktop shell. The attention mask is on for every http(s) page until you turn it off.'
         : 'Embedded webview requires the HuntOS desktop shell (hunt-desktop --ui). In local web mode, Open is disabled — you can still inspect and edit saved page scripts on the right.';
     }
     try {
@@ -8420,6 +8422,7 @@
     const url = $('browser-url').value.trim();
     state.browserUrl = url;
     try {
+      await applyBrowserUserAgent();
       const opened = await browserRequest('browser_navigate', { url }, {
         path: '/api/browser/navigate',
         method: 'POST',
@@ -8439,18 +8442,40 @@
     }
   }
 
+  async function applyBrowserUserAgent() {
+    const select = $('browser-user-agent');
+    if (!select) return;
+    const id = select.value || 'default';
+    localStorage.setItem('huntos.browser.userAgent', id);
+    if (!window.__TAURI_INTERNALS__ && !window.__TAURI__) return;
+    await browserRequest('browser_set_user_agent', { id }, {
+      path: '/api/browser/user-agent',
+      method: 'POST',
+      body: { id },
+    });
+  }
+
   async function saveBrowserScript(event) {
     event.preventDefault();
-    if (state.browserLocked) return;
     const id = $('browser-script-id').value.trim();
-    const body = {
-      id: id || null,
-      name: $('browser-script-name').value,
-      language: $('browser-script-language').value,
-      source: $('browser-script-source').value,
-      enabled: $('browser-script-enabled').checked,
-      match_pattern: $('browser-script-pattern').value || '*',
-    };
+    const builtin = state.browserBuiltin;
+    const body = state.browserLocked && builtin
+      ? {
+          id: builtin.id,
+          name: builtin.name,
+          language: builtin.language || 'js',
+          source: builtin.source,
+          enabled: $('browser-script-enabled').checked,
+          match_pattern: builtin.match_pattern || '*',
+        }
+      : {
+          id: id || null,
+          name: $('browser-script-name').value,
+          language: $('browser-script-language').value,
+          source: $('browser-script-source').value,
+          enabled: $('browser-script-enabled').checked,
+          match_pattern: $('browser-script-pattern').value || '*',
+        };
     try {
       const saved = await browserRequest('browser_upsert_script', { script: body }, {
         path: '/api/browser/scripts',
@@ -8460,7 +8485,9 @@
       setBrowserStatus(`Saved ${saved.name || 'script'}`, false);
       state.browserSelectedId = saved.id || null;
       await loadBrowserScripts();
-      if (saved.id) {
+      if (saved.id && state.browserBuiltin && saved.id === state.browserBuiltin.id) {
+        selectBrowserScript(state.browserBuiltin, true);
+      } else if (saved.id) {
         const match = state.browserScripts.find((script) => script.id === saved.id);
         if (match) selectBrowserScript(match, false);
       }
@@ -8494,6 +8521,18 @@
     state.browserLocked = false;
     state.browserAwaitingPage = false;
     state.browserViewportFrame = 0;
+    const userAgent = $('browser-user-agent');
+    if (userAgent) {
+      const savedAgent = localStorage.getItem('huntos.browser.userAgent') || 'default';
+      userAgent.value = [...userAgent.options].some((option) => option.value === savedAgent)
+        ? savedAgent
+        : 'default';
+      userAgent.addEventListener('change', () => {
+        applyBrowserUserAgent().catch((err) => {
+          setBrowserStatus(err.message || 'Could not set the browser identity', true);
+        });
+      });
+    }
     $('browser-nav-form').addEventListener('submit', openBrowserUrl);
     $('browser-script-form').addEventListener('submit', saveBrowserScript);
     $('browser-delete-script-btn').addEventListener('click', deleteBrowserScript);
