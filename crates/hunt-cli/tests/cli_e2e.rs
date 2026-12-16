@@ -4962,7 +4962,8 @@ fn fundraising_workspace_is_private_deduplicated_suppressible_and_never_sends() 
     let (status, body) = fundraising_request(addr, "POST", "/api/fundraising/import", &import);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["report"]["inserted"], 0);
-    assert_eq!(body["report"]["updated"], 1);
+    assert_eq!(body["report"]["updated"], 0);
+    assert_eq!(body["report"]["unchanged"], 1);
 
     let (status, body) = fundraising_request(addr, "GET", "/api/fundraising", "");
     assert_eq!(status, 200);
@@ -5136,4 +5137,73 @@ fn hunt_cli_receipt_report_reads_saved_gmail_json_without_writing() {
         !not_gmail.status.success(),
         "a tracker ledger is not Gmail JSON"
     );
+}
+
+#[test]
+fn hunt_fundraising_import_is_idempotent_and_stays_out_of_public_pages() {
+    let tmp = TempDirGuard::new("hunt-cli-fundraising");
+    let db_path = tmp.path.join("hunt.db");
+    let input = tmp.path.join("firms.json");
+    let out_dir = tmp.path.join("pages");
+    let firms = serde_json::json!({
+        "schema_version": 1,
+        "firms": [{
+            "name": "Example Seed Partners", "website": "https://example.com/",
+            "contacts": [{"name": "Avery Example", "channel": "email",
+                "route": "avery@example.com", "source_url": "https://example.com/team",
+                "verified_on": "2026-12-15"}],
+            "preferred_channel": "email",
+            "drafts": [{"channel": "email", "subject": "Synthetic intro", "body": "Hello Avery"}],
+            "stage": "draft_ready"
+        }]
+    });
+    fs::write(&input, firms.to_string()).expect("write firms");
+
+    let run = || {
+        let out = hunt_bin()
+            .args(["fundraising", "import"])
+            .arg(&input)
+            .arg("--db")
+            .arg(&db_path)
+            .output()
+            .expect("run hunt fundraising import");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let first = run();
+    assert!(
+        first.contains("inserted=1") && first.contains("sent=0"),
+        "{first}"
+    );
+    let second = run();
+    assert!(
+        second.contains("inserted=0 updated=0 unchanged=1"),
+        "{second}"
+    );
+
+    let publish = hunt_bin()
+        .arg("publish-pages")
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--out")
+        .arg(&out_dir)
+        .output()
+        .expect("run publish-pages");
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    for entry in fs::read_dir(&out_dir).expect("read pages dir").flatten() {
+        if entry.path().is_file() {
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            for needle in ["Example Seed", "avery@example.com", "Synthetic intro"] {
+                assert!(!text.contains(needle), "{:?} leaked {needle}", entry.path());
+            }
+        }
+    }
 }

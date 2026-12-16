@@ -16,6 +16,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 
 use crate::entities::{fundraising_contact, fundraising_draft, fundraising_firm};
+use crate::fundraising_brief::ResearchBrief;
 use crate::sqlite::{now_iso_utc, SqliteStore};
 use crate::StoreError;
 
@@ -223,6 +224,8 @@ pub struct FundraisingImportReport {
     pub firms_in_file: usize,
     pub inserted: usize,
     pub updated: usize,
+    /// Firms whose stored state already matched the import; nothing was written.
+    pub unchanged: usize,
     pub contacts_added: usize,
     pub drafts_added: usize,
     pub drafts_kept: usize,
@@ -564,14 +567,15 @@ fn parse_import_entry(entry: FirmImport) -> Result<ParsedImport, StoreError> {
 
 /// Merges an import into stored state. Research fields refresh; operator-owned fields
 /// (stage, next action, follow-up, notes, existing drafts) are kept; do-not-contact is sticky.
+/// Returns `None` when the stored firm already matches, so a repeated import writes nothing.
 fn merge_import(
     existing: Option<FundraisingFirm>,
     p: ParsedImport,
     now: &str,
     report: &mut FundraisingImportReport,
-) -> Result<FundraisingFirm, StoreError> {
+) -> Result<Option<FundraisingFirm>, StoreError> {
     let e = p.entry;
-    let is_new = existing.is_none();
+    let before = existing.clone();
     let mut firm = existing.unwrap_or_else(|| FundraisingFirm {
         id: p.key.clone(),
         name: String::new(),
@@ -594,11 +598,6 @@ fn merge_import(
         created_at: now.to_owned(),
         updated_at: now.to_owned(),
     });
-    if is_new {
-        report.inserted += 1;
-    } else {
-        report.updated += 1;
-    }
 
     firm.name = e.name.trim().to_owned();
     firm.website = p.website;
@@ -649,7 +648,21 @@ fn merge_import(
         }
     }
     firm.ensure_valid()?;
-    Ok(firm)
+    match before {
+        None => report.inserted += 1,
+        Some(prev) => {
+            let refreshed = FundraisingFirm {
+                updated_at: prev.updated_at.clone(),
+                ..firm.clone()
+            };
+            if refreshed == prev {
+                report.unchanged += 1;
+                return Ok(None);
+            }
+            report.updated += 1;
+        }
+    }
+    Ok(Some(firm))
 }
 
 impl SqliteStore {
@@ -671,7 +684,22 @@ impl SqliteStore {
         &mut self,
         raw_json: &str,
     ) -> Result<FundraisingImportReport, StoreError> {
-        let file: FirmImportFile = serde_json::from_str(raw_json)?;
+        self.import_fundraising_file(serde_json::from_str(raw_json)?)
+    }
+
+    /// Imports a researched investor brief by mapping it onto the firm import.
+    pub fn import_fundraising_brief_json(
+        &mut self,
+        raw_json: &str,
+    ) -> Result<FundraisingImportReport, StoreError> {
+        let brief: ResearchBrief = serde_json::from_str(raw_json)?;
+        self.import_fundraising_file(brief.into_import()?)
+    }
+
+    fn import_fundraising_file(
+        &mut self,
+        file: FirmImportFile,
+    ) -> Result<FundraisingImportReport, StoreError> {
         if file.schema_version != FUNDRAISING_IMPORT_SCHEMA_VERSION {
             return Err(invalid(format!(
                 "unsupported schema_version {}; expected {FUNDRAISING_IMPORT_SCHEMA_VERSION}",
@@ -700,8 +728,9 @@ impl SqliteStore {
             let txn = self.db.begin().await?;
             for p in parsed {
                 let existing = load_firms(&txn, Some(&p.key)).await?.pop();
-                let firm = merge_import(existing, p, &now, &mut report)?;
-                write_firm(&txn, &firm).await?;
+                if let Some(firm) = merge_import(existing, p, &now, &mut report)? {
+                    write_firm(&txn, &firm).await?;
+                }
             }
             txn.commit().await?;
             Ok::<_, StoreError>(())
@@ -842,9 +871,12 @@ mod tests {
             )
             .unwrap();
 
+        let before = store.list_fundraising_firms().unwrap();
         let again = store.import_fundraising_json(&fixture()).unwrap();
         assert_eq!(again.inserted, 0);
-        assert_eq!(again.updated, 2);
+        assert_eq!(again.updated, 0);
+        assert_eq!(again.unchanged, 2);
+        assert_eq!(store.list_fundraising_firms().unwrap(), before);
         assert_eq!(again.contacts_added, 0);
         assert_eq!(again.drafts_kept, 2);
 

@@ -112,6 +112,15 @@ pub enum WatchlistAction {
     Scan { limit: usize },
 }
 
+/// Shape of a fundraising import file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundraisingImportFormat {
+    /// `schema_version` 1 firm import.
+    Firms,
+    /// Researched investor brief, mapped onto the firm import.
+    Brief,
+}
+
 /// Parsed CLI subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -122,6 +131,11 @@ pub enum Command {
     Import {
         json_path: PathBuf,
         db_path: PathBuf,
+    },
+    FundraisingImport {
+        json_path: PathBuf,
+        db_path: PathBuf,
+        format: FundraisingImportFormat,
     },
     Stats {
         db_path: PathBuf,
@@ -218,6 +232,7 @@ pub enum CommandOutcome {
 pub fn usage_text() -> &'static str {
     "Usage:
   hunt import <json_path> --db <db_path>
+  hunt fundraising import <json_path> --db <db_path> [--brief]
   hunt stats --db <db_path> [--daily-goal <N>] [--campaign-name <NAME>] [--today <YYYY-MM-DD>]
   hunt check-policy --db <db_path> --company <slug> --opportunity <id>
   hunt contracts --db <db_path>
@@ -284,6 +299,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
     match subcmd {
         "board" => board::parse(rest),
         "import" => parse_import(rest),
+        "fundraising" => match rest.split_first() {
+            Some((action, args)) if action == "import" => parse_fundraising_import(args),
+            _ => Err(CliError::InvalidArgs(
+                "expected fundraising import <json_path> --db <db_path> [--brief]".into(),
+            )),
+        },
         "stats" => parse_stats(rest),
         "check-policy" => parse_check_policy(rest),
         "contracts" => parse_contracts(rest),
@@ -342,6 +363,43 @@ fn parse_import(args: &[String]) -> Result<Command, CliError> {
         .ok_or_else(|| CliError::InvalidArgs("import requires --db <db_path>".to_owned()))?;
 
     Ok(Command::Import { json_path, db_path })
+}
+
+fn parse_fundraising_import(args: &[String]) -> Result<Command, CliError> {
+    let mut json_path: Option<PathBuf> = None;
+    let mut db_path: Option<PathBuf> = None;
+    let mut format = FundraisingImportFormat::Firms;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--brief" => format = FundraisingImportFormat::Brief,
+            "-h" | "--help" => return Ok(Command::Help),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for fundraising import: {flag}"
+                )));
+            }
+            positional if json_path.is_none() => json_path = Some(PathBuf::from(positional)),
+            positional => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected extra positional argument: {positional}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let json_path = json_path.ok_or_else(|| {
+        CliError::InvalidArgs("fundraising import requires <json_path>".to_owned())
+    })?;
+    let db_path = db_path.ok_or_else(|| {
+        CliError::InvalidArgs("fundraising import requires --db <db_path>".to_owned())
+    })?;
+    Ok(Command::FundraisingImport {
+        json_path,
+        db_path,
+        format,
+    })
 }
 
 fn parse_stats(args: &[String]) -> Result<Command, CliError> {
@@ -1077,6 +1135,33 @@ pub fn execute_with_transport(
                 report.skipped_duplicates,
                 total_in_db,
                 report.total_in_file
+            )))
+        }
+        Command::FundraisingImport {
+            json_path,
+            db_path,
+            format,
+        } => {
+            let raw_json = fs::read_to_string(&json_path).map_err(|source| CliError::ReadFile {
+                path: json_path.clone(),
+                source,
+            })?;
+            let mut store = SqliteStore::open(&db_path)?;
+            let report = match format {
+                FundraisingImportFormat::Firms => store.import_fundraising_json(&raw_json)?,
+                FundraisingImportFormat::Brief => store.import_fundraising_brief_json(&raw_json)?,
+            };
+            let total = store.list_fundraising_firms()?.len();
+            Ok(CommandOutcome::Ok(format!(
+                "FUNDRAISING IMPORT OK: firms_in_file={} inserted={} updated={} unchanged={} \
+                 contacts_added={} drafts_added={} drafts_kept={} total={total} sent=0",
+                report.firms_in_file,
+                report.inserted,
+                report.updated,
+                report.unchanged,
+                report.contacts_added,
+                report.drafts_added,
+                report.drafts_kept,
             )))
         }
         Command::Stats {
