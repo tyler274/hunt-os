@@ -272,7 +272,7 @@ fn handle_connection(mut stream: TcpStream, config: &LocalServerConfig) {
     };
 
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nX-Frame-Options: SAMEORIGIN\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         response.status_code,
         response.reason,
         response.content_type,
@@ -319,6 +319,9 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
     };
 
     let mut content_length: usize = 0;
+    let mut host = None;
+    let mut origin = None;
+    let mut json_body = false;
     loop {
         let mut header_line = String::new();
         let bytes = reader
@@ -328,7 +331,16 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
             break;
         }
         if let Some((name, value)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
+            if name.eq_ignore_ascii_case("host") {
+                host = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("content-type") {
+                json_body = value
+                    .split(';')
+                    .next()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+            } else if name.trim().eq_ignore_ascii_case("content-length") {
                 content_length = value
                     .trim()
                     .parse::<usize>()
@@ -340,6 +352,21 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
         }
     }
 
+    let path = target.split('?').next().unwrap_or_default();
+    if matches!(path, "/api/resumes/compile" | "/api/resumes/tailor")
+        || path.starts_with("/api/resumes/pdf/")
+    {
+        let port = stream.local_addr().map_err(|e| e.to_string())?.port();
+        let host = host.unwrap_or_default();
+        if (host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}"))
+            || origin.is_some_and(|s| s != format!("http://{host}"))
+            || (method == "POST" && !json_body)
+        {
+            return Err(
+                "Resume Studio requires same-origin loopback requests and JSON posts".into(),
+            );
+        }
+    }
     let mut body = vec![0_u8; content_length];
     if content_length > 0 {
         reader
@@ -501,6 +528,20 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/resumes" && req.method == "GET" {
         return api_list_resumes(config);
+    }
+
+    if config.demo_info.is_none() {
+        if req.method == "POST"
+            && matches!(raw_path, "/api/resumes/tailor" | "/api/resumes/compile")
+        {
+            return api_resume_studio(raw_path, &req.body);
+        }
+        if let Some(name) = raw_path
+            .strip_prefix("/api/resumes/pdf/")
+            .filter(|_| req.method == "GET")
+        {
+            return api_resume_pdf(&percent_decode(name));
+        }
     }
 
     if raw_path == "/api/resumes/verify" && req.method == "POST" {
@@ -2059,6 +2100,77 @@ fn api_list_resumes(config: &LocalServerConfig) -> HttpResponse {
         "mode": "live",
         "resumes": resumes
     }))
+}
+
+fn api_resume_pdf(name: &str) -> HttpResponse {
+    if !is_safe_resume_filename(name) || name != name.trim() {
+        return HttpResponse::json_error(400, "Bad Request", "Invalid PDF name");
+    }
+    let Some(dir) = resolve_live_resume_dir() else {
+        return HttpResponse::json_error(404, "Not Found", "No resume directory");
+    };
+    let path = dir.join(name);
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return HttpResponse::json_error(404, "Not Found", "PDF not found");
+    }
+    match fs::read(path) {
+        Ok(bytes) if bytes.starts_with(b"%PDF-") => {
+            HttpResponse::static_bytes("application/pdf", bytes)
+        }
+        _ => HttpResponse::json_error(422, "Unprocessable Entity", "Unreadable PDF"),
+    }
+}
+
+fn api_resume_studio(path: &str, body: &[u8]) -> HttpResponse {
+    use crate::studio::{tailor, StudioError, TectonicResumeCompiler};
+    use hunt_ats::ResumeVerificationError;
+    let Ok(input) = serde_json::from_slice::<Value>(body) else {
+        return HttpResponse::json_error(400, "Bad Request", "Expected JSON");
+    };
+    let Some(latex) = input["latex"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return HttpResponse::json_error(400, "Bad Request", "Provide LaTeX source");
+    };
+    if path == "/api/resumes/tailor" {
+        return match tailor(latex, input["jd"].as_str().unwrap_or_default()) {
+            Ok(result) => {
+                HttpResponse::json_ok(&json!({ "latex": result.latex, "matches": result.matches }))
+            }
+            Err(err) => HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        };
+    }
+    let Some(dir) = resolve_live_resume_dir() else {
+        return HttpResponse::json_error(
+            503,
+            "Service Unavailable",
+            "Set HUNT_RESUME_DIR to a private directory",
+        );
+    };
+    let filename = format!("studio-{}.pdf", sha256_hex(latex.as_bytes()));
+    let output = dir.join(&filename);
+    let result = if output.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        inspect_pdf_file(&output)
+            .and_then(|inspection| {
+                verify_one_page_resume(&inspection.report)?;
+                Ok(inspection)
+            })
+            .map_err(StudioError::from)
+    } else {
+        TectonicResumeCompiler::compile(latex, &output)
+    };
+    match result {
+        Ok(pdf) => HttpResponse::json_ok(
+            &json!({ "filename": filename, "sha256": pdf.sha256, "page_count": pdf.report.page_count }),
+        ),
+        Err(StudioError::Verification(ResumeVerificationError::Gate(err))) => {
+            HttpResponse::json_error(422, "Unprocessable Entity", err.to_string())
+        }
+        Err(StudioError::Verification(_) | StudioError::Io(_)) => HttpResponse::json_error(
+            500,
+            "Internal Server Error",
+            "Cannot inspect or save the PDF",
+        ),
+        Err(err) => HttpResponse::json_error(422, "Unprocessable Entity", err.to_string()),
+    }
 }
 
 fn api_verify_resume(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
