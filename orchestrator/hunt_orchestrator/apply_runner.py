@@ -1066,16 +1066,23 @@ class PlaywrightBrowserDriver:
         self._page.locator(field.selector).first.set_input_files(str(file_path))
 
     def enter_security_code(self, selector: str, code: str) -> PageSnapshot:
+        from playwright.sync_api import Error as PlaywrightError
+
         self._check_before_action(entering_code=True)
-        field = self._page.locator(selector).first.element_handle()
-        self._check_before_action(entering_code=True)
-        field.fill(code)
-        self._check_before_action(entering_code=True)
-        self._check_dispatch(field)
         try:
-            field.press("Enter")
-        finally:
-            self._check_dispatch()
+            field = self._page.locator(selector).first.element_handle()
+            self._check_before_action(entering_code=True)
+            field.fill(code)
+            self._check_before_action(entering_code=True)
+            if not field.evaluate("el => el.isConnected && el === document.activeElement"):
+                raise SecurityCodeRequired("Verification field changed; inspect the page before resuming.")
+            self._check_dispatch(field)
+            try:
+                field.press("Enter")
+            finally:
+                self._check_dispatch()
+        except PlaywrightError as exc:
+            raise SecurityCodeRequired("Code entry interrupted; verify manually before resuming.") from exc
         self._page.wait_for_timeout(1200)
         return self._snapshot()
 

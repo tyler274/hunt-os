@@ -459,6 +459,31 @@ class ApplyRunnerTests(unittest.TestCase):
         self.assertEqual(page.locator("input").input_value(), "sample")
         self.assertEqual(page.evaluate("submissions"), 1)
 
+    @unittest.skipUnless(os.environ.get("HUNT_OS_SHELL_PROFILE") == "apply", "requires nix develop .#apply")
+    def test_chromium_code_input_replacement_pauses_without_pressing_enter(self) -> None:
+        driver = ar.PlaywrightBrowserDriver(headless=True, timeout_ms=4000)
+        self.addCleanup(driver.close)
+        driver._context.set_offline(True)
+        driver.goto("data:text/html,<form><input name=verification_code><button>Verify</button></form>")
+        page = driver._page
+        page.evaluate("""() => {
+            window.actions = [];
+            const field = document.querySelector('input');
+            field.oninput = () => {
+                const replacement = field.cloneNode();
+                replacement.value = field.value;
+                field.replaceWith(replacement);
+                replacement.focus();
+                actions.push('replaced');
+            };
+            for (const type of ['keydown', 'click', 'submit']) {
+                document.addEventListener(type, e => { e.preventDefault(); actions.push(type); });
+            }
+        }""")
+        with self.assertRaises(ar.SecurityCodeRequired):
+            driver.enter_security_code("input", "sample")
+        self.assertEqual(page.evaluate("actions"), ["replaced"])
+
     def test_code_prompt_during_submit_pauses_without_confirmation(self) -> None:
         class CodePromptDriver(_FakeBrowserDriver):
             def submit_form(self, submit_selector: str | None) -> ar.PageSnapshot:
