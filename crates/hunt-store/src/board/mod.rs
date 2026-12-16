@@ -1,0 +1,401 @@
+//! Private agent coordination, isolated from the application ledger.
+#![forbid(unsafe_code)]
+
+mod entities;
+mod migration;
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hunt_domain::board::{
+    AgentId, BoardAgent, BoardClaim, BoardCommand, BoardError, BoardMessage, BoardReply,
+    MessageKind, ResourceKey, Seq, Topic,
+};
+use sea_orm::{
+    sea_query::OnConflict, ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection,
+    DatabaseTransaction, EntityTrait, NotSet, QueryFilter, QueryOrder, QuerySelect, Set,
+};
+use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+use crate::sqlite::{file_options, immediate, StoreRuntime};
+use crate::StoreError;
+use entities::{agent, claim, message};
+
+pub fn board_db_path(explicit: Option<PathBuf>) -> PathBuf {
+    explicit
+        .or_else(|| {
+            std::env::var_os("HUNT_BOARD_DB")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| {
+            std::env::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".hunt-os/board.db")
+        })
+}
+
+#[derive(Debug)]
+pub struct BoardStore {
+    db: DatabaseConnection,
+    rt: StoreRuntime,
+}
+
+impl BoardStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let opts = file_options(path.as_ref())?;
+        let rt = StoreRuntime::new()?;
+        let db = rt.run(async {
+            // Concurrent first opens can race while SQLite enables WAL, before
+            // the migration transaction. Retry only SQLITE_BUSY at connection time.
+            let mut delay_ms = 5;
+            let db = loop {
+                match Database::connect(opts.clone()).await {
+                    Ok(db) => break db,
+                    Err(sea_orm::DbErr::Conn(sea_orm::RuntimeErr::SqlxError(ref err)))
+                        if delay_ms <= 320
+                            && err
+                                .as_database_error()
+                                .is_some_and(|e| e.code().as_deref() == Some("5")) =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        delay_ms *= 2;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            let tx = immediate(&db).await?;
+            if SchemaManager::new(&tx)
+                .has_table("schema_migrations")
+                .await?
+            {
+                return Err(StoreError::Backend(
+                    "cannot open a ledger as a board".into(),
+                ));
+            }
+            migration::Migrator::up(&tx, None).await?;
+            tx.commit().await?;
+            Ok::<_, StoreError>(db)
+        })?;
+        Ok(Self { db, rt })
+    }
+
+    pub fn execute(&self, cmd: BoardCommand) -> Result<BoardReply, StoreError> {
+        self.run(cmd, || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                .ok_or_else(|| StoreError::Backend("invalid system clock".into()))
+        })
+    }
+
+    pub fn apply(&self, cmd: BoardCommand, now: i64) -> Result<BoardReply, StoreError> {
+        self.run(cmd, || Ok(now))
+    }
+
+    fn run(
+        &self,
+        cmd: BoardCommand,
+        clock: impl FnOnce() -> Result<i64, StoreError> + Send,
+    ) -> Result<BoardReply, StoreError> {
+        cmd.validate()?;
+        self.rt.run(async move {
+            // Reserve the writer before checking ownership, dedupe keys or cursors.
+            let tx = immediate(&self.db).await?;
+            let reply = dispatch(&tx, cmd, clock()?).await?;
+            tx.commit().await?;
+            Ok(reply)
+        })
+    }
+}
+
+async fn registered(tx: &DatabaseTransaction, id: &AgentId) -> Result<agent::Model, StoreError> {
+    Ok(agent::Entity::find_by_id(id.as_str())
+        .one(tx)
+        .await?
+        .ok_or(BoardError::UnknownAgent)?)
+}
+
+async fn dispatch(
+    tx: &DatabaseTransaction,
+    cmd: BoardCommand,
+    now: i64,
+) -> Result<BoardReply, StoreError> {
+    let actor = match &cmd {
+        BoardCommand::Join {
+            agent: id,
+            harness,
+            role,
+        } => {
+            agent::Entity::insert(agent::ActiveModel {
+                id: Set(id.to_string()),
+                harness: Set(harness.clone()),
+                role: Set(role.clone()),
+                last_seen: Set(now),
+                cursor: Set(None),
+            })
+            .on_conflict(
+                OnConflict::column(agent::Column::Id)
+                    .update_columns([
+                        agent::Column::Harness,
+                        agent::Column::Role,
+                        agent::Column::LastSeen,
+                    ])
+                    .to_owned(),
+            )
+            .exec(tx)
+            .await?;
+            let (agents, claims) = snapshot(tx, now).await?;
+            return Ok(BoardReply::Joined { agents, claims });
+        }
+        BoardCommand::Status => {
+            let (agents, claims) = snapshot(tx, now).await?;
+            return Ok(BoardReply::Status { agents, claims });
+        }
+        BoardCommand::Post { from, .. } => from,
+        BoardCommand::Read { agent, .. }
+        | BoardCommand::Claim { agent, .. }
+        | BoardCommand::Release { agent, .. } => agent,
+    };
+    let row = registered(tx, actor).await?;
+    let mut cursor = row.cursor.map(Seq::try_from).transpose()?;
+    let mut update: agent::ActiveModel = row.into();
+    update.last_seen = Set(now);
+    let reply = match cmd {
+        BoardCommand::Post {
+            from,
+            topic,
+            to,
+            kind,
+            body,
+            dedupe_key,
+        } => {
+            let candidate = message::ActiveModel {
+                seq: NotSet,
+                sender: Set(from.to_string()),
+                topic: Set(topic.to_string()),
+                recipient: Set(to.map(|id| id.to_string())),
+                kind_json: Set(serde_json::to_string(&kind)?),
+                body: Set(body),
+                dedupe_key: Set(dedupe_key),
+                created_at: Set(now),
+            };
+            post(tx, candidate, &from, kind).await?
+        }
+        BoardCommand::Read {
+            agent,
+            ack_through,
+            topic,
+            limit,
+        } => {
+            if let Some(ack) = ack_through.filter(|&ack| Some(ack) > cursor) {
+                // Only an inbox sequence in the next page can move the global cursor.
+                let page = inbox(&agent, cursor)
+                    .select_only()
+                    .column(message::Column::Seq)
+                    .limit(u64::from(hunt_domain::board::MAX_PAGE_SIZE))
+                    .into_tuple::<i64>()
+                    .all(tx)
+                    .await?;
+                if !page.contains(&ack.get()) {
+                    return Err(BoardError::Invalid("ack_through").into());
+                }
+                cursor = Some(ack);
+                update.cursor = Set(Some(ack.get()));
+            }
+            let mut query = inbox(&agent, cursor);
+            if let Some(topic) = topic {
+                query = query.filter(message::Column::Topic.eq(topic.as_str()));
+            }
+            let messages = query
+                .limit(u64::from(limit))
+                .all(tx)
+                .await?
+                .into_iter()
+                .map(decode_message)
+                .collect::<Result<_, _>>()?;
+            BoardReply::Messages { messages, cursor }
+        }
+        BoardCommand::Claim {
+            agent,
+            resources,
+            ttl_secs,
+            note,
+        } => {
+            let expires_at = now
+                .checked_add(i64::from(ttl_secs))
+                .ok_or(BoardError::Invalid("expires_at"))?;
+            acquire(tx, agent, resources, now, expires_at, note).await?
+        }
+        BoardCommand::Release { agent, resources } => {
+            let count = claim::Entity::delete_many()
+                .filter(claim::Column::Holder.eq(agent.as_str()))
+                .filter(claim::Column::ExpiresAt.gt(now))
+                .filter(claim::Column::Resource.is_in(resources.iter().map(ResourceKey::as_str)))
+                .exec(tx)
+                .await?
+                .rows_affected;
+            BoardReply::Released { count }
+        }
+        BoardCommand::Join { .. } | BoardCommand::Status => unreachable!(),
+    };
+    update.update(tx).await?;
+    Ok(reply)
+}
+
+fn inbox(id: &AgentId, cursor: Option<Seq>) -> sea_orm::Select<message::Entity> {
+    message::Entity::find()
+        .filter(message::Column::Sender.ne(id.as_str()))
+        .filter(
+            Condition::any()
+                .add(message::Column::Recipient.is_null())
+                .add(message::Column::Recipient.eq(id.as_str())),
+        )
+        .filter(message::Column::Seq.gt(cursor.map_or(0, Seq::get)))
+        .order_by_asc(message::Column::Seq)
+}
+
+async fn post(
+    tx: &DatabaseTransaction,
+    candidate: message::ActiveModel,
+    from: &AgentId,
+    kind: MessageKind,
+) -> Result<BoardReply, StoreError> {
+    if let Some(key) = candidate.dedupe_key.as_ref() {
+        if let Some(old) = message::Entity::find()
+            .filter(message::Column::Sender.eq(from.as_str()))
+            .filter(message::Column::DedupeKey.eq(key))
+            .one(tx)
+            .await?
+        {
+            if old.topic != *candidate.topic.as_ref()
+                || old.recipient != *candidate.recipient.as_ref()
+                || old.kind_json != *candidate.kind_json.as_ref()
+                || old.body != *candidate.body.as_ref()
+            {
+                return Err(BoardError::DedupeConflict.into());
+            }
+            return Ok(BoardReply::Posted {
+                seq: Seq::try_from(old.seq)?,
+            });
+        }
+    }
+    if let Some(recipient) = candidate.recipient.as_ref() {
+        registered(tx, &AgentId::parse(recipient)?).await?;
+    }
+    if let MessageKind::Reply { to } = kind {
+        inbox(from, None)
+            .filter(message::Column::Seq.eq(to.get()))
+            .filter(message::Column::Topic.eq(candidate.topic.as_ref()))
+            .one(tx)
+            .await?
+            .ok_or(BoardError::InvalidReply)?;
+    }
+    let result = message::Entity::insert(candidate).exec(tx).await?;
+    Ok(BoardReply::Posted {
+        seq: Seq::try_from(result.last_insert_id)?,
+    })
+}
+
+async fn acquire(
+    tx: &DatabaseTransaction,
+    agent: AgentId,
+    resources: Vec<ResourceKey>,
+    now: i64,
+    expires_at: i64,
+    note: String,
+) -> Result<BoardReply, StoreError> {
+    let held = claim::Entity::find()
+        .filter(claim::Column::Resource.is_in(resources.iter().map(ResourceKey::as_str)))
+        .filter(claim::Column::ExpiresAt.gt(now))
+        .filter(claim::Column::Holder.ne(agent.as_str()))
+        .order_by_asc(claim::Column::Resource)
+        .all(tx)
+        .await?;
+    if !held.is_empty() {
+        return Ok(BoardReply::ClaimDenied {
+            held: decode_claims(held)?,
+        });
+    }
+    let claims: Vec<_> = resources
+        .into_iter()
+        .map(|resource| BoardClaim {
+            resource,
+            agent: agent.clone(),
+            expires_at,
+            note: note.clone(),
+        })
+        .collect();
+    claim::Entity::insert_many(claims.iter().map(|item| claim::ActiveModel {
+        resource: Set(item.resource.to_string()),
+        holder: Set(item.agent.to_string()),
+        expires_at: Set(item.expires_at),
+        note: Set(item.note.clone()),
+    }))
+    .on_conflict(
+        OnConflict::column(claim::Column::Resource)
+            .update_columns([
+                claim::Column::Holder,
+                claim::Column::ExpiresAt,
+                claim::Column::Note,
+            ])
+            .to_owned(),
+    )
+    .exec_without_returning(tx)
+    .await?;
+    Ok(BoardReply::Claimed { claims })
+}
+
+async fn snapshot(
+    tx: &DatabaseTransaction,
+    now: i64,
+) -> Result<(Vec<BoardAgent>, Vec<BoardClaim>), StoreError> {
+    let agents = agent::Entity::find()
+        .order_by_asc(agent::Column::Id)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(BoardAgent {
+                agent: AgentId::parse(row.id)?,
+                harness: row.harness,
+                role: row.role,
+                last_seen: row.last_seen,
+            })
+        })
+        .collect::<Result<_, BoardError>>()?;
+    let claims = claim::Entity::find()
+        .filter(claim::Column::ExpiresAt.gt(now))
+        .order_by_asc(claim::Column::Resource)
+        .all(tx)
+        .await?;
+    Ok((agents, decode_claims(claims)?))
+}
+
+fn decode_claims(rows: Vec<claim::Model>) -> Result<Vec<BoardClaim>, StoreError> {
+    rows.into_iter()
+        .map(|row| {
+            Ok(BoardClaim {
+                resource: ResourceKey::parse(row.resource)?,
+                agent: AgentId::parse(row.holder)?,
+                expires_at: row.expires_at,
+                note: row.note,
+            })
+        })
+        .collect()
+}
+
+fn decode_message(row: message::Model) -> Result<BoardMessage, StoreError> {
+    Ok(BoardMessage {
+        seq: Seq::try_from(row.seq)?,
+        from: AgentId::parse(row.sender)?,
+        topic: Topic::parse(row.topic)?,
+        to: row.recipient.map(AgentId::parse).transpose()?,
+        kind: serde_json::from_str(&row.kind_json)
+            // A decoder error can quote the private contents of a corrupt row.
+            .map_err(|_private_error| BoardError::Invalid("stored message kind"))?,
+        body: row.body,
+        created_at: row.created_at,
+    })
+}

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod board;
 pub mod server;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,7 @@ pub use server::{McpServer, McpServerError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolCapability {
     ReadOnlyQuery,
+    AgentCoordination,
     LocalLedgerMutation,
     ArtifactVerification,
     HumanGatedDraft,
@@ -79,11 +81,11 @@ impl ToolRegistry {
         self.tools.values().collect()
     }
 
-    /// Constructs the canonical 18-tool HuntOS MCP registry matching
+    /// Constructs the canonical 24-tool HuntOS MCP registry matching
     /// `orchestrator/hunt_orchestrator/config.py`.
     pub fn default_hunt_tools() -> Result<Self, RegistryError> {
         let mut registry = Self::new();
-        for spec in canonical_tool_specs() {
+        for spec in canonical_tool_specs().into_iter().chain(board::specs()) {
             registry.register(spec)?;
         }
         Ok(registry)
@@ -435,9 +437,26 @@ mod tests {
     ];
 
     #[test]
-    fn default_registry_contains_all_18_python_identifier_tools_with_exact_gates() {
+    fn default_registry_contains_all_24_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 18);
+        assert_eq!(registry.list().len(), 24);
+
+        for name in [
+            "board_join",
+            "board_post",
+            "board_read",
+            "board_claim",
+            "board_release",
+            "board_status",
+        ] {
+            let spec = registry.get(name).expect("coordination tool registered");
+            assert_eq!(spec.capability, ToolCapability::AgentCoordination);
+            assert!(!spec.requires_human_approval);
+            assert_eq!(spec.input_schema["additionalProperties"], false);
+            let fields = &spec.input_schema["properties"];
+            assert!(fields.get("action").is_none());
+            assert!(fields.get("human_approved").is_none());
+        }
 
         for name in EXPECTED_READ_ONLY {
             let spec = registry.get(name).expect("read-only tool registered");

@@ -40,6 +40,7 @@ from hunt_orchestrator.comms_bridge import (
 )
 from hunt_orchestrator.config import (
     CONFIRMATION_REQUIRED_MCP_TOOLS,
+    COORDINATION_MCP_TOOLS,
     DEFAULT_DENIED_TOOLS,
     READ_ONLY_MCP_TOOLS,
     BackendConfig,
@@ -93,6 +94,7 @@ __all__ = [
     "BitwardenVault",
     "CAREER_GUIDE_TOOLS",
     "CONFIRMATION_REQUIRED_MCP_TOOLS",
+    "COORDINATION_MCP_TOOLS",
     "CareerGuideHarness",
     "ChannelKind",
     "CommsBridgeError",

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod crypto;
 pub mod entities;
 pub mod migration;
@@ -64,6 +65,8 @@ pub struct LedgerRecord {
 /// Storage boundary errors preserving full underlying causes.
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error(transparent)]
+    Board(#[from] hunt_domain::board::BoardError),
     #[error("opportunity not found: {0}")]
     NotFound(OpportunityId),
     #[error("recruiter thread not found: {0}")]

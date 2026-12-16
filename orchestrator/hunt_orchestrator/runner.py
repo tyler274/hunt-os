@@ -10,6 +10,7 @@ from typing import Any
 from hunt_orchestrator.config import (
     ALL_DECLARED_MCP_TOOLS,
     CONFIRMATION_REQUIRED_MCP_TOOLS,
+    COORDINATION_MCP_TOOLS,
     ApprovalHandler,
     ConfigValidationError,
     OrchestratorConfig,
@@ -22,6 +23,7 @@ from hunt_orchestrator.events import (
     TokenUsageEvent,
     ToolCallEvent,
     ToolResultEvent,
+    is_board_telemetry,
 )
 from hunt_orchestrator.mcp_client import HuntMcpStdioClient
 
@@ -82,6 +84,7 @@ DEFAULT_ROLE_SPECS: dict[AgentRole, RoleSpec] = {
             "and exclude any duplicate requisitions. Never bypass CAPTCHAs or anti-bot gates."
         ),
         enabled_mcp_tools=(
+            *COORDINATION_MCP_TOOLS,
             "search_ats_openings",
             "verify_opening_liveness",
             "check_company_policy",
@@ -106,6 +109,7 @@ DEFAULT_ROLE_SPECS: dict[AgentRole, RoleSpec] = {
             "or skills."
         ),
         enabled_mcp_tools=(
+            *COORDINATION_MCP_TOOLS,
             "get_opportunity",
             "get_fact_graph",
             "compile_tailored_resume",
@@ -128,6 +132,7 @@ DEFAULT_ROLE_SPECS: dict[AgentRole, RoleSpec] = {
             "for explicit human confirmation."
         ),
         enabled_mcp_tools=(
+            *COORDINATION_MCP_TOOLS,
             "get_opportunity",
             "check_company_policy",
             "check_recruiter_lock",
@@ -152,6 +157,7 @@ DEFAULT_ROLE_SPECS: dict[AgentRole, RoleSpec] = {
             "contact details, tokens, or recruiter PII into public notes."
         ),
         enabled_mcp_tools=(
+            *COORDINATION_MCP_TOOLS,
             "list_opportunities",
             "get_opportunity",
             "list_inbox_events",
@@ -173,6 +179,7 @@ DEFAULT_ROLE_SPECS: dict[AgentRole, RoleSpec] = {
             "career evidence."
         ),
         enabled_mcp_tools=(
+            *COORDINATION_MCP_TOOLS,
             "get_opportunity",
             "get_fact_graph",
             "get_interview_pack",
@@ -262,6 +269,7 @@ class HuntOrchestrator:
         role: AgentRole,
         *,
         db_path: str = ":memory:",
+        board_db_path: str | None = None,
         binary: str | None = None,
         fact_graph: str | None = None,
         emitter: EventStreamEmitter | None = None,
@@ -270,11 +278,18 @@ class HuntOrchestrator:
         """Create a role-scoped ``HuntMcpStdioClient`` wired to telemetry and safety gates."""
         spec = self.role_spec(role)
         resolved_bin = binary or self._config.mcp_server.command
+        policy = self._config.safety
+        permitted = (
+            policy.read_only_mcp_tools + policy.coordination_mcp_tools
+            + policy.confirmation_required_mcp_tools
+        )
         return HuntMcpStdioClient.from_db(
             db_path=db_path,
+            board_db_path=board_db_path,
             binary=resolved_bin,
             fact_graph=fact_graph,
             role=spec.name,
+            enabled_tools=tuple(tool for tool in spec.enabled_mcp_tools if tool in permitted),
             emitter=emitter,
             safety_gate=safety_gate,
         )
@@ -352,8 +367,15 @@ async def stream_sdk_response(
     """
     enforcer = safety_gate or SafetyGateEnforcer()
 
+    tool_calls = getattr(response, "tool_calls", None)
+    calls = tool_calls if isinstance(tool_calls, (list, tuple)) else ()
+    names = [
+        str(getattr(call, "name", None) or (call.get("name") if isinstance(call, Mapping) else "unknown"))
+        for call in calls
+    ]
+    # Free-form thoughts can quote a board message verbatim.
     thoughts = getattr(response, "thoughts", None)
-    if thoughts is not None:
+    if thoughts is not None and not any(map(is_board_telemetry, names)):
         if hasattr(thoughts, "__aiter__"):
             async for chunk in thoughts:
                 text = str(chunk).strip()
@@ -365,10 +387,8 @@ async def stream_sdk_response(
                 if text:
                     emitter.emit(ThoughtEvent(role=role, text=text))
 
-    tool_calls = getattr(response, "tool_calls", None)
-    if isinstance(tool_calls, (list, tuple)):
-        for call in tool_calls:
-            tool_name = str(getattr(call, "name", None) or (call.get("name") if isinstance(call, Mapping) else "unknown"))
+    if calls:
+        for call, tool_name in zip(calls, names, strict=True):
             raw_args = getattr(call, "arguments", None)
             if raw_args is None and isinstance(call, Mapping):
                 raw_args = call.get("arguments", {})
@@ -395,7 +415,7 @@ async def stream_sdk_response(
                         summary=summary,
                     )
                 )
-                enforcer.check_or_halt(result_val, role=role, emitter=emitter)
+                enforcer.check_or_halt(result_val, role=role, emitter=emitter, tool_name=tool_name)
 
     usage = getattr(response, "usage", None)
     if usage is not None:
