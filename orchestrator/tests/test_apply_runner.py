@@ -393,6 +393,121 @@ class ApplyRunnerTests(unittest.TestCase):
             driver.submit_form(None)
         self.assertEqual(driver._page.locator("#test").input_value(), "sample")
 
+    @unittest.skipUnless(os.environ.get("HUNT_OS_SHELL_PROFILE") == "apply", "requires nix develop .#apply")
+    def test_chromium_checks_verification_at_submit_dispatch(self) -> None:
+        driver = ar.PlaywrightBrowserDriver(headless=True, timeout_ms=2500)
+        self.addCleanup(driver.close)
+        driver._context.set_offline(True)
+        page = driver._page
+        for timing, prompt, expected in (
+            ("ready", "Enter your verification code", ar.ItemStatus.CODE_REQUIRED),
+            ("waiting", "Verify you are human", ar.ItemStatus.BOT_CHECK),
+            ("waiting", "Enter your verification code", ar.ItemStatus.CODE_REQUIRED),
+            ("disabled", "Verify you are human", ar.ItemStatus.BOT_CHECK),
+            ("pointerdown", "Verify you are human", ar.ItemStatus.BOT_CHECK),
+            ("ready", "", None),
+        ):
+            with self.subTest(timing=timing, prompt=prompt):
+                driver.goto("data:text/html,<form><button type=submit disabled>Apply</button></form>")
+                page.evaluate("""([timing, prompt]) => {
+                    window.actions = [];
+                    const button = document.querySelector('button');
+                    button.addEventListener('click', () => actions.push('click'));
+                    document.querySelector('form').onsubmit = e => {
+                        e.preventDefault(); actions.push('submit');
+                    };
+                    const reveal = () => {
+                        document.body.append(prompt);
+                        button.disabled = false;
+                    };
+                    if (timing === 'disabled') setTimeout(() => document.body.append(prompt), 400);
+                    else if (timing === 'waiting') setTimeout(reveal, 400);
+                    else if (timing === 'pointerdown') {
+                        button.disabled = false;
+                        button.addEventListener('pointerdown', reveal);
+                    } else reveal();
+                }""", [timing, prompt])
+                if expected is None:
+                    driver.submit_form(None)
+                    self.assertEqual(page.evaluate("actions"), ["click", "submit"])
+                else:
+                    with self.assertRaises(ar.HumanVerificationRequired) as caught:
+                        driver.submit_form(None)
+                    self.assertEqual(page.evaluate("actions"), [])
+                    self.assertEqual(caught.exception.status, expected)
+
+    @unittest.skipUnless(os.environ.get("HUNT_OS_SHELL_PROFILE") == "apply", "requires nix develop .#apply")
+    def test_chromium_code_entry_only_allows_the_explicit_code_action(self) -> None:
+        driver = ar.PlaywrightBrowserDriver(headless=True, timeout_ms=4000)
+        self.addCleanup(driver.close)
+        driver._context.set_offline(True)
+        driver.goto("data:text/html,<form>Enter your verification code<input name=verification_code>"
+                    "<button type=submit>Verify</button></form>")
+        page = driver._page
+        page.evaluate("""() => {
+            window.submissions = 0;
+            document.querySelector('form').onsubmit = e => { e.preventDefault(); submissions++; };
+        }""")
+        driver.enter_security_code("input", "sample")
+        self.assertEqual(page.evaluate("submissions"), 1)
+        with self.assertRaises(ar.SecurityCodeRequired):
+            driver.submit_form(None)
+        page.evaluate("document.body.append('Verify you are human')")
+        with self.assertRaises(ar.HumanVerificationRequired) as caught:
+            driver.enter_security_code("input", "other")
+        self.assertEqual(caught.exception.status, ar.ItemStatus.BOT_CHECK)
+        self.assertEqual(page.locator("input").input_value(), "sample")
+        self.assertEqual(page.evaluate("submissions"), 1)
+
+    @unittest.skipUnless(os.environ.get("HUNT_OS_SHELL_PROFILE") == "apply", "requires nix develop .#apply")
+    def test_chromium_code_input_replacement_pauses_without_pressing_enter(self) -> None:
+        driver = ar.PlaywrightBrowserDriver(headless=True, timeout_ms=4000)
+        self.addCleanup(driver.close)
+        driver._context.set_offline(True)
+        driver.goto("data:text/html,<form><input name=verification_code><button>Verify</button></form>")
+        page = driver._page
+        page.evaluate("""() => {
+            window.actions = [];
+            const field = document.querySelector('input');
+            field.oninput = () => {
+                const replacement = field.cloneNode();
+                replacement.value = field.value;
+                field.replaceWith(replacement);
+                replacement.focus();
+                actions.push('replaced');
+            };
+            for (const type of ['keydown', 'click', 'submit']) {
+                document.addEventListener(type, e => { e.preventDefault(); actions.push(type); });
+            }
+        }""")
+        with self.assertRaises(ar.SecurityCodeRequired):
+            driver.enter_security_code("input", "sample")
+        self.assertEqual(page.evaluate("actions"), ["replaced"])
+
+    def test_code_prompt_during_submit_pauses_without_confirmation(self) -> None:
+        class CodePromptDriver(_FakeBrowserDriver):
+            def submit_form(self, submit_selector: str | None) -> ar.PageSnapshot:
+                raise ar.SecurityCodeRequired("Verification code required before proceeding.")
+
+        url = "https://job-boards.greenhouse.io/acmesystems/jobs/9001"
+        _insert_run_and_item(
+            self.db_path, run_id="late-code", item_id="late-code-item", opportunity_id="opp-acme-gh",
+            ats="greenhouse", apply_url=url,
+        )
+        driver = CodePromptDriver(initial_page=ar.PageSnapshot(url=url, fields=_standard_gh_fields()))
+        out = io.StringIO()
+        rc = ar.main(
+            ["--db", str(self.db_path), "--run-id", "late-code", "--mode", "submit_verified",
+             "--profile", str(self.profile_path), "--resume-dir", str(self.resume_dir)],
+            stdout=out, driver_factory=lambda: driver,
+        )
+        self.assertEqual(rc, 0)
+        row = self._query_one("SELECT status FROM apply_run_items WHERE id = ?", ("late-code-item",))
+        self.assertEqual(row["status"], "code_required")
+        opp = self._query_one("SELECT status FROM opportunities WHERE id = ?", ("opp-acme-gh",))
+        self.assertEqual(opp["status"], "queued")
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["confirmed"], 0)
+
     def test_challenge_during_fill_pauses_without_submitting(self) -> None:
         class ChallengedDriver(_FakeBrowserDriver):
             def fill_field(self, field: ar.FormField, value: str) -> None:
