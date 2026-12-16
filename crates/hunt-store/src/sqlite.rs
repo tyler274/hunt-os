@@ -903,7 +903,7 @@ pub struct EncryptedVaultReport {
 /// Local-first SQLite store backed by typed SeaORM entities and `sea-orm-migration`.
 #[derive(Debug)]
 pub struct SqliteStore {
-    db: DatabaseConnection,
+    pub(crate) db: DatabaseConnection,
     rt: Option<Runtime>,
 }
 
@@ -967,7 +967,7 @@ impl SqliteStore {
         Ok(Self { db, rt: Some(rt) })
     }
 
-    fn run<F>(&self, fut: F) -> F::Output
+    pub(crate) fn run<F>(&self, fut: F) -> F::Output
     where
         F: Future + Send,
         F::Output: Send,

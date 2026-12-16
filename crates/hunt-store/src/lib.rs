@@ -6,6 +6,7 @@ pub mod migration;
 pub mod pii;
 pub mod sqlite;
 pub mod tracker_io;
+pub mod watchlist;
 
 use std::collections::BTreeMap;
 
@@ -36,6 +37,11 @@ pub use tracker_io::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, ExportReport, ImportReport,
     KindSplitStats, PipelineStats, ResumeCount, StatusCount, TotalsStats, TrackCount,
     TrackerApplicationRow, TrackerLedgerFile, UpsertOutcome, WaveCount, CAMPAIGN_START_DATE,
+};
+pub use watchlist::{
+    infer_ats_and_board_token, DiscoveredPosting, NewWatchedCompany, PostingStatus,
+    UpsertDiscoveredPosting, WatchAts, WatchPriority, WatchedCompany, WatchedCompanyPatch,
+    WatchlistIngestReport, WatchlistSummary, WatchlistSyncReport,
 };
 
 /// Lightweight public-safe application ledger record used by `InMemoryStore` and `hunt-mcp`.
@@ -83,6 +89,14 @@ pub enum StoreError {
     ApplyRunItemNotFound { run_id: String, item_id: String },
     #[error("invalid apply run: {0}")]
     InvalidApplyRun(String),
+    #[error("watched company not found: {0}")]
+    WatchedCompanyNotFound(String),
+    #[error("invalid watched company: {0}")]
+    InvalidWatchedCompany(String),
+    #[error("discovered posting not found: {0}")]
+    DiscoveredPostingNotFound(String),
+    #[error("invalid discovered posting: {0}")]
+    InvalidDiscoveredPosting(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -1281,11 +1295,13 @@ mod tests {
             assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
 
             let statuses = store.migration_status().expect("migration status");
-            assert_eq!(statuses.len(), 2);
+            assert_eq!(statuses.len(), 3);
             assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
             assert_eq!(statuses[0].1, "Applied");
             assert_eq!(statuses[1].0, "m20261215_000002_apply_orchestration");
             assert_eq!(statuses[1].1, "Applied");
+            assert_eq!(statuses[2].0, "m20261215_000003_company_watchlist");
+            assert_eq!(statuses[2].1, "Applied");
             store.migrate_up().expect("idempotent migrate_up");
         });
 
@@ -1305,14 +1321,14 @@ mod tests {
             let applied = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after up");
-            assert_eq!(applied.len(), 2);
+            assert_eq!(applied.len(), 3);
             assert!(applied.iter().all(|m| m.status().to_string() == "Applied"));
 
             Migrator::down(&db, None).await.expect("migrator down");
             let pending = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after down");
-            assert_eq!(pending.len(), 2);
+            assert_eq!(pending.len(), 3);
             assert!(pending.iter().all(|m| m.status().to_string() == "Pending"));
 
             Migrator::up(&db, None).await.expect("migrator re-up");
@@ -1350,5 +1366,165 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watchlist_crud_sync_from_apps_diff_ingest_and_promote_work_end_to_end() {
+        let mut store = SqliteStore::open_in_memory().expect("open store");
+
+        // 1. URL ATS + board_token inference checks across Greenhouse, Ashby, Lever, Workday
+        assert_eq!(
+            infer_ats_and_board_token(
+                "https://job-boards.greenhouse.io/andurilindustries/jobs/12345",
+                None
+            ),
+            (
+                WatchAts::Greenhouse,
+                "andurilindustries".to_owned(),
+                "https://job-boards.greenhouse.io/andurilindustries".to_owned()
+            )
+        );
+        assert_eq!(
+            infer_ats_and_board_token("https://jobs.ashbyhq.com/skydio/abcd-1234", None),
+            (
+                WatchAts::Ashby,
+                "skydio".to_owned(),
+                "https://jobs.ashbyhq.com/skydio".to_owned()
+            )
+        );
+        assert_eq!(
+            infer_ats_and_board_token("https://jobs.lever.co/zoox/998877", None),
+            (
+                WatchAts::Lever,
+                "zoox".to_owned(),
+                "https://jobs.lever.co/zoox".to_owned()
+            )
+        );
+        assert_eq!(
+            infer_ats_and_board_token(
+                "https://zeissgroup.wd3.myworkdayjobs.com/en-US/External/job/Phoenix/SWE_JR-42",
+                None
+            ),
+            (
+                WatchAts::Workday,
+                "zeissgroup/External".to_owned(),
+                "https://zeissgroup.wd3.myworkdayjobs.com/External".to_owned()
+            )
+        );
+
+        // 2. Seed submitted & queued opportunities, then sync_watchlist_from_applications()
+        let submitted_opp = Opportunity {
+            id: OpportunityId::parse("anduril-1001").expect("id"),
+            company_slug: CompanySlug::parse("anduril").expect("slug"),
+            company_name: "Anduril".to_owned(),
+            role: "Senior Rust Systems Engineer".to_owned(),
+            req_id: "1001".to_owned(),
+            ats: AtsPlatform::Greenhouse,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: Some("Senior".to_owned()),
+                compensation_range: None,
+            },
+            location: "Costa Mesa, CA".to_owned(),
+            remote_eligible: false,
+            resume: "resume-rust.pdf".to_owned(),
+            url: "https://job-boards.greenhouse.io/andurilindustries/jobs/1001".to_owned(),
+            wave: "wave-1".to_owned(),
+            status: ApplicationStatus::Submitted,
+            applied_date: Some("2026-12-10".to_owned()),
+            submitted_via: SubmittedVia::AgentAuto,
+            notes: String::new(),
+        };
+        store
+            .upsert_opportunity(&submitted_opp)
+            .expect("upsert opp");
+
+        let sync_report = store
+            .sync_watchlist_from_applications()
+            .expect("sync watchlist");
+        assert_eq!(sync_report.companies_created, 1);
+        let companies = store.list_watched_companies().expect("list companies");
+        assert_eq!(companies.len(), 1);
+        assert_eq!(companies[0].ats, WatchAts::Greenhouse);
+        assert_eq!(companies[0].board_token, "andurilindustries");
+        assert_eq!(companies[0].applied_count, 1);
+
+        // 3. Ingest scanned postings: 1001 is already applied, 2002 is brand new
+        let ingest = store
+            .ingest_discovered_postings(
+                &companies[0].id,
+                &[
+                    UpsertDiscoveredPosting {
+                        req_id: "1001".to_owned(),
+                        title: "Senior Rust Systems Engineer".to_owned(),
+                        location: "Costa Mesa, CA".to_owned(),
+                        remote_eligible: false,
+                        url: "https://job-boards.greenhouse.io/andurilindustries/jobs/1001"
+                            .to_owned(),
+                        ats: WatchAts::Greenhouse,
+                    },
+                    UpsertDiscoveredPosting {
+                        req_id: "2002".to_owned(),
+                        title: "Staff GPU Kernel Engineer".to_owned(),
+                        location: "Remote US".to_owned(),
+                        remote_eligible: true,
+                        url: "https://job-boards.greenhouse.io/andurilindustries/jobs/2002"
+                            .to_owned(),
+                        ats: WatchAts::Greenhouse,
+                    },
+                ],
+                "2026-12-15T17:00:00Z",
+            )
+            .expect("ingest postings");
+        assert_eq!(ingest.fetched_count, 2);
+        assert_eq!(ingest.already_applied_count, 1);
+        assert_eq!(ingest.new_count, 1);
+        assert_eq!(ingest.total_new_for_company, 1);
+
+        let new_postings = store
+            .list_discovered_postings(Some(&companies[0].id), Some(PostingStatus::New))
+            .expect("list new");
+        assert_eq!(new_postings.len(), 1);
+        assert_eq!(new_postings[0].req_id, "2002");
+
+        // 4. Promote 2002 to Opportunity (status=Queued) -> decrements new_count to 0
+        let (promoted_posting, promoted_opp) = store
+            .promote_discovered_posting_to_opportunity(&new_postings[0].id)
+            .expect("promote");
+        assert_eq!(promoted_posting.status, PostingStatus::Queued);
+        assert_eq!(promoted_opp.status, ApplicationStatus::Queued);
+        assert_eq!(promoted_opp.req_id, "2002");
+        assert_eq!(
+            store
+                .get_watched_company(&companies[0].id)
+                .expect("refreshed")
+                .new_count,
+            0
+        );
+
+        // 5. Patch & delete watched company cleanly
+        let patched = store
+            .update_watched_company(
+                &companies[0].id,
+                &WatchedCompanyPatch {
+                    priority: Some(WatchPriority::High),
+                    watch_enabled: Some(false),
+                    keyword_filter: Some("rust, gpu".to_owned()),
+                    ..WatchedCompanyPatch::default()
+                },
+            )
+            .expect("patch company");
+        assert_eq!(patched.priority, WatchPriority::High);
+        assert!(!patched.watch_enabled);
+        assert_eq!(patched.keyword_filter, "rust, gpu");
+
+        store
+            .delete_watched_company(&companies[0].id)
+            .expect("delete company");
+        assert!(store.list_watched_companies().expect("empty").is_empty());
+        assert!(store
+            .list_discovered_postings(None, None)
+            .expect("cascaded")
+            .is_empty());
     }
 }

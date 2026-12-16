@@ -3099,7 +3099,259 @@ td.col-date, th.col-date { white-space: nowrap; }
 }
 .browser-script-row.is-selected { border-color: var(--border-strong); background: var(--c-cyan-soft); }
 .browser-enabled { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+/* --- Company Watchlist & New-Posting Monitor --- */
+.watchlist-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.watchlist-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.watchlist-stat-accent {
+  border-color: var(--border-strong);
+  background: linear-gradient(180deg, var(--c-cyan-soft), var(--surface-alt));
+}
+
+.watchlist-stat-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.watchlist-stat-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.watchlist-create-form {
+  margin-bottom: 16px;
+  padding: 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.watchlist-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.watchlist-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.watchlist-search-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 320px;
+  max-width: 520px;
+}
+
+.watchlist-posting-select {
+  width: auto;
+  min-width: 140px;
+}
+
+.watchlist-section {
+  margin-top: 16px;
+}
+
+.watchlist-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.watchlist-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.watchlist-postings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.watchlist-posting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.watchlist-posting-row:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.watchlist-posting-row.is-new {
+  border-left: 3px solid var(--c-cyan);
+}
+
+.watchlist-posting-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.watchlist-posting-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.watchlist-posting-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.watchlist-posting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.watchlist-companies-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.watchlist-company-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  transition: border-color 0.15s ease;
+}
+
+.watchlist-company-card:hover {
+  border-color: var(--border-strong);
+}
+
+.watchlist-company-card.is-paused {
+  opacity: 0.72;
+}
+
+.watchlist-company-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.watchlist-company-name {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+  margin: 0;
+}
+
+.watchlist-company-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.watchlist-company-notes {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.watchlist-company-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--grid);
+}
+
+.watchlist-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.watchlist-priority-select {
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.watchlist-badge-new {
+  background: var(--c-cyan-soft);
+  color: var(--c-cyan);
+  border-color: var(--border-strong);
+}
+
+.watchlist-badge-high {
+  background: var(--c-gold-soft);
+  color: var(--c-gold);
+}
+
 @media (max-width: 1100px) {
+  .watchlist-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .watchlist-form-grid { grid-template-columns: 1fr; }
+  .watchlist-companies-grid { grid-template-columns: 1fr; }
+  .watchlist-posting-row { flex-direction: column; align-items: flex-start; }
   .browser-layout { grid-template-columns: 1fr; }
   .swarm-workspace { grid-template-columns: 1fr; }
   .swarm-improve-grid { grid-template-columns: 1fr; }

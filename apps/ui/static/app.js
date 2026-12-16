@@ -16,6 +16,7 @@
     'overview',
     'ledger',
     'discover',
+    'watchlist',
     'apply',
     'resumes',
     'answers',
@@ -34,6 +35,7 @@
     swarm: 'Command / Swarm & Chat',
     ledger: 'Pipeline / Ledger',
     discover: 'Pipeline / Discover',
+    watchlist: 'Pipeline / Watchlist',
     apply: 'Pipeline / Apply Queue',
     threads: 'Pipeline / Threads',
     contracts: 'Pipeline / Contracts & B2B',
@@ -154,6 +156,19 @@
     discoverResults: [],
     discoverMode: '',
     discoverQueuedKeys: new Set(),
+    watchlistCompanies: [],
+    watchlistPostings: [],
+    watchlistSummary: null,
+    watchlistMode: '',
+    watchlistFilter: 'all',
+    watchlistSearch: '',
+    watchlistPostingFilter: 'new',
+    watchlistCreateOpen: false,
+    watchlistBusy: false,
+    watchlistScanningIds: new Set(),
+    watchlistDeleteConfirmId: '',
+    watchlistStatusMsg: '',
+    watchlistStatusIsError: false,
     selectedThreadId: '',
     selectedPrepOpportunityId: '',
     editingAppId: '',
@@ -744,6 +759,7 @@
         fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/watchlist', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
         state.activeTab === 'swarm'
           ? fetch('/api/swarm/status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
           : Promise.resolve(null),
@@ -754,7 +770,7 @@
           ? fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
           : Promise.resolve(null),
       ];
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, swarmRes, applyRes, vaultStatusRes] = await Promise.allSettled(polls);
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, watchlistRes, swarmRes, applyRes, vaultStatusRes] = await Promise.allSettled(polls);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
         const ledger = appsRes.value;
@@ -785,6 +801,12 @@
         state.b2bLeads = b2bRes.value.leads;
         state.b2bSummary = b2bRes.value.summary || null;
       }
+      if (watchlistRes.status === 'fulfilled' && watchlistRes.value) {
+        state.watchlistCompanies = Array.isArray(watchlistRes.value.companies) ? watchlistRes.value.companies : [];
+        state.watchlistPostings = Array.isArray(watchlistRes.value.postings) ? watchlistRes.value.postings : [];
+        state.watchlistSummary = watchlistRes.value.summary || null;
+        state.watchlistMode = watchlistRes.value.mode || '';
+      }
       if (swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
         state.swarmStatus = swarmRes.value;
       }
@@ -807,6 +829,7 @@
       renderB2bCrmSection({ preserveInlineEditor: true });
       renderThreadsView();
       renderAnswersView({ preserveInlineEditor: true });
+      renderWatchlistView();
       if (state.activeTab === 'swarm' && swarmRes && swarmRes.status === 'fulfilled' && swarmRes.value) {
         renderSwarmView();
       }
@@ -827,6 +850,7 @@
   const GLOBAL_SEARCH_KINDS = [
     { key: 'all', label: 'All' },
     { key: 'opportunity', label: 'Applications' },
+    { key: 'watchlist', label: 'Watchlist' },
     { key: 'answer', label: 'Answer Vault' },
     { key: 'b2b_lead', label: 'B2B Leads' },
     { key: 'assessment', label: 'Deadlines' },
@@ -836,6 +860,8 @@
 
   const GLOBAL_SEARCH_KIND_LABELS = {
     opportunity: 'Application',
+    watched_company: 'Watched Company',
+    discovered_posting: 'New Posting',
     answer: 'Answer Vault',
     b2b_lead: 'B2B Lead',
     assessment: 'Deadline',
@@ -1160,6 +1186,27 @@
       saveUiState();
       switchTab('threads');
       renderThreadsView();
+      return;
+    }
+
+    if (kind === 'watched_company' || kind === 'discovered_posting') {
+      const matchedComp = state.watchlistCompanies.find((c) => c && c.id === hit.id);
+      const matchedPost = state.watchlistPostings.find((p) => p && p.id === hit.id);
+      const q = matchedComp
+        ? matchedComp.name
+        : matchedPost
+          ? (matchedPost.req_id || matchedPost.title || matchedPost.company_name || '')
+          : String(hit.title || '').split('—')[0].trim();
+      state.watchlistFilter = 'all';
+      state.watchlistSearch = q;
+      if ($('watchlist-search')) $('watchlist-search').value = q;
+      if (kind === 'discovered_posting') {
+        state.watchlistPostingFilter = 'new';
+        if ($('watchlist-posting-filter')) $('watchlist-posting-filter').value = 'new';
+      }
+      saveUiState();
+      switchTab('watchlist');
+      renderWatchlistView();
       return;
     }
 
@@ -4996,7 +5043,7 @@
 
   async function loadLocalLiveData() {
     state.mode = 'local_live';
-    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, applyRes, vaultStatusRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
+    const [appsRes, statsRes, contractsRes, threadsRes, resumesRes, answersRes, assessmentsRes, b2bRes, watchlistRes, applyRes, vaultStatusRes, practiceRes, swarmRes, demoRes] = await Promise.allSettled([
       fetch('/api/applications', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/stats', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/contracts', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -5005,6 +5052,7 @@
       fetch('/api/answers', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/assessments', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/b2b-leads', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/watchlist', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/apply/runs', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/practice/problems', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)),
@@ -5047,6 +5095,17 @@
     } else {
       state.b2bLeads = [];
       state.b2bSummary = null;
+    }
+    if (watchlistRes.status === 'fulfilled' && watchlistRes.value) {
+      state.watchlistCompanies = Array.isArray(watchlistRes.value.companies) ? watchlistRes.value.companies : [];
+      state.watchlistPostings = Array.isArray(watchlistRes.value.postings) ? watchlistRes.value.postings : [];
+      state.watchlistSummary = watchlistRes.value.summary || null;
+      state.watchlistMode = watchlistRes.value.mode || '';
+    } else {
+      state.watchlistCompanies = [];
+      state.watchlistPostings = [];
+      state.watchlistSummary = null;
+      state.watchlistMode = '';
     }
     if (applyRes.status === 'fulfilled' && applyRes.value) {
       state.applyRuns = Array.isArray(applyRes.value.runs) ? applyRes.value.runs : [];
@@ -5354,6 +5413,7 @@
     renderCharts();
     renderLedger();
     renderDiscoverView();
+    renderWatchlistView();
     renderApplyView();
     renderResumesView();
     renderAnswersView();
@@ -8487,6 +8547,543 @@
     }
   }
 
+  // --- Company Watchlist & Live New-Job-Posting Monitor --------------------
+  const WATCHLIST_ATS_LABELS = {
+    greenhouse: 'Greenhouse',
+    ashby: 'Ashby',
+    lever: 'Lever',
+    workday: 'Workday CXS',
+    icims: 'iCIMS',
+    oracle: 'Oracle / Taleo',
+    custom: 'Custom',
+    unknown: 'Unknown',
+  };
+
+  function setWatchlistStatus(message, isError = false) {
+    state.watchlistStatusMsg = message || '';
+    state.watchlistStatusIsError = Boolean(isError);
+    const box = $('watchlist-status');
+    if (!box) return;
+    box.textContent = state.watchlistStatusMsg;
+    box.classList.toggle('hidden', !state.watchlistStatusMsg);
+    box.classList.toggle('is-error', state.watchlistStatusIsError);
+  }
+
+  function applyWatchlistPayload(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (Array.isArray(payload.companies)) state.watchlistCompanies = payload.companies;
+    if (Array.isArray(payload.postings)) state.watchlistPostings = payload.postings;
+    if (payload.summary) state.watchlistSummary = payload.summary;
+    if (payload.mode) state.watchlistMode = payload.mode;
+  }
+
+  async function refreshWatchlist() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/watchlist', { cache: 'no-cache' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      applyWatchlistPayload(data);
+      renderWatchlistView();
+    } catch (err) {
+      setWatchlistStatus(`Failed to load watchlist: ${err.message || err}`, true);
+    }
+  }
+
+  async function syncWatchlistFromApps() {
+    if (state.mode !== 'local_live' || state.watchlistBusy) return;
+    state.watchlistBusy = true;
+    setWatchlistStatus('Syncing watched companies from tracked applications…', false);
+    renderWatchlistView();
+    try {
+      const resp = await fetch('/api/watchlist/sync-from-apps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      applyWatchlistPayload(data);
+      const r = data.report || {};
+      setWatchlistStatus(
+        `Synced ${r.companies_synced || 0} companies (${r.companies_created || 0} new, ${r.companies_updated || 0} updated, ${r.postings_marked_applied || 0} postings marked applied).`,
+        false
+      );
+    } catch (err) {
+      setWatchlistStatus(`Watchlist sync failed: ${err.message || err}`, true);
+    } finally {
+      state.watchlistBusy = false;
+      renderWatchlistView();
+    }
+  }
+
+  async function scanAllWatchlist() {
+    if (state.mode !== 'local_live' || state.watchlistBusy) return;
+    state.watchlistBusy = true;
+    setWatchlistStatus('Scanning active watched companies for newly posted reqs…', false);
+    renderWatchlistView();
+    try {
+      const resp = await fetch('/api/watchlist/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 15 }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      applyWatchlistPayload(data);
+      setWatchlistStatus(
+        `Scan complete: ${data.scanned || 0} scanned, ${data.skipped || 0} skipped, ${data.failed || 0} failed · ${data.newly_discovered || 0} brand-new posting${data.newly_discovered === 1 ? '' : 's'} discovered.`,
+        false
+      );
+    } catch (err) {
+      setWatchlistStatus(`Watchlist scan failed: ${err.message || err}`, true);
+    } finally {
+      state.watchlistBusy = false;
+      renderWatchlistView();
+    }
+  }
+
+  async function scanOneWatchedCompany(company) {
+    if (state.mode !== 'local_live' || !company || state.watchlistScanningIds.has(company.id)) return;
+    state.watchlistScanningIds.add(company.id);
+    setWatchlistStatus(`Scanning ${company.name}…`, false);
+    renderWatchlistView();
+    try {
+      const resp = await fetch(`/api/watchlist/${encodeURIComponent(company.id)}/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      await refreshWatchlist();
+      if (data.status === 'scanned' && data.report) {
+        setWatchlistStatus(
+          `${company.name}: fetched ${data.report.fetched_count}, ${data.report.new_count} new, ${data.report.already_applied_count} already applied.`,
+          false
+        );
+      } else if (data.status === 'skipped') {
+        setWatchlistStatus(`${company.name} skipped: ${data.skipped_reason || 'unsupported ATS'}`, false);
+      } else {
+        setWatchlistStatus(`${company.name} scan failed: ${data.error || 'unknown error'}`, true);
+      }
+    } catch (err) {
+      setWatchlistStatus(`Scan failed for ${company.name}: ${err.message || err}`, true);
+    } finally {
+      state.watchlistScanningIds.delete(company.id);
+      renderWatchlistView();
+    }
+  }
+
+  async function submitCreateWatchedCompany(event) {
+    event.preventDefault();
+    if (state.mode !== 'local_live' || state.watchlistBusy) return;
+    const name = ($('watchlist-new-name')?.value || '').trim();
+    if (!name) {
+      setWatchlistStatus('Company name is required.', true);
+      return;
+    }
+    const payload = {
+      name,
+      ats: $('watchlist-new-ats')?.value || 'unknown',
+      priority: $('watchlist-new-priority')?.value || 'normal',
+      board_token: ($('watchlist-new-token')?.value || '').trim(),
+      careers_url: ($('watchlist-new-url')?.value || '').trim(),
+      keyword_filter: ($('watchlist-new-keywords')?.value || '').trim(),
+      notes: ($('watchlist-new-notes')?.value || '').trim(),
+      watch_enabled: true,
+    };
+    state.watchlistBusy = true;
+    try {
+      const resp = await fetch('/api/watchlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      $('watchlist-create-form')?.reset();
+      state.watchlistCreateOpen = false;
+      await refreshWatchlist();
+      setWatchlistStatus(`Added ${data.company?.name || name} to Watchlist.`, false);
+    } catch (err) {
+      setWatchlistStatus(`Could not add company: ${err.message || err}`, true);
+    } finally {
+      state.watchlistBusy = false;
+      renderWatchlistView();
+    }
+  }
+
+  async function patchWatchedCompany(companyId, patch) {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch(`/api/watchlist/${encodeURIComponent(companyId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      await refreshWatchlist();
+    } catch (err) {
+      setWatchlistStatus(`Update failed: ${err.message || err}`, true);
+    }
+  }
+
+  async function deleteWatchedCompany(company) {
+    if (state.mode !== 'local_live' || !company) return;
+    if (state.watchlistDeleteConfirmId !== company.id) {
+      state.watchlistDeleteConfirmId = company.id;
+      renderWatchlistView();
+      return;
+    }
+    state.watchlistDeleteConfirmId = '';
+    try {
+      const resp = await fetch(`/api/watchlist/${encodeURIComponent(company.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      await refreshWatchlist();
+      setWatchlistStatus(`Removed ${company.name} from Watchlist.`, false);
+    } catch (err) {
+      setWatchlistStatus(`Delete failed: ${err.message || err}`, true);
+    }
+  }
+
+  async function queueDiscoveredPosting(posting) {
+    if (state.mode !== 'local_live' || !posting) return;
+    try {
+      const resp = await fetch(`/api/watchlist/postings/${encodeURIComponent(posting.id)}/queue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      setWatchlistStatus(
+        `Queued "${posting.title}" (${posting.company_name}) into your Application Ledger.`,
+        false
+      );
+      await Promise.all([refreshWatchlist(), runBackgroundLiveSync()]);
+    } catch (err) {
+      setWatchlistStatus(`Queue failed: ${err.message || err}`, true);
+    }
+  }
+
+  async function dismissDiscoveredPosting(posting) {
+    if (state.mode !== 'local_live' || !posting) return;
+    try {
+      const resp = await fetch(`/api/watchlist/postings/${encodeURIComponent(posting.id)}/dismiss`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      setWatchlistStatus(`Dismissed "${posting.title}".`, false);
+      await refreshWatchlist();
+    } catch (err) {
+      setWatchlistStatus(`Dismiss failed: ${err.message || err}`, true);
+    }
+  }
+
+  function renderWatchlistView() {
+    const isLive = state.mode === 'local_live';
+    const staticNotice = $('watchlist-static-notice');
+    const liveWrap = $('watchlist-live-wrap');
+    const countPill = $('watchlist-count-pill');
+    const summary = state.watchlistSummary || {
+      total_companies: state.watchlistCompanies.length,
+      enabled_companies: state.watchlistCompanies.filter((c) => c && c.watch_enabled).length,
+      total_new: state.watchlistPostings.filter((p) => p && p.status === 'new').length,
+      total_open: state.watchlistCompanies.reduce((acc, c) => acc + Number(c?.open_count || 0), 0),
+    };
+
+    if (staticNotice) staticNotice.classList.toggle('hidden', isLive);
+    if (liveWrap) liveWrap.classList.toggle('hidden', !isLive);
+    if (countPill) {
+      const newCount = Number(summary.total_new || 0);
+      countPill.textContent = String(newCount);
+      countPill.classList.toggle('hidden', !isLive || newCount === 0);
+    }
+
+    if (!isLive) return;
+
+    if ($('watchlist-stat-companies')) $('watchlist-stat-companies').textContent = String(summary.total_companies || 0);
+    if ($('watchlist-stat-enabled')) $('watchlist-stat-enabled').textContent = String(summary.enabled_companies || 0);
+    if ($('watchlist-stat-new')) $('watchlist-stat-new').textContent = String(summary.total_new || 0);
+    if ($('watchlist-stat-open')) $('watchlist-stat-open').textContent = String(summary.total_open || 0);
+
+    const createForm = $('watchlist-create-form');
+    const addBtn = $('watchlist-add-toggle');
+    if (createForm) createForm.classList.toggle('hidden', !state.watchlistCreateOpen);
+    if (addBtn) addBtn.setAttribute('aria-expanded', state.watchlistCreateOpen ? 'true' : 'false');
+
+    const syncBtn = $('watchlist-sync-btn');
+    const scanBtn = $('watchlist-scan-all-btn');
+    if (syncBtn) syncBtn.disabled = state.watchlistBusy;
+    if (scanBtn) {
+      scanBtn.disabled = state.watchlistBusy;
+      scanBtn.textContent = state.watchlistBusy ? 'Scanning…' : 'Scan New Postings';
+    }
+
+    const pillsWrap = $('watchlist-filter-pills');
+    if (pillsWrap) {
+      pillsWrap.querySelectorAll('[data-watchlist-filter]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.watchlistFilter === state.watchlistFilter);
+      });
+    }
+
+    const q = String(state.watchlistSearch || '').trim().toLowerCase();
+    const filter = state.watchlistFilter || 'all';
+
+    const filteredCompanies = (state.watchlistCompanies || []).filter((c) => {
+      if (!c) return false;
+      if (filter === 'has_new' && Number(c.new_count || 0) <= 0) return false;
+      if (filter === 'high' && c.priority !== 'high') return false;
+      if (['workday', 'ashby', 'greenhouse'].includes(filter) && c.ats !== filter) return false;
+      if (q) {
+        const hay = [c.name, c.slug, c.ats, c.board_token, c.keyword_filter, c.notes]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const allowedCompanyIds = new Set(filteredCompanies.map((c) => c.id));
+    const postingStatusFilter = state.watchlistPostingFilter || 'new';
+    const filteredPostings = (state.watchlistPostings || []).filter((p) => {
+      if (!p) return false;
+      if (postingStatusFilter !== 'all' && p.status !== postingStatusFilter) return false;
+      if (filter !== 'all' && !allowedCompanyIds.has(p.company_id)) return false;
+      if (q) {
+        const hay = [p.company_name, p.company_slug, p.title, p.req_id, p.location, p.ats, p.status]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const postingsCountEl = $('watchlist-postings-count');
+    if (postingsCountEl) {
+      postingsCountEl.textContent = `${filteredPostings.length} posting${filteredPostings.length === 1 ? '' : 's'}`;
+    }
+
+    const postingsList = $('watchlist-postings-list');
+    if (postingsList) {
+      postingsList.replaceChildren();
+      if (!filteredPostings.length) {
+        postingsList.appendChild(
+          createEl(
+            'div',
+            'vault-item',
+            postingStatusFilter === 'new'
+              ? 'No unseen new postings match the current filter. Click "Scan New Postings" to poll watched ATS boards.'
+              : 'No discovered postings match the current filter.'
+          )
+        );
+      } else {
+        for (const posting of filteredPostings) {
+          const row = createEl('div', `watchlist-posting-row${posting.status === 'new' ? ' is-new' : ''}`);
+          const main = createEl('div', 'watchlist-posting-main');
+          main.appendChild(createEl('div', 'watchlist-posting-title', posting.title || 'Untitled Role'));
+
+          const meta = createEl('div', 'watchlist-posting-meta');
+          meta.appendChild(createEl('span', 'chip', posting.company_name || posting.company_slug || 'Company'));
+          meta.appendChild(createEl('span', 'chip', WATCHLIST_ATS_LABELS[posting.ats] || posting.ats || 'ATS'));
+          if (posting.req_id) meta.appendChild(createEl('span', 'chip tabular', `Req ${posting.req_id}`));
+          if (posting.location) meta.appendChild(createEl('span', '', posting.location));
+          if (posting.remote_eligible) meta.appendChild(createEl('span', 'chip', 'Remote'));
+          meta.appendChild(
+            createEl(
+              'span',
+              `chip${posting.status === 'new' ? ' watchlist-badge-new' : ''}`,
+              posting.status || 'new'
+            )
+          );
+          main.appendChild(meta);
+          row.appendChild(main);
+
+          const actions = createEl('div', 'watchlist-posting-actions');
+          if (posting.url && /^https?:\/\//i.test(posting.url)) {
+            const link = createEl('a', 'btn btn-sm btn-ghost', 'Open JD');
+            link.href = posting.url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            actions.appendChild(link);
+          }
+          if (posting.status === 'new') {
+            const queueBtn = createEl('button', 'btn btn-primary btn-sm', 'Queue to Apply');
+            queueBtn.type = 'button';
+            queueBtn.addEventListener('click', () => queueDiscoveredPosting(posting));
+            actions.appendChild(queueBtn);
+
+            const dismissBtn = createEl('button', 'btn btn-sm btn-ghost', 'Dismiss');
+            dismissBtn.type = 'button';
+            dismissBtn.addEventListener('click', () => dismissDiscoveredPosting(posting));
+            actions.appendChild(dismissBtn);
+          }
+          row.appendChild(actions);
+          postingsList.appendChild(row);
+        }
+      }
+    }
+
+    const companiesCountEl = $('watchlist-companies-count');
+    if (companiesCountEl) {
+      companiesCountEl.textContent = `${filteredCompanies.length} compan${filteredCompanies.length === 1 ? 'y' : 'ies'}`;
+    }
+
+    const companiesList = $('watchlist-companies-list');
+    if (companiesList) {
+      companiesList.replaceChildren();
+      if (!filteredCompanies.length) {
+        companiesList.appendChild(
+          createEl(
+            'div',
+            'vault-item',
+            'No watched companies match your filter. Click "Sync from Applied" or "+ Watch Company" to start monitoring.'
+          )
+        );
+      } else {
+        for (const company of filteredCompanies) {
+          const card = createEl(
+            'article',
+            `watchlist-company-card${company.watch_enabled ? '' : ' is-paused'}`
+          );
+
+          const head = createEl('div', 'watchlist-company-head');
+          const titleWrap = createEl('div', '');
+          titleWrap.appendChild(createEl('h4', 'watchlist-company-name', company.name || company.slug));
+          const subMeta = createEl('div', 'watchlist-company-meta');
+          subMeta.appendChild(createEl('span', 'chip', WATCHLIST_ATS_LABELS[company.ats] || company.ats));
+          if (company.board_token) {
+            subMeta.appendChild(createEl('span', 'tabular', company.board_token));
+          }
+          titleWrap.appendChild(subMeta);
+          head.appendChild(titleWrap);
+
+          const badges = createEl('div', 'role-meta');
+          if (Number(company.new_count || 0) > 0) {
+            badges.appendChild(createEl('span', 'chip watchlist-badge-new tabular', `${company.new_count} new`));
+          }
+          if (company.priority === 'high') {
+            badges.appendChild(createEl('span', 'chip watchlist-badge-high', 'High'));
+          }
+          badges.appendChild(createEl('span', 'chip tabular', `${company.applied_count || 0} applied`));
+          badges.appendChild(createEl('span', 'chip tabular', `${company.open_count || 0} open`));
+          head.appendChild(badges);
+          card.appendChild(head);
+
+          if (company.keyword_filter || company.last_scanned_at) {
+            const detailMeta = createEl('div', 'watchlist-company-meta');
+            if (company.keyword_filter) {
+              detailMeta.appendChild(createEl('span', '', `Keywords: ${company.keyword_filter}`));
+            }
+            if (company.last_scanned_at) {
+              detailMeta.appendChild(createEl('span', 'tabular', `Last scan: ${company.last_scanned_at}`));
+            }
+            card.appendChild(detailMeta);
+          }
+
+          if (company.notes) {
+            card.appendChild(createEl('p', 'watchlist-company-notes', company.notes));
+          }
+
+          const controls = createEl('div', 'watchlist-company-controls');
+          const leftCtrls = createEl('div', 'inline-actions');
+
+          const toggleLabel = createEl('label', 'watchlist-toggle-label');
+          const toggleInput = document.createElement('input');
+          toggleInput.type = 'checkbox';
+          toggleInput.checked = Boolean(company.watch_enabled);
+          toggleInput.addEventListener('change', () => {
+            patchWatchedCompany(company.id, { watch_enabled: toggleInput.checked });
+          });
+          toggleLabel.appendChild(toggleInput);
+          toggleLabel.appendChild(createEl('span', '', company.watch_enabled ? 'Watching' : 'Paused'));
+          leftCtrls.appendChild(toggleLabel);
+
+          const prioSelect = createEl('select', 'watchlist-priority-select');
+          prioSelect.setAttribute('aria-label', `Priority for ${company.name}`);
+          for (const optVal of ['high', 'normal', 'low']) {
+            const opt = document.createElement('option');
+            opt.value = optVal;
+            opt.textContent = optVal.charAt(0).toUpperCase() + optVal.slice(1);
+            if (company.priority === optVal) opt.selected = true;
+            prioSelect.appendChild(opt);
+          }
+          prioSelect.addEventListener('change', () => {
+            patchWatchedCompany(company.id, { priority: prioSelect.value });
+          });
+          leftCtrls.appendChild(prioSelect);
+          controls.appendChild(leftCtrls);
+
+          const rightCtrls = createEl('div', 'inline-actions');
+          if (company.careers_url && /^https?:\/\//i.test(company.careers_url)) {
+            const boardLink = createEl('a', 'btn btn-sm btn-ghost', 'Board');
+            boardLink.href = company.careers_url;
+            boardLink.target = '_blank';
+            boardLink.rel = 'noopener noreferrer';
+            rightCtrls.appendChild(boardLink);
+          }
+          const scanning = state.watchlistScanningIds.has(company.id);
+          const scanOneBtn = createEl('button', 'btn btn-sm', scanning ? 'Scanning…' : 'Scan');
+          scanOneBtn.type = 'button';
+          scanOneBtn.disabled = scanning || state.watchlistBusy;
+          scanOneBtn.addEventListener('click', () => scanOneWatchedCompany(company));
+          rightCtrls.appendChild(scanOneBtn);
+
+          const confirming = state.watchlistDeleteConfirmId === company.id;
+          const delBtn = createEl(
+            'button',
+            `btn btn-sm ${confirming ? 'btn-danger' : 'btn-ghost'}`,
+            confirming ? 'Confirm Delete' : 'Remove'
+          );
+          delBtn.type = 'button';
+          delBtn.addEventListener('click', () => deleteWatchedCompany(company));
+          rightCtrls.appendChild(delBtn);
+
+          controls.appendChild(rightCtrls);
+          card.appendChild(controls);
+          companiesList.appendChild(card);
+        }
+      }
+    }
+  }
+
+  function bindWatchlistEvents() {
+    $('watchlist-sync-btn')?.addEventListener('click', syncWatchlistFromApps);
+    $('watchlist-scan-all-btn')?.addEventListener('click', scanAllWatchlist);
+    $('watchlist-add-toggle')?.addEventListener('click', () => {
+      state.watchlistCreateOpen = !state.watchlistCreateOpen;
+      renderWatchlistView();
+      if (state.watchlistCreateOpen) $('watchlist-new-name')?.focus();
+    });
+    $('watchlist-new-cancel')?.addEventListener('click', () => {
+      state.watchlistCreateOpen = false;
+      renderWatchlistView();
+    });
+    $('watchlist-create-form')?.addEventListener('submit', submitCreateWatchedCompany);
+    $('watchlist-filter-pills')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-watchlist-filter]');
+      if (!btn) return;
+      state.watchlistFilter = btn.dataset.watchlistFilter || 'all';
+      renderWatchlistView();
+    });
+    $('watchlist-search')?.addEventListener('input', (e) => {
+      state.watchlistSearch = e.target.value || '';
+      renderWatchlistView();
+    });
+    $('watchlist-posting-filter')?.addEventListener('change', (e) => {
+      state.watchlistPostingFilter = e.target.value || 'new';
+      renderWatchlistView();
+    });
+  }
+
   function bindBrowserEvents() {
     state.browserScripts = [];
     state.browserBuiltin = null;
@@ -8502,6 +9099,7 @@
     document.addEventListener('scroll', scheduleBrowserViewport, true);
   }
 
+  bindWatchlistEvents();
   bindEvents();
   restoreUiState();
   loadData();
