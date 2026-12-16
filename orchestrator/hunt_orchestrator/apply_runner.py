@@ -956,6 +956,51 @@ def resolve_adapter(ats_name: str, apply_url: str) -> BaseAtsAdapter | None:
 class HumanVerificationRequired(ApplyRunnerError):
     """A challenge appeared after the initial page snapshot."""
 
+    status = ItemStatus.BOT_CHECK
+
+
+class SecurityCodeRequired(HumanVerificationRequired):
+    status = ItemStatus.CODE_REQUIRED
+
+
+# Playwright can wait for a disabled control after Python has checked the page.
+# Capture before page handlers and latch a refusal through the whole input sequence.
+_INSTALL_SUBMIT_GUARD = """({bot, code, codeField}) => {
+    let blocked = null;
+    let codeInput = null;
+    function guard(event) {
+        if (event.type === 'keydown' && event.key !== 'Enter') return;
+        try {
+            const text = [document.title, document.body.innerText,
+                          document.documentElement.outerHTML].join('\\n').toLowerCase();
+            const page = location.href.toLowerCase() + '\\n' + text;
+            const codeAction = codeInput?.isConnected && (event.target === codeInput ||
+                (codeInput.form && codeInput.form === (event.target.form || event.target)));
+            if (bot.some(signal => page.includes(signal))) blocked = 'bot_check';
+            else if (!blocked && !codeAction &&
+                     (code.some(signal => text.includes(signal)) || document.querySelector(codeField))) {
+                blocked = 'code_required';
+            }
+        } catch {
+            blocked = 'bot_check';
+        }
+        if (blocked) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }
+    const events = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'submit', 'keydown'];
+    for (const type of events) window.addEventListener(type, guard, true);
+    Object.defineProperty(window, '__huntSubmitGuard', {value: input => {
+        codeInput = input;
+        return blocked;
+    }});
+}"""
+_CODE_FIELD_SELECTOR = (
+    'input:not([type="hidden"]):is([name*="security" i], [name*="verification" i], '
+    '[autocomplete="one-time-code"], [id="security_code"], [id="verification_code"])'
+)
+
 
 class PlaywrightBrowserDriver:
     """Lazy Playwright sync_api driver used only during live browser runs."""
@@ -971,6 +1016,12 @@ class PlaywrightBrowserDriver:
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=headless)
         self._context = self._browser.new_context()
+        signals = json.dumps({
+            "bot": [key for key, _ in _BOT_CHECK_SIGNALS],
+            "code": _SECURITY_CODE_SIGNALS,
+            "codeField": _CODE_FIELD_SELECTOR,
+        })
+        self._context.add_init_script(script=f"({_INSTALL_SUBMIT_GUARD})({signals})")
         self._page = self._context.new_page()
         self._page.set_default_timeout(timeout_ms)
 
@@ -978,10 +1029,27 @@ class PlaywrightBrowserDriver:
         self._page.goto(url, wait_until="domcontentloaded")
         return self._snapshot()
 
-    def _check_before_action(self) -> None:
-        reason = BaseAtsAdapter().detect_bot_check(self._page_signals())
+    def _check_dispatch(self, code_input: Any = None) -> None:
+        blocked = self._page.evaluate(
+            "input => window.__huntSubmitGuard ? window.__huntSubmitGuard(input) : 'bot_check'",
+            code_input,
+        )
+        if blocked == ItemStatus.CODE_REQUIRED.value:
+            raise SecurityCodeRequired("Verification code required before proceeding.")
+        if blocked:
+            raise HumanVerificationRequired("Human verification required — action stopped.")
+
+    def _check_before_action(self, *, entering_code: bool = False) -> None:
+        page = self._page_signals()
+        adapter = BaseAtsAdapter()
+        reason = adapter.detect_bot_check(page)
         if reason:
             raise HumanVerificationRequired(reason)
+        self._check_dispatch()
+        if not entering_code and (
+            adapter.detect_security_code_prompt(page) or self._page.locator(_CODE_FIELD_SELECTOR).count()
+        ):
+            raise SecurityCodeRequired("Verification code required before proceeding.")
 
     def fill_field(self, field: FormField, value: str) -> None:
         self._check_before_action()
@@ -998,17 +1066,30 @@ class PlaywrightBrowserDriver:
         self._page.locator(field.selector).first.set_input_files(str(file_path))
 
     def enter_security_code(self, selector: str, code: str) -> PageSnapshot:
-        self._check_before_action()
-        self._page.locator(selector).first.fill(code)
-        self._check_before_action()
-        self._page.keyboard.press("Enter")
+        self._check_before_action(entering_code=True)
+        field = self._page.locator(selector).first.element_handle()
+        self._check_before_action(entering_code=True)
+        field.fill(code)
+        self._check_before_action(entering_code=True)
+        self._check_dispatch(field)
+        try:
+            field.press("Enter")
+        finally:
+            self._check_dispatch()
         self._page.wait_for_timeout(1200)
         return self._snapshot()
 
     def submit_form(self, submit_selector: str | None) -> PageSnapshot:
         sel = submit_selector or "button[type='submit'], input[type='submit']"
         self._check_before_action()
-        self._page.locator(sel).first.click()
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        try:
+            self._page.locator(sel).first.click()
+        except PlaywrightTimeoutError:
+            self._check_before_action()
+            raise
+        self._check_dispatch()
         self._page.wait_for_timeout(1500)
         return self._snapshot()
 
@@ -1551,7 +1632,7 @@ class ApplyOrchestrator:
                         resume_path=resume_path,
                     )
                 except HumanVerificationRequired as exc:
-                    outcome_status = ItemStatus.BOT_CHECK
+                    outcome_status = exc.status
                     reason = redact_pii(str(exc), self._profile)
                     self._repo.update_item(
                         item.id, status=outcome_status, last_message=reason, clear_provided_code=True
