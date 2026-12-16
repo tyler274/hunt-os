@@ -899,6 +899,16 @@ mod tests {
         store
             .check_submission_policy(&company, &next, &today)
             .expect("submissions outside the 30-day window free the cap");
+        store
+            .check_batch_submission_policy(&company, &next, &today, 1)
+            .expect("one earlier role in the batch leaves one slot");
+        assert!(matches!(
+            store.check_batch_submission_policy(&company, &next, &today, 2),
+            Err(StoreError::Policy(PolicyViolation::RollingCapReached {
+                used: 2,
+                ..
+            }))
+        ));
 
         store
             .upsert_opportunity(&campaign_opportunity(

@@ -168,6 +168,8 @@ class ItemStatus(str, Enum):
     CODE_REQUIRED = "code_required"
     CONFIRMED = "confirmed"
     FAILED = "failed"
+    PREFLIGHT_BLOCKED = "preflight_blocked"
+    CANCELLED = "cancelled"
 
 
 class RunStatus(str, Enum):
@@ -1549,6 +1551,12 @@ class ApplyOrchestrator:
             for item in items:
                 if item.status == ItemStatus.CONFIRMED.value:
                     confirmed += 1
+                    continue
+                # The Rust pre-flight gate owns these verdicts; never open their forms.
+                if item.status == ItemStatus.PREFLIGHT_BLOCKED.value:
+                    failed += 1
+                    continue
+                if item.status == ItemStatus.CANCELLED.value:
                     continue
 
                 self._emit(

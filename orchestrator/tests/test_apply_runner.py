@@ -310,6 +310,48 @@ class ApplyRunnerTests(unittest.TestCase):
         self.assertEqual(bad_row["status"], "failed")
         self.assertIn("1-page gate", bad_row["last_message"])
 
+    def test_preflight_blocked_and_cancelled_items_never_reach_the_browser(self) -> None:
+        for item_id, opp_id in (("item-blocked", "opp-acme-gh"), ("item-cancelled", "opp-nimbus-ashby")):
+            _insert_run_and_item(
+                self.db_path,
+                run_id="run-gated",
+                item_id=item_id,
+                opportunity_id=opp_id,
+                ats="greenhouse",
+                apply_url="https://job-boards.greenhouse.io/acmesystems/jobs/9001",
+            )
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            "UPDATE apply_run_items SET status = 'preflight_blocked', last_message = 'Pre-flight policy block' WHERE id = 'item-blocked'"
+        )
+        conn.execute("UPDATE apply_run_items SET status = 'cancelled' WHERE id = 'item-cancelled'")
+        conn.commit()
+        conn.close()
+
+        def no_browser() -> ar.BrowserDriver:
+            raise AssertionError("gated items must never open a browser")
+
+        repo = ar.ApplyRunRepository(self.db_path)
+        try:
+            summary = ar.ApplyOrchestrator(
+                repo,
+                ar.CandidateProfile.from_dict(_sample_profile_dict()),
+                mode=ar.ApplyMode.SUBMIT_VERIFIED,
+                resume_dir=self.resume_dir,
+                driver_factory=no_browser,
+                stdout=io.StringIO(),
+            ).run("run-gated")
+        finally:
+            repo.close()
+
+        self.assertEqual(summary["confirmed"], 0)
+        self.assertEqual(summary["failed"], 1)
+        blocked = self._query_one("SELECT status, last_message FROM apply_run_items WHERE id = ?", ("item-blocked",))
+        self.assertEqual(blocked["status"], "preflight_blocked")
+        self.assertEqual(blocked["last_message"], "Pre-flight policy block")
+        cancelled = self._query_one("SELECT status FROM apply_run_items WHERE id = ?", ("item-cancelled",))
+        self.assertEqual(cancelled["status"], "cancelled")
+
     def test_answer_vault_matching_and_needs_input_pause_captures_exact_missing_questions(self) -> None:
         _insert_run_and_item(
             self.db_path,
