@@ -71,6 +71,12 @@ Two relational tables track every apply batch and per-application checkpoint alo
    - `draft_only`: Stops before Submit and marks `draft_ready`.
    - `submit_verified`: Submits only when zero required questions are missing and zero bot checks are present, inspects the post-submit page for email verification prompts or bot gates, verifies the confirmation page (`/confirmation`, `/thanks`, or confirmation heading), marks `apply_run_items.status = 'confirmed'`, and transitions `opportunities.status = 'submitted'` while preserving any existing `applied_date`.
 
+## Run the browser locally
+
+On Linux, start `hunt serve` inside `nix develop .#apply`. This shell provides the Python Playwright client and its Chromium browser. It does not sign in, unlock a vault, or authorize submission. The default shell still supports `dry_run` without a browser.
+
+The driver checks the rendered page again before filling a field, attaching a file, entering a code, or clicking submit. If verification appears, the item pauses for the operator.
+
 ## Answer Vault Closed-Loop Learning
 
 ```mermaid
