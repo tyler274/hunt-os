@@ -3,6 +3,7 @@
 pub mod connectors;
 pub mod discovery;
 pub mod resume;
+pub mod watchlist;
 
 pub use connectors::{
     fetch_raw_postings, parse_ashby_payload, parse_greenhouse_payload, parse_lever_payload,
@@ -16,6 +17,7 @@ pub use resume::{
     PageDimensionsPts, ResumeArtifactReport, ResumeCompiler, ResumeGateError, ResumeInspection,
     ResumeVerificationError, TailoredClaims, MIN_RESUME_EXTRACTED_CHARS,
 };
+pub use watchlist::{WatchlistScanOutcome, WatchlistScanner, WatchlistTarget};
 
 #[cfg(test)]
 mod tests {

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hunt_ats::{
     discover_opportunities, inspect_pdf_file, sha256_file, sha256_hex, verify_one_page_resume,
     AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeArtifactReport,
-    ResumeGateError, UreqTransport, MIN_RESUME_EXTRACTED_CHARS,
+    ResumeGateError, UreqTransport, WatchlistScanOutcome, WatchlistScanner, WatchlistTarget,
+    MIN_RESUME_EXTRACTED_CHARS,
 };
 use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyDispatcher};
 use hunt_desktop::{browser_script_catalog, compile_user_script, require_http_url};
@@ -30,15 +31,16 @@ use hunt_store::{
     ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind, AssessmentPatch,
     AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical, BrowserScriptFilter,
     CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea, NewBrowserScript,
-    NewPracticeProblem, PracticeAttempt, PracticeDifficulty, PracticeLanguage, PracticeTestCase,
-    SelfImprovementProposal, SqliteStore, StoreError, SwarmMessage, SwarmMessageRole,
-    TrackerApplicationRow, TrackerLedgerFile,
+    NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt, PracticeDifficulty,
+    PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError,
+    SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
+    UpsertDiscoveredPosting, WatchAts, WatchPriority, WatchedCompany, WatchedCompanyPatch,
 };
 use serde_json::{json, Value};
 
 use crate::demo::{
     demo_discovery_catalog, demo_fact_graph, demo_resume_catalog, demo_swarm_conversations,
-    seed_default_practice_problems_if_empty,
+    demo_watchlist_scan_postings, seed_default_practice_problems_if_empty,
 };
 use crate::{CliError, DEFAULT_CAMPAIGN_NAME, DEFAULT_DAILY_GOAL, DEFAULT_UPDATED_AT};
 
@@ -63,6 +65,10 @@ pub const DEFAULT_SERVE_PORT: u16 = 8787;
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const MAX_SCREENSHOT_BODY_BYTES: usize = 10 * 1024 * 1024;
 const CONNECTION_TIMEOUT_SECS: u64 = 5;
+const WATCHLIST_SCAN_TIMEOUT: Duration = Duration::from_secs(12);
+const WATCHLIST_SCAN_CONCURRENCY: usize = 4;
+const WATCHLIST_DEFAULT_BATCH_LIMIT: usize = 15;
+const WATCHLIST_MAX_BATCH_LIMIT: usize = 30;
 const PRACTICE_SOLVER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IMAGE_BASE64_CHARS: usize = (8 * 1024 * 1024_usize).div_ceil(3) * 4 + 4096;
 
@@ -581,6 +587,55 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/apply/vault-status" && req.method == "GET" {
         return api_get_apply_vault_status(config);
+    }
+
+    if raw_path == "/api/watchlist" && req.method == "GET" {
+        return api_get_watchlist(config, query.unwrap_or(""));
+    }
+
+    if raw_path == "/api/watchlist" && req.method == "POST" {
+        return api_create_watched_company(config, &req.body);
+    }
+
+    if raw_path == "/api/watchlist/sync-from-apps" && req.method == "POST" {
+        return api_sync_watchlist_from_apps(config);
+    }
+
+    if raw_path == "/api/watchlist/scan" && req.method == "POST" {
+        return api_scan_watchlist_batch(config, &req.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/watchlist/postings/") {
+        if let Some(id_segment) = rest.strip_suffix("/queue") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let posting_id = percent_decode(id_segment);
+                return api_queue_discovered_posting(config, &posting_id);
+            }
+        }
+        if let Some(id_segment) = rest.strip_suffix("/dismiss") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let posting_id = percent_decode(id_segment);
+                return api_dismiss_discovered_posting(config, &posting_id);
+            }
+        }
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/watchlist/") {
+        if let Some(id_segment) = rest.strip_suffix("/scan") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let company_id = percent_decode(id_segment);
+                return api_scan_watched_company(config, &company_id);
+            }
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            let company_id = percent_decode(rest);
+            if req.method == "PATCH" {
+                return api_update_watched_company(config, &company_id, &req.body);
+            }
+            if req.method == "DELETE" {
+                return api_delete_watched_company(config, &company_id);
+            }
+        }
     }
 
     if raw_path == "/api/search" && req.method == "GET" {
@@ -5936,13 +5991,22 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
 
     if !matches!(
         kind_raw.as_str(),
-        "all" | "opportunity" | "answer" | "b2b_lead" | "thread" | "practice" | "assessment"
+        "all"
+            | "opportunity"
+            | "answer"
+            | "b2b_lead"
+            | "thread"
+            | "practice"
+            | "assessment"
+            | "watchlist"
+            | "watched_company"
+            | "discovered_posting"
     ) {
         return HttpResponse::json_error(
             400,
             "Bad Request",
             format!(
-                "invalid search kind '{kind_raw}'; expected all, opportunity, answer, b2b_lead, thread, practice, or assessment"
+                "invalid search kind '{kind_raw}'; expected all, opportunity, answer, b2b_lead, thread, practice, assessment, watchlist, watched_company, or discovered_posting"
             ),
         );
     }
@@ -6152,13 +6216,107 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
         }
     }
 
+    // 7. Watched Companies & New Discovered Postings (Watchlist Monitor)
+    if let Ok(companies) = store.list_watched_companies() {
+        let company_names: BTreeMap<String, (String, String)> = companies
+            .iter()
+            .map(|c| (c.id.clone(), (c.name.clone(), c.slug.clone())))
+            .collect();
+
+        for company in companies {
+            let ats_str = company.ats.as_str().to_owned();
+            let priority_str = company.priority.as_str().to_owned();
+            let badge = if company.new_count > 0 {
+                format!("{} new", company.new_count)
+            } else {
+                priority_str.clone()
+            };
+            let mut facets = BTreeMap::new();
+            facets.insert("group".to_owned(), vec!["watchlist".to_owned()]);
+            facets.insert("ats".to_owned(), vec![ats_str.clone()]);
+            facets.insert("priority".to_owned(), vec![priority_str.clone()]);
+
+            meta.insert(
+                ("watched_company".to_owned(), company.id.clone()),
+                ("watchlist", badge),
+            );
+            docs.push(SearchDocument {
+                id: company.id,
+                kind: "watched_company".to_owned(),
+                title: company.name,
+                subtitle: format!(
+                    "{ats_str} · {} applied · {} new · {} open",
+                    company.applied_count, company.new_count, company.open_count
+                ),
+                body: format!(
+                    "{} {} {} {}",
+                    company.board_token, company.keyword_filter, company.notes, company.careers_url
+                ),
+                tags: vec![company.slug, ats_str, priority_str, "watchlist".to_owned()],
+                facets,
+            });
+        }
+
+        if let Ok(postings) = store.list_discovered_postings(None, Some(PostingStatus::New)) {
+            for posting in postings {
+                let (comp_name, comp_slug) = if !posting.company_name.is_empty() {
+                    (posting.company_name.clone(), posting.company_slug.clone())
+                } else {
+                    company_names
+                        .get(&posting.company_id)
+                        .cloned()
+                        .unwrap_or_else(|| (posting.company_id.clone(), posting.company_id.clone()))
+                };
+                let status_str = posting.status.as_str().to_owned();
+                let mut facets = BTreeMap::new();
+                facets.insert("group".to_owned(), vec!["watchlist".to_owned()]);
+                facets.insert("status".to_owned(), vec![status_str.clone()]);
+
+                meta.insert(
+                    ("discovered_posting".to_owned(), posting.id.clone()),
+                    ("watchlist", status_str.clone()),
+                );
+                docs.push(SearchDocument {
+                    id: posting.id,
+                    kind: "discovered_posting".to_owned(),
+                    title: format!("{comp_name} — {}", posting.title),
+                    subtitle: format!(
+                        "New Posting · {} · Req {}",
+                        if posting.location.is_empty() {
+                            "Unspecified"
+                        } else {
+                            posting.location.as_str()
+                        },
+                        posting.req_id
+                    ),
+                    body: format!(
+                        "{} {} {} {}",
+                        posting.ats.as_str(),
+                        posting.location,
+                        posting.req_id,
+                        posting.url
+                    ),
+                    tags: vec![
+                        comp_slug,
+                        posting.req_id,
+                        status_str,
+                        "watchlist".to_owned(),
+                    ],
+                    facets,
+                });
+            }
+        }
+    }
+
     let index = match HybridIndex::from_documents(docs) {
         Ok(idx) => idx,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
     let mut search_query = SearchQuery::new(q).with_limit(limit);
-    if kind_raw != "all" {
+    if kind_raw == "watchlist" {
+        search_query = search_query.with_facet("group", "watchlist");
+    } else if kind_raw != "all" {
         search_query = search_query.with_facet("kind", kind_raw.clone());
     }
 
@@ -6202,6 +6360,658 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
         "took_ms": took_ms,
         "hits": hits
     }))
+}
+
+fn watchlist_mode_label(config: &LocalServerConfig) -> &'static str {
+    if config.demo_info.is_some() {
+        "demo_fixture"
+    } else {
+        "live_ats"
+    }
+}
+
+fn watchlist_target_for_company(company: &WatchedCompany) -> WatchlistTarget {
+    WatchlistTarget {
+        company_id: company.id.clone(),
+        company_name: company.name.clone(),
+        ats: company.ats.as_str().to_owned(),
+        board_token: company.board_token.clone(),
+        careers_url: company.careers_url.clone(),
+        keyword_filter: company.keyword_filter.clone(),
+    }
+}
+
+fn api_get_watchlist(config: &LocalServerConfig, query_str: &str) -> HttpResponse {
+    let params = parse_query_params(query_str);
+    let company_filter = params
+        .get("company_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let posting_status = match params.get("posting_status").map(String::as_str) {
+        None | Some("") | Some("all") => None,
+        Some(raw) => match PostingStatus::parse(raw) {
+            Ok(st) => Some(st),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let auto_synced = match store.list_watched_companies() {
+        Ok(existing) if existing.is_empty() => store.sync_watchlist_from_applications().ok(),
+        Ok(_) => None,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let companies = match store.list_watched_companies() {
+        Ok(list) => list,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let postings = match store.list_discovered_postings(company_filter, posting_status) {
+        Ok(list) => list,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let summary = match store.watchlist_summary() {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    HttpResponse::json_ok(&json!({
+        "companies": companies,
+        "postings": postings,
+        "summary": summary,
+        "auto_synced": auto_synced,
+        "mode": watchlist_mode_label(config)
+    }))
+}
+
+fn api_create_watched_company(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let name = match required_non_empty_str(&parsed, "name") {
+        Ok(v) => v.to_owned(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let slug = match optional_string_field(&parsed, "slug") {
+        Ok(v) => v.filter(|s| !s.trim().is_empty()),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let ats = match parsed.get("ats") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw))
+            if raw.trim().is_empty() || raw.trim().eq_ignore_ascii_case("unknown") =>
+        {
+            None
+        }
+        Some(Value::String(raw)) => match WatchAts::parse(raw) {
+            Ok(v) => Some(v),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'ats' must be a string");
+        }
+    };
+    let priority = match parsed.get("priority") {
+        None | Some(Value::Null) => WatchPriority::Normal,
+        Some(Value::String(raw)) if raw.trim().is_empty() => WatchPriority::Normal,
+        Some(Value::String(raw)) => match WatchPriority::parse(raw) {
+            Ok(v) => v,
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'priority' must be a string",
+            );
+        }
+    };
+    let watch_enabled = match parsed.get("watch_enabled") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'watch_enabled' must be a boolean",
+            );
+        }
+    };
+    let board_token = match optional_string_field(&parsed, "board_token") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let careers_url = match optional_string_field(&parsed, "careers_url") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let keyword_filter = match optional_string_field(&parsed, "keyword_filter") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let notes = match optional_string_field(&parsed, "notes") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let input = NewWatchedCompany {
+        slug,
+        name,
+        ats,
+        board_token,
+        careers_url,
+        priority,
+        watch_enabled,
+        keyword_filter,
+        notes,
+    };
+
+    match store.upsert_watched_company(&input) {
+        Ok(company) => {
+            let summary = store.watchlist_summary().ok();
+            HttpResponse::json(
+                201,
+                "Created",
+                &json!({ "company": company, "summary": summary }),
+            )
+        }
+        Err(StoreError::InvalidWatchedCompany(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(StoreError::PiiDetected(err)) => {
+            HttpResponse::json_error(400, "Bad Request", err.to_string())
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_update_watched_company(
+    config: &LocalServerConfig,
+    company_id: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+
+    let name = match optional_string_field(&parsed, "name") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let ats = match parsed.get("ats") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match WatchAts::parse(raw) {
+            Ok(v) => Some(v),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(400, "Bad Request", "field 'ats' must be a string");
+        }
+    };
+    let board_token = match optional_string_field(&parsed, "board_token") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let careers_url = match optional_string_field(&parsed, "careers_url") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let priority = match parsed.get("priority") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match WatchPriority::parse(raw) {
+            Ok(v) => Some(v),
+            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
+        },
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'priority' must be a string",
+            );
+        }
+    };
+    let watch_enabled = match parsed.get("watch_enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'watch_enabled' must be a boolean",
+            );
+        }
+    };
+    let keyword_filter = match optional_string_field(&parsed, "keyword_filter") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let notes = match optional_string_field(&parsed, "notes") {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+
+    let patch = WatchedCompanyPatch {
+        name,
+        ats,
+        board_token,
+        careers_url,
+        priority,
+        watch_enabled,
+        keyword_filter,
+        notes,
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    match store.update_watched_company(company_id, &patch) {
+        Ok(company) => {
+            let summary = store.watchlist_summary().ok();
+            HttpResponse::json_ok(&json!({ "company": company, "summary": summary }))
+        }
+        Err(StoreError::WatchedCompanyNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("watched company '{company_id}' not found"),
+        ),
+        Err(StoreError::InvalidWatchedCompany(msg)) => {
+            HttpResponse::json_error(400, "Bad Request", msg)
+        }
+        Err(StoreError::PiiDetected(err)) => {
+            HttpResponse::json_error(400, "Bad Request", err.to_string())
+        }
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_delete_watched_company(config: &LocalServerConfig, company_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    match store.delete_watched_company(company_id) {
+        Ok(()) => {
+            let summary = store.watchlist_summary().ok();
+            HttpResponse::json_ok(&json!({
+                "deleted": true,
+                "id": company_id,
+                "summary": summary
+            }))
+        }
+        Err(StoreError::WatchedCompanyNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("watched company '{company_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_sync_watchlist_from_apps(config: &LocalServerConfig) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let report = match store.sync_watchlist_from_applications() {
+        Ok(r) => r,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let companies = match store.list_watched_companies() {
+        Ok(list) => list,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let postings = match store.list_discovered_postings(None, None) {
+        Ok(list) => list,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let summary = match store.watchlist_summary() {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    HttpResponse::json_ok(&json!({
+        "report": report,
+        "companies": companies,
+        "postings": postings,
+        "summary": summary,
+        "mode": watchlist_mode_label(config)
+    }))
+}
+
+fn api_scan_watched_company(config: &LocalServerConfig, company_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let company = match store.get_watched_company(company_id) {
+        Ok(c) => c,
+        Err(StoreError::WatchedCompanyNotFound(_)) => {
+            return HttpResponse::json_error(
+                404,
+                "Not Found",
+                format!("watched company '{company_id}' not found"),
+            );
+        }
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let scanned_at = today_iso_utc();
+    let (status, report, skipped_reason, scan_error) = if config.demo_info.is_some() {
+        let upserts = demo_watchlist_scan_postings(&company);
+        match store.ingest_discovered_postings(&company.id, &upserts, &scanned_at) {
+            Ok(ingest) => ("scanned", Some(ingest), None, None),
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+            }
+        }
+    } else {
+        let transport = UreqTransport::new().with_timeout(WATCHLIST_SCAN_TIMEOUT);
+        let scanner = WatchlistScanner::new();
+        let target = watchlist_target_for_company(&company);
+        match scanner.scan_one(&transport, &target) {
+            WatchlistScanOutcome::Scanned { postings, .. } => {
+                let upserts: Vec<UpsertDiscoveredPosting> = postings
+                    .into_iter()
+                    .map(|p| UpsertDiscoveredPosting {
+                        req_id: p.req_id,
+                        title: p.title,
+                        location: p.location,
+                        remote_eligible: p.remote_eligible,
+                        url: p.url,
+                        ats: company.ats,
+                    })
+                    .collect();
+                match store.ingest_discovered_postings(&company.id, &upserts, &scanned_at) {
+                    Ok(ingest) => ("scanned", Some(ingest), None, None),
+                    Err(err) => {
+                        return HttpResponse::json_error(
+                            500,
+                            "Internal Server Error",
+                            err.to_string(),
+                        );
+                    }
+                }
+            }
+            WatchlistScanOutcome::Skipped { reason, .. } => ("skipped", None, Some(reason), None),
+            WatchlistScanOutcome::Failed { error, .. } => ("failed", None, None, Some(error)),
+        }
+    };
+
+    let updated_company = store.get_watched_company(company_id).ok();
+    let postings = store
+        .list_discovered_postings(Some(company_id), None)
+        .unwrap_or_default();
+    let summary = store.watchlist_summary().ok();
+
+    HttpResponse::json_ok(&json!({
+        "status": status,
+        "report": report,
+        "skipped_reason": skipped_reason,
+        "error": scan_error,
+        "company": updated_company,
+        "postings": postings,
+        "summary": summary,
+        "mode": watchlist_mode_label(config)
+    }))
+}
+
+fn api_scan_watchlist_batch(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let limit = if body.is_empty() {
+        WATCHLIST_DEFAULT_BATCH_LIMIT
+    } else {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(val) => match val.get("limit") {
+                None | Some(Value::Null) => WATCHLIST_DEFAULT_BATCH_LIMIT,
+                Some(Value::Number(n)) => n
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .map(|v| v.clamp(1, WATCHLIST_MAX_BATCH_LIMIT))
+                    .unwrap_or(WATCHLIST_DEFAULT_BATCH_LIMIT),
+                Some(_) => {
+                    return HttpResponse::json_error(
+                        400,
+                        "Bad Request",
+                        "field 'limit' must be a positive integer",
+                    );
+                }
+            },
+            Err(err) => {
+                return HttpResponse::json_error(
+                    400,
+                    "Bad Request",
+                    format!("invalid JSON: {err}"),
+                );
+            }
+        }
+    };
+
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    if store
+        .list_watched_companies()
+        .map(|v| v.is_empty())
+        .unwrap_or(false)
+    {
+        let _ = store.sync_watchlist_from_applications();
+    }
+
+    let enabled_companies: Vec<WatchedCompany> = match store.list_watched_companies() {
+        Ok(list) => list
+            .into_iter()
+            .filter(|c| c.watch_enabled)
+            .take(limit)
+            .collect(),
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    let mut scanned = 0_usize;
+    let mut skipped = 0_usize;
+    let mut failed = 0_usize;
+    let mut newly_discovered = 0_usize;
+    let mut results = Vec::new();
+    let scanned_at = today_iso_utc();
+    let company_map: BTreeMap<String, &WatchedCompany> = enabled_companies
+        .iter()
+        .map(|c| (c.id.clone(), c))
+        .collect();
+
+    if config.demo_info.is_some() {
+        for company in &enabled_companies {
+            let upserts = demo_watchlist_scan_postings(company);
+            match store.ingest_discovered_postings(&company.id, &upserts, &scanned_at) {
+                Ok(ingest) => {
+                    scanned += 1;
+                    newly_discovered += ingest.new_count;
+                    results.push(json!({
+                        "company_id": company.id,
+                        "company_name": company.name,
+                        "status": "scanned",
+                        "report": ingest
+                    }));
+                }
+                Err(err) => {
+                    failed += 1;
+                    results.push(json!({
+                        "company_id": company.id,
+                        "company_name": company.name,
+                        "status": "failed",
+                        "error": err.to_string()
+                    }));
+                }
+            }
+        }
+    } else {
+        let targets: Vec<WatchlistTarget> = enabled_companies
+            .iter()
+            .map(watchlist_target_for_company)
+            .collect();
+        let transport = UreqTransport::new().with_timeout(WATCHLIST_SCAN_TIMEOUT);
+        let scanner = WatchlistScanner::new();
+        let outcomes = scanner.scan_batch(&transport, &targets, WATCHLIST_SCAN_CONCURRENCY);
+
+        for outcome in outcomes {
+            match outcome {
+                WatchlistScanOutcome::Scanned {
+                    company_id,
+                    postings,
+                    ..
+                } => {
+                    let (company_name, company_ats) = company_map
+                        .get(&company_id)
+                        .map(|c| (c.name.clone(), c.ats))
+                        .unwrap_or_else(|| (company_id.clone(), WatchAts::Unknown));
+                    let upserts: Vec<UpsertDiscoveredPosting> = postings
+                        .into_iter()
+                        .map(|p| UpsertDiscoveredPosting {
+                            req_id: p.req_id,
+                            title: p.title,
+                            location: p.location,
+                            remote_eligible: p.remote_eligible,
+                            url: p.url,
+                            ats: company_ats,
+                        })
+                        .collect();
+                    match store.ingest_discovered_postings(&company_id, &upserts, &scanned_at) {
+                        Ok(ingest) => {
+                            scanned += 1;
+                            newly_discovered += ingest.new_count;
+                            results.push(json!({
+                                "company_id": company_id,
+                                "company_name": company_name,
+                                "status": "scanned",
+                                "report": ingest
+                            }));
+                        }
+                        Err(err) => {
+                            failed += 1;
+                            results.push(json!({
+                                "company_id": company_id,
+                                "company_name": company_name,
+                                "status": "failed",
+                                "error": err.to_string()
+                            }));
+                        }
+                    }
+                }
+                WatchlistScanOutcome::Skipped { company_id, reason } => {
+                    let company_name = company_map
+                        .get(&company_id)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| company_id.clone());
+                    skipped += 1;
+                    results.push(json!({
+                        "company_id": company_id,
+                        "company_name": company_name,
+                        "status": "skipped",
+                        "reason": reason
+                    }));
+                }
+                WatchlistScanOutcome::Failed { company_id, error } => {
+                    let company_name = company_map
+                        .get(&company_id)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| company_id.clone());
+                    failed += 1;
+                    results.push(json!({
+                        "company_id": company_id,
+                        "company_name": company_name,
+                        "status": "failed",
+                        "error": error
+                    }));
+                }
+            }
+        }
+    }
+
+    let companies = store.list_watched_companies().unwrap_or_default();
+    let postings = store
+        .list_discovered_postings(None, None)
+        .unwrap_or_default();
+    let summary = store.watchlist_summary().ok();
+
+    HttpResponse::json_ok(&json!({
+        "targeted": enabled_companies.len(),
+        "scanned": scanned,
+        "skipped": skipped,
+        "failed": failed,
+        "newly_discovered": newly_discovered,
+        "results": results,
+        "companies": companies,
+        "postings": postings,
+        "summary": summary,
+        "mode": watchlist_mode_label(config)
+    }))
+}
+
+fn api_queue_discovered_posting(config: &LocalServerConfig, posting_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    match store.promote_discovered_posting_to_opportunity(posting_id) {
+        Ok((posting, opportunity)) => {
+            let summary = store.watchlist_summary().ok();
+            HttpResponse::json_ok(&json!({
+                "posting": posting,
+                "opportunity": opportunity,
+                "summary": summary
+            }))
+        }
+        Err(StoreError::DiscoveredPostingNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("discovered posting '{posting_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
+}
+
+fn api_dismiss_discovered_posting(config: &LocalServerConfig, posting_id: &str) -> HttpResponse {
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+
+    match store.update_discovered_posting_status(posting_id, PostingStatus::Dismissed) {
+        Ok(posting) => {
+            let summary = store.watchlist_summary().ok();
+            HttpResponse::json_ok(&json!({
+                "posting": posting,
+                "summary": summary
+            }))
+        }
+        Err(StoreError::DiscoveredPostingNotFound(_)) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("discovered posting '{posting_id}' not found"),
+        ),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
 }
 
 #[cfg(test)]

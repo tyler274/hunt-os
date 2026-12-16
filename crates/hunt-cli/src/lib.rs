@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 
 use hunt_ats::{
     discover_opportunities, inspect_pdf_file, verify_one_page_resume, AtsError, DiscoveryFilter,
-    DiscoveryTarget, HttpTransport, ResumeVerificationError, UreqTransport,
+    DiscoveryTarget, HttpTransport, ResumeVerificationError, UreqTransport, WatchlistScanOutcome,
+    WatchlistScanner, WatchlistTarget,
 };
 use hunt_comms::render_interview_pack_markdown;
 use hunt_domain::{CompanySlug, DomainError, OpportunityId, OpportunityKind};
-use hunt_store::{SqliteStore, StoreError, UpsertOutcome};
+use hunt_store::{SqliteStore, StoreError, UpsertDiscoveredPosting, UpsertOutcome};
 use thiserror::Error;
 
 pub use demo::{
@@ -62,6 +63,13 @@ pub enum CliError {
 pub enum MigrateAction {
     Up,
     Status,
+}
+
+/// Action for the `hunt watchlist` CLI subcommand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchlistAction {
+    Sync,
+    Scan { limit: usize },
 }
 
 /// Parsed CLI subcommand.
@@ -115,6 +123,10 @@ pub enum Command {
         db_path: PathBuf,
         action: MigrateAction,
     },
+    Watchlist {
+        db_path: PathBuf,
+        action: WatchlistAction,
+    },
     Help,
 }
 
@@ -142,6 +154,7 @@ pub fn usage_text() -> &'static str {
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
+  hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
 "
 }
 
@@ -194,6 +207,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "serve" => parse_serve(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
+        "watchlist" => parse_watchlist(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -760,6 +774,60 @@ fn parse_migrate(args: &[String]) -> Result<Command, CliError> {
     })
 }
 
+fn parse_watchlist(args: &[String]) -> Result<Command, CliError> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut action_name: Option<&str> = None;
+    let mut limit: usize = 20;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
+            "--limit" => {
+                let raw = next_flag_value(args, &mut i, "--limit")?;
+                limit = parse_usize_flag(&raw, "--limit")?;
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            "sync" => {
+                if action_name.is_some() {
+                    return Err(CliError::InvalidArgs(
+                        "watchlist accepts one action (sync|scan)".to_owned(),
+                    ));
+                }
+                action_name = Some("sync");
+            }
+            "scan" => {
+                if action_name.is_some() {
+                    return Err(CliError::InvalidArgs(
+                        "watchlist accepts one action (sync|scan)".to_owned(),
+                    ));
+                }
+                action_name = Some("scan");
+            }
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown argument for watchlist: {other} (expected sync|scan --db <path> [--limit <N>])"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let action = match action_name {
+        Some("sync") => WatchlistAction::Sync,
+        Some("scan") => WatchlistAction::Scan { limit },
+        _ => {
+            return Err(CliError::InvalidArgs(
+                "watchlist requires an action: sync or scan".to_owned(),
+            ));
+        }
+    };
+
+    Ok(Command::Watchlist {
+        db_path: db_path.unwrap_or_else(default_hunt_db_path),
+        action,
+    })
+}
+
 /// Executes a parsed `Command` against `SqliteStore` and live `UreqTransport`.
 pub fn execute(command: Command) -> Result<CommandOutcome, CliError> {
     let transport = UreqTransport::new();
@@ -1105,6 +1173,104 @@ pub fn execute_with_transport(
                 let _ = write!(out, "\n  - {name}: {status}");
             }
             Ok(CommandOutcome::Ok(out))
+        }
+        Command::Watchlist { db_path, action } => {
+            let mut store = SqliteStore::open(&db_path)?;
+            match action {
+                WatchlistAction::Sync => {
+                    let report = store.sync_watchlist_from_applications()?;
+                    let summary = store.watchlist_summary()?;
+                    Ok(CommandOutcome::Ok(format!(
+                        "WATCHLIST SYNC OK: companies_created={} companies_updated={} postings_marked_applied={} total_companies={} new_postings={}",
+                        report.companies_created,
+                        report.companies_updated,
+                        report.postings_marked_applied,
+                        summary.total_companies,
+                        summary.total_new
+                    )))
+                }
+                WatchlistAction::Scan { limit } => {
+                    if store.list_watched_companies()?.is_empty() {
+                        let _ = store.sync_watchlist_from_applications()?;
+                    }
+                    let companies: Vec<_> = store
+                        .list_watched_companies()?
+                        .into_iter()
+                        .filter(|c| c.watch_enabled)
+                        .take(limit)
+                        .collect();
+                    let scanner = WatchlistScanner::new();
+                    let scanned_at = hunt_store::today_iso_utc();
+                    let mut scanned = 0_usize;
+                    let mut skipped = 0_usize;
+                    let mut failed = 0_usize;
+                    let mut total_new = 0_usize;
+                    let mut lines = Vec::new();
+                    for company in &companies {
+                        let target = WatchlistTarget {
+                            company_id: company.id.clone(),
+                            company_name: company.name.clone(),
+                            ats: company.ats.as_str().to_owned(),
+                            board_token: company.board_token.clone(),
+                            careers_url: company.careers_url.clone(),
+                            keyword_filter: company.keyword_filter.clone(),
+                        };
+                        match scanner.scan_one(transport, &target) {
+                            WatchlistScanOutcome::Scanned { postings, .. } => {
+                                let upserts: Vec<UpsertDiscoveredPosting> = postings
+                                    .into_iter()
+                                    .map(|p| UpsertDiscoveredPosting {
+                                        req_id: p.req_id,
+                                        title: p.title,
+                                        location: p.location,
+                                        remote_eligible: p.remote_eligible,
+                                        url: p.url,
+                                        ats: company.ats,
+                                    })
+                                    .collect();
+                                let ingest = store.ingest_discovered_postings(
+                                    &company.id,
+                                    &upserts,
+                                    &scanned_at,
+                                )?;
+                                scanned += 1;
+                                total_new += ingest.new_count;
+                                lines.push(format!(
+                                    "  - {} ({}): fetched={} new={} applied={} seen={}",
+                                    company.name,
+                                    company.ats.as_str(),
+                                    ingest.fetched_count,
+                                    ingest.new_count,
+                                    ingest.already_applied_count,
+                                    ingest.existing_count
+                                ));
+                            }
+                            WatchlistScanOutcome::Skipped { reason, .. } => {
+                                skipped += 1;
+                                lines.push(format!("  - {} (skipped): {reason}", company.name));
+                            }
+                            WatchlistScanOutcome::Failed { error, .. } => {
+                                failed += 1;
+                                lines.push(format!("  - {} (failed): {error}", company.name));
+                            }
+                        }
+                    }
+                    let summary = store.watchlist_summary()?;
+                    let mut out = format!(
+                        "WATCHLIST SCAN OK: targeted={} scanned={} skipped={} failed={} new_discovered={} total_new_postings={}",
+                        companies.len(),
+                        scanned,
+                        skipped,
+                        failed,
+                        total_new,
+                        summary.total_new
+                    );
+                    for line in lines {
+                        let _ = write!(out, "\n{line}");
+                    }
+                    Ok(CommandOutcome::Ok(out))
+                }
+            }
         }
     }
 }

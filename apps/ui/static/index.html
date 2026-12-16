@@ -91,6 +91,10 @@
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◎</span><span class="nav-label">Discover</span></span>
             <span id="discover-count-pill" class="tab-count tabular hidden">0</span>
           </button>
+          <button id="tab-watchlist" type="button" role="tab" class="nav-tab" data-tab="watchlist" aria-selected="false" title="Watchlist">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◉</span><span class="nav-label">Watchlist</span></span>
+            <span id="watchlist-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
           <button id="tab-apply" type="button" role="tab" class="nav-tab" data-tab="apply" aria-selected="false" title="Apply Queue">
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">▶</span><span class="nav-label">Apply Queue</span></span>
             <span id="apply-count-pill" class="tab-count tabular hidden">0</span>
@@ -669,6 +673,144 @@
           </form>
 
           <div id="answers-list" class="answers-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2d-w: Company Watchlist & Live New-Job-Posting Monitor -->
+    <section id="panel-watchlist" class="tab-panel hidden">
+      <div class="contracts-stack">
+        <div class="card watchlist-card">
+          <div class="card-head">
+            <div>
+              <h2>Company Watchlist &amp; New-Posting Monitor</h2>
+              <p id="watchlist-subtitle" class="card-desc">Track target companies across Greenhouse, Ashby, Lever, and Workday CXS — diff newly posted reqs against your applications</p>
+            </div>
+            <div class="inline-actions">
+              <button id="watchlist-sync-btn" class="btn btn-sm" type="button">Sync from Applied</button>
+              <button id="watchlist-scan-all-btn" class="btn btn-primary btn-sm" type="button">Scan New Postings</button>
+              <button id="watchlist-add-toggle" class="btn btn-sm" type="button" aria-expanded="false" aria-controls="watchlist-create-form">+ Watch Company</button>
+            </div>
+          </div>
+
+          <div id="watchlist-static-notice" class="vault-status-box hidden">
+            Live Watchlist scanning &amp; SQLite persistence require <code>hunt serve</code> or <code>hunt demo</code>.
+          </div>
+
+          <div id="watchlist-live-wrap">
+            <div class="watchlist-summary-strip" aria-label="Watchlist summary">
+              <div class="watchlist-stat">
+                <span class="watchlist-stat-label">Watched Companies</span>
+                <span id="watchlist-stat-companies" class="watchlist-stat-val tabular">0</span>
+              </div>
+              <div class="watchlist-stat">
+                <span class="watchlist-stat-label">Active Monitors</span>
+                <span id="watchlist-stat-enabled" class="watchlist-stat-val tabular">0</span>
+              </div>
+              <div class="watchlist-stat watchlist-stat-accent">
+                <span class="watchlist-stat-label">New Unseen Postings</span>
+                <span id="watchlist-stat-new" class="watchlist-stat-val tabular">0</span>
+              </div>
+              <div class="watchlist-stat">
+                <span class="watchlist-stat-label">Open Roles Tracked</span>
+                <span id="watchlist-stat-open" class="watchlist-stat-val tabular">0</span>
+              </div>
+            </div>
+
+            <div id="watchlist-status" class="vault-status-box hidden" role="status"></div>
+
+            <form id="watchlist-create-form" class="watchlist-create-form hidden" autocomplete="off">
+              <div class="card-head">
+                <h3>Watch a Company</h3>
+                <span class="chip">ATS &amp; board token auto-inferred from Careers URL when blank</span>
+              </div>
+              <div class="watchlist-form-grid">
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-name">Company Name</label>
+                  <input id="watchlist-new-name" class="search-input discover-input" type="text" placeholder="e.g., Anthropic, Modal, Cloudflare" required>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-ats">ATS Platform</label>
+                  <select id="watchlist-new-ats" class="discover-select" aria-label="Watched company ATS">
+                    <option value="unknown" selected>Auto-detect from URL</option>
+                    <option value="greenhouse">Greenhouse</option>
+                    <option value="ashby">Ashby</option>
+                    <option value="lever">Lever</option>
+                    <option value="workday">Workday CXS</option>
+                    <option value="icims">iCIMS</option>
+                    <option value="oracle">Oracle / Taleo</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-priority">Priority</label>
+                  <select id="watchlist-new-priority" class="discover-select" aria-label="Watched company priority">
+                    <option value="high">High</option>
+                    <option value="normal" selected>Normal</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-token">Board Token / Workday Path</label>
+                  <input id="watchlist-new-token" class="search-input discover-input" type="text" placeholder="e.g., cloudflare or nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-url">Careers / Board URL</label>
+                  <input id="watchlist-new-url" class="search-input discover-input" type="url" placeholder="https://job-boards.greenhouse.io/cloudflare">
+                </div>
+                <div class="discover-field">
+                  <label class="field-label" for="watchlist-new-keywords">Keyword Filter (comma-separated)</label>
+                  <input id="watchlist-new-keywords" class="search-input discover-input" type="text" placeholder="rust, systems, cuda, distributed">
+                </div>
+              </div>
+              <label class="field-label" for="watchlist-new-notes">Notes (Optional)</label>
+              <input id="watchlist-new-notes" class="search-input" type="text" placeholder="Target teams, referral notes, or watch strategy…">
+              <div class="draft-actions">
+                <span class="card-desc">Supported live ATS diff scanners: Greenhouse, Ashby, Lever, Workday CXS.</span>
+                <div class="inline-actions">
+                  <button id="watchlist-new-cancel" class="btn btn-sm" type="button">Cancel</button>
+                  <button id="watchlist-new-submit" class="btn btn-primary btn-sm" type="submit">Add to Watchlist</button>
+                </div>
+              </div>
+            </form>
+
+            <div class="watchlist-toolbar">
+              <div id="watchlist-filter-pills" class="status-pills" role="group" aria-label="Filter watched companies">
+                <button type="button" class="pill is-active" data-watchlist-filter="all">All</button>
+                <button type="button" class="pill" data-watchlist-filter="has_new">Has New</button>
+                <button type="button" class="pill" data-watchlist-filter="high">High Priority</button>
+                <button type="button" class="pill" data-watchlist-filter="workday">Workday</button>
+                <button type="button" class="pill" data-watchlist-filter="ashby">Ashby</button>
+                <button type="button" class="pill" data-watchlist-filter="greenhouse">Greenhouse</button>
+              </div>
+              <div class="watchlist-search-group">
+                <input id="watchlist-search" class="search-input" type="search" placeholder="Filter companies, req IDs, roles, keywords…" autocomplete="off">
+                <select id="watchlist-posting-filter" class="discover-select watchlist-posting-select" aria-label="Filter discovered postings">
+                  <option value="new" selected>New Postings</option>
+                  <option value="all">All Postings</option>
+                  <option value="queued">Queued</option>
+                  <option value="applied">Already Applied</option>
+                  <option value="dismissed">Dismissed</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="watchlist-section">
+              <div class="watchlist-section-head">
+                <h3>Discovered Job Postings</h3>
+                <span id="watchlist-postings-count" class="chip tabular">0 postings</span>
+              </div>
+              <div id="watchlist-postings-list" class="watchlist-postings-list"></div>
+            </div>
+
+            <div class="watchlist-section">
+              <div class="watchlist-section-head">
+                <h3>Watched Companies</h3>
+                <span id="watchlist-companies-count" class="chip tabular">0 companies</span>
+              </div>
+              <div id="watchlist-companies-list" class="watchlist-companies-grid"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>

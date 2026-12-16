@@ -14,8 +14,9 @@ use hunt_domain::{
 use hunt_store::{
     AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyMode, ApplyRunItem, Assessment,
     AssessmentKind, AssessmentStatus, B2bLead, B2bStage, B2bVertical, CandidateAnswer,
-    ImprovementTargetArea, NewPracticeProblem, PracticeDifficulty, PracticeTestCase,
-    SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
+    ImprovementTargetArea, NewPracticeProblem, NewWatchedCompany, PracticeDifficulty,
+    PracticeTestCase, SelfImprovementProposal, SqliteStore, SwarmMessage, SwarmMessageRole,
+    UpsertDiscoveredPosting, WatchAts, WatchPriority, WatchedCompany,
 };
 
 use crate::server::{
@@ -143,6 +144,7 @@ pub fn seed_demo_store(store: &mut SqliteStore) -> Result<DemoSeedSummary, CliEr
     seed_demo_assessments_if_empty(store)?;
     seed_demo_b2b_leads_if_empty(store)?;
     seed_demo_apply_run_if_empty(store)?;
+    seed_demo_watchlist_if_empty(store)?;
 
     Ok(DemoSeedSummary {
         opportunities: opps.len(),
@@ -1664,4 +1666,147 @@ fn seed_demo_apply_run_if_empty(store: &mut SqliteStore) -> Result<(), CliError>
     ];
     let _ = store.create_apply_run(run_id, ApplyMode::SubmitVerified, &items)?;
     Ok(())
+}
+
+/// Seeds synthetic zero-PII watched companies and newly discovered postings in `--demo` mode.
+fn seed_demo_watchlist_if_empty(store: &mut SqliteStore) -> Result<(), CliError> {
+    if !store.list_watched_companies()?.is_empty() {
+        return Ok(());
+    }
+
+    let _ = store.sync_watchlist_from_applications()?;
+
+    let seed_companies = [
+        (
+            "helios-silicon",
+            "Helios Silicon",
+            WatchAts::Greenhouse,
+            "helios-silicon",
+            "https://job-boards.greenhouse.io/helios-silicon",
+            WatchPriority::High,
+            "gpu,cuda,rust,compiler",
+            "Primary silicon target — active interview track.",
+        ),
+        (
+            "nimbus-cloud",
+            "Nimbus Cloud",
+            WatchAts::Ashby,
+            "nimbus-cloud",
+            "https://jobs.ashbyhq.com/nimbus-cloud",
+            WatchPriority::High,
+            "rust,systems,distributed,ebpf",
+            "Core cloud systems watchlist (30-day rolling cap policy).",
+        ),
+        (
+            "apex-quant-labs",
+            "Apex Quant Labs",
+            WatchAts::Lever,
+            "apex-quant-labs",
+            "https://jobs.lever.co/apex-quant-labs",
+            WatchPriority::Normal,
+            "rust,cpp,low-latency,formal",
+            "Monitor direct openings while coordinating through recruiter lock.",
+        ),
+        (
+            "aurora-photonics",
+            "Aurora Photonics",
+            WatchAts::Workday,
+            "aurora.wd1.myworkdayjobs.com/External",
+            "https://aurora.wd1.myworkdayjobs.com/en-US/External",
+            WatchPriority::Normal,
+            "fpga,cuda,systems",
+            "Hardware acceleration watchlist on Workday CXS.",
+        ),
+    ];
+
+    for (slug, name, ats, token, careers_url, priority, keywords, notes) in seed_companies {
+        let company = store.upsert_watched_company(&NewWatchedCompany {
+            slug: Some(slug.to_owned()),
+            name: name.to_owned(),
+            ats: Some(ats),
+            board_token: token.to_owned(),
+            careers_url: careers_url.to_owned(),
+            priority,
+            watch_enabled: true,
+            keyword_filter: keywords.to_owned(),
+            notes: notes.to_owned(),
+        })?;
+        let demo_postings = demo_watchlist_scan_postings(&company);
+        if !demo_postings.is_empty() {
+            let _ =
+                store.ingest_discovered_postings(&company.id, &demo_postings, DEMO_UPDATED_AT)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Deterministic zero-PII fixture postings returned by Watchlist scan in `--demo` mode (no network).
+pub(crate) fn demo_watchlist_scan_postings(
+    company: &WatchedCompany,
+) -> Vec<UpsertDiscoveredPosting> {
+    match company.slug.as_str() {
+        "helios-silicon" => vec![
+            UpsertDiscoveredPosting {
+                req_id: "HS-GPU-901".to_owned(),
+                title: "Senior GPU Compiler & CUDA Kernel Engineer".to_owned(),
+                location: "San Francisco, CA / Hybrid".to_owned(),
+                remote_eligible: false,
+                url: "https://example.org/jobs/helios-silicon/HS-GPU-901".to_owned(),
+                ats: company.ats,
+            },
+            UpsertDiscoveredPosting {
+                req_id: "HS-RUST-902".to_owned(),
+                title: "Staff Rust Firmware Runtime Engineer".to_owned(),
+                location: "Remote (US)".to_owned(),
+                remote_eligible: true,
+                url: "https://example.org/jobs/helios-silicon/HS-RUST-902".to_owned(),
+                ats: company.ats,
+            },
+        ],
+        "nimbus-cloud" => vec![UpsertDiscoveredPosting {
+            req_id: "NC-RUST-404".to_owned(),
+            title: "Senior Distributed Systems Engineer (Rust / eBPF)".to_owned(),
+            location: "Seattle, WA / Remote (US)".to_owned(),
+            remote_eligible: true,
+            url: "https://example.org/jobs/nimbus-cloud/NC-RUST-404".to_owned(),
+            ats: company.ats,
+        }],
+        "apex-quant-labs" => vec![UpsertDiscoveredPosting {
+            req_id: "AQ-KANI-202".to_owned(),
+            title: "Rust Formal Verification & Execution Systems Engineer".to_owned(),
+            location: "New York, NY".to_owned(),
+            remote_eligible: false,
+            url: "https://example.org/jobs/apex-quant-labs/AQ-KANI-202".to_owned(),
+            ats: company.ats,
+        }],
+        "aurora-photonics" => vec![UpsertDiscoveredPosting {
+            req_id: "AP-FPGA-310".to_owned(),
+            title: "Senior Systems & FPGA Control Plane Engineer".to_owned(),
+            location: "Austin, TX / Hybrid".to_owned(),
+            remote_eligible: false,
+            url: "https://example.org/jobs/aurora-photonics/AP-FPGA-310".to_owned(),
+            ats: company.ats,
+        }],
+        _ => vec![UpsertDiscoveredPosting {
+            req_id: format!(
+                "DEMO-{}-01",
+                company
+                    .slug
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .take(6)
+                    .collect::<String>()
+                    .to_ascii_uppercase()
+            ),
+            title: format!(
+                "Senior Systems & Infrastructure Engineer — {}",
+                company.name
+            ),
+            location: "Remote (US)".to_owned(),
+            remote_eligible: true,
+            url: format!("https://example.org/jobs/{}/demo-01", company.slug),
+            ats: company.ats,
+        }],
+    }
 }

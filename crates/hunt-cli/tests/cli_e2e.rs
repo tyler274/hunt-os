@@ -3795,7 +3795,7 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         "up_stdout: {up_stdout}"
     );
     assert!(
-        up_stdout.contains("schema_version=2 applied=2/2"),
+        up_stdout.contains("schema_version=2 applied=3/3"),
         "up_stdout: {up_stdout}"
     );
     assert!(
@@ -3804,6 +3804,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         up_stdout.contains("m20261215_000002_apply_orchestration: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000003_company_watchlist: Applied"),
         "up_stdout: {up_stdout}"
     );
 
@@ -3832,6 +3836,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         status_stdout.contains("m20261215_000002_apply_orchestration: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("m20261215_000003_company_watchlist: Applied"),
         "status_stdout: {status_stdout}"
     );
 }
@@ -4349,4 +4357,201 @@ fn hunt_ux_qa_multi_form_factor_manifest_and_live_updated_timestamp() {
     );
 
     demo_handle.shutdown();
+}
+
+#[test]
+fn hunt_watchlist_api_search_and_cli_e2e() {
+    let tmp = TempDirGuard::new("hunt-cli-watchlist");
+    let ui_dir = tmp.path.join("ui");
+    let demo_db = tmp.path.join("demo-watchlist.db");
+    fs::create_dir_all(&ui_dir).expect("create ui dir");
+    fs::write(ui_dir.join("index.html"), "<!doctype html><h1>HuntOS</h1>").expect("index");
+
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(demo_db.clone()),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = demo_handle.addr();
+
+    // 1. GET /api/watchlist returns seeded demo companies & new postings
+    let (s_list, b_list) = tcp_http_request(
+        addr,
+        "GET /api/watchlist HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_list, 200, "body={b_list}");
+    let list_json: serde_json::Value = serde_json::from_str(&b_list).expect("watchlist json");
+    assert_eq!(list_json["mode"], serde_json::json!("demo_fixture"));
+    let companies = list_json["companies"].as_array().expect("companies");
+    let postings = list_json["postings"].as_array().expect("postings");
+    assert!(companies.len() >= 4, "companies={companies:?}");
+    assert!(postings.len() >= 4, "postings={postings:?}");
+    assert!(
+        list_json["summary"]["total_new"].as_u64().unwrap_or(0) >= 4,
+        "summary={}",
+        list_json["summary"]
+    );
+
+    // 2. Hybrid ⌘K search indexes both watched_company and new discovered_posting
+    for (kind, q) in [
+        ("watched_company", "Helios"),
+        ("discovered_posting", "HS-GPU-901"),
+        ("watchlist", "Compiler"),
+    ] {
+        let (st, body) = tcp_http_request(
+            addr,
+            &format!(
+                "GET /api/search?q={q}&kind={kind}&limit=10 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 200, "kind={kind} q={q} body={body}");
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("search json");
+        let hits = parsed["hits"].as_array().expect("hits");
+        assert!(
+            !hits.is_empty(),
+            "expected watchlist hit for kind={kind} q={q}"
+        );
+        assert!(hits
+            .iter()
+            .all(|h| h["tab"] == serde_json::json!("watchlist")));
+    }
+
+    // 3. POST /api/watchlist creates a new watched company (201)
+    let (s_create, create_json) = post_json_http(
+        addr,
+        "/api/watchlist",
+        &serde_json::json!({
+            "name": "Quanta Compute Labs",
+            "ats": "greenhouse",
+            "board_token": "quanta-compute",
+            "careers_url": "https://job-boards.greenhouse.io/quanta-compute",
+            "priority": "high",
+            "keyword_filter": "rust,gpu",
+            "notes": "Monitor GPU kernel openings"
+        }),
+    );
+    assert_eq!(s_create, 201, "create_json={create_json}");
+    let created_id = create_json["company"]["id"]
+        .as_str()
+        .expect("created id")
+        .to_owned();
+    assert_eq!(
+        create_json["company"]["slug"],
+        serde_json::json!("quanta-compute-labs")
+    );
+
+    // 4. PATCH /api/watchlist/:id updates priority, watch_enabled, and keywords
+    let (s_patch, patch_json) = http_json_with_method(
+        addr,
+        "PATCH",
+        &format!("/api/watchlist/{created_id}"),
+        &serde_json::json!({
+            "priority": "low",
+            "watch_enabled": false,
+            "keyword_filter": "rust,cuda,ebpf"
+        }),
+    );
+    assert_eq!(s_patch, 200, "patch_json={patch_json}");
+    assert_eq!(patch_json["company"]["priority"], serde_json::json!("low"));
+    assert_eq!(
+        patch_json["company"]["watch_enabled"],
+        serde_json::json!(false)
+    );
+
+    // 5. POST /api/watchlist/:id/scan and POST /api/watchlist/scan work deterministically in demo mode
+    let (s_scan_one, scan_one_json) = post_json_http(
+        addr,
+        &format!("/api/watchlist/{created_id}/scan"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_scan_one, 200, "scan_one={scan_one_json}");
+    assert_eq!(scan_one_json["status"], serde_json::json!("scanned"));
+    assert_eq!(scan_one_json["report"]["new_count"], serde_json::json!(1));
+
+    let (s_scan_all, scan_all_json) = post_json_http(
+        addr,
+        "/api/watchlist/scan",
+        &serde_json::json!({ "limit": 10 }),
+    );
+    assert_eq!(s_scan_all, 200, "scan_all={scan_all_json}");
+    assert!(scan_all_json["scanned"].as_u64().unwrap_or(0) >= 4);
+
+    // 6. 1-click promote posting to Ledger (queued) and dismiss another posting
+    let first_new_id = postings[0]["id"].as_str().expect("posting 0 id");
+    let second_new_id = postings[1]["id"].as_str().expect("posting 1 id");
+
+    let (s_queue, queue_json) = post_json_http(
+        addr,
+        &format!("/api/watchlist/postings/{first_new_id}/queue"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_queue, 200, "queue_json={queue_json}");
+    assert_eq!(queue_json["posting"]["status"], serde_json::json!("queued"));
+    assert_eq!(
+        queue_json["opportunity"]["status"],
+        serde_json::json!("queued")
+    );
+
+    let (s_dismiss, dismiss_json) = post_json_http(
+        addr,
+        &format!("/api/watchlist/postings/{second_new_id}/dismiss"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_dismiss, 200, "dismiss_json={dismiss_json}");
+    assert_eq!(
+        dismiss_json["posting"]["status"],
+        serde_json::json!("dismissed")
+    );
+
+    // 7. POST /api/watchlist/sync-from-apps returns summary + companies
+    let (s_sync, sync_json) = post_json_http(
+        addr,
+        "/api/watchlist/sync-from-apps",
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_sync, 200, "sync_json={sync_json}");
+    assert!(sync_json["companies"].as_array().expect("companies").len() >= 4);
+
+    // 8. DELETE /api/watchlist/:id succeeds (200) and repeats with 404
+    let (s_del, del_json) = http_json_with_method(
+        addr,
+        "DELETE",
+        &format!("/api/watchlist/{created_id}"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_del, 200, "del_json={del_json}");
+    assert_eq!(del_json["deleted"], serde_json::json!(true));
+
+    let (s_del_404, _) = http_json_with_method(
+        addr,
+        "DELETE",
+        &format!("/api/watchlist/{created_id}"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_del_404, 404);
+
+    demo_handle.shutdown();
+
+    // 9. CLI `hunt watchlist sync --db <path>` works end-to-end
+    let cli_out = hunt_bin()
+        .args([
+            "watchlist",
+            "sync",
+            "--db",
+            demo_db.to_str().expect("utf8 db"),
+        ])
+        .output()
+        .expect("run hunt watchlist sync");
+    assert!(
+        cli_out.status.success(),
+        "hunt watchlist sync failed: {}",
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    let cli_stdout = String::from_utf8_lossy(&cli_out.stdout);
+    assert!(
+        cli_stdout.contains("WATCHLIST SYNC OK:"),
+        "cli_stdout={cli_stdout}"
+    );
 }
