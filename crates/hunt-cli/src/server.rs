@@ -21,16 +21,17 @@ use hunt_ats::{
 use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyDispatcher};
 use hunt_desktop::{browser_script_catalog, compile_user_script, require_http_url};
 use hunt_domain::{
-    slugify_company, ApplicationStatus, AtsPlatform, CompanySlug, EngagementModel, FactGraph,
-    MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
+    slugify_company, ApplicationStatus, AtsPlatform, CalendarDate, CompanySlug, EngagementModel,
+    FactGraph, MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
     RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
 };
+use hunt_ledger::opportunity_search_document;
 use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
 use hunt_store::{
     campaign_today, today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus,
-    ApplyItemUpdate, ApplyMode, ApplyRunItem, ApplyRunStatus, Assessment, AssessmentKind,
-    AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical,
-    BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
+    ApplyItemUpdate, ApplyMode, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment,
+    AssessmentKind, AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage,
+    B2bVertical, BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
     NewBrowserScript, NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt,
     PracticeDifficulty, PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore,
     StoreError, SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
@@ -648,6 +649,14 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/apply/runs" && req.method == "POST" {
         return api_create_apply_run(config, &req.body);
+    }
+
+    if raw_path == "/api/apply/queue" && req.method == "GET" {
+        return api_apply_queue(config);
+    }
+
+    if raw_path == "/api/apply/review" && req.method == "POST" {
+        return api_apply_review(config, &req.body);
     }
 
     if let Some(rest) = raw_path.strip_prefix("/api/apply/runs/") {
@@ -1953,6 +1962,179 @@ fn collect_resume_defects(report: &ResumeArtifactReport) -> Vec<String> {
         defects.push(ResumeGateError::LineEndHyphenation.to_string());
     }
     defects
+}
+
+/// Why the Rust pre-flight gate refuses an opportunity for an apply batch.
+#[derive(Debug, Clone)]
+enum ApplyBlock {
+    Policy(PolicyViolation),
+    AlreadyTracked(ApplicationStatus),
+    HeldByRun(String),
+    UnsupportedAts(String),
+    InvalidUrl,
+    UnsafeResume(String),
+    MissingResume(String),
+    ResumeGate(String),
+    ResumeUnreadable(String),
+}
+
+impl ApplyBlock {
+    fn reason(&self) -> String {
+        match self {
+            Self::Policy(violation) => format!("Pre-flight policy block: {violation}"),
+            Self::AlreadyTracked(status) => format!(
+                "Pre-flight duplicate guard: opportunity is already tracked as '{}'",
+                status.as_tracker_str()
+            ),
+            Self::HeldByRun(run_id) => {
+                format!("Pre-flight duplicate guard: already in open apply run '{run_id}'")
+            }
+            Self::UnsupportedAts(ats) => {
+                format!("Pre-flight ATS block: no apply adapter for '{ats}'")
+            }
+            Self::InvalidUrl => "Pre-flight URL block: apply URL must be http(s)".to_owned(),
+            Self::UnsafeResume(name) => {
+                format!("Pre-flight resume block: unsafe resume filename '{name}'")
+            }
+            Self::MissingResume(name) => {
+                format!("Pre-flight resume missing under HUNT_RESUME_DIR: '{name}'")
+            }
+            Self::ResumeGate(defects) => {
+                format!("Pre-flight 1-page resume gate failed: {defects}")
+            }
+            Self::ResumeUnreadable(err) => format!("Pre-flight resume inspection failed: {err}"),
+        }
+    }
+
+    fn next_action(&self) -> &'static str {
+        match self {
+            Self::Policy(PolicyViolation::RecruiterLockActive { .. }) => {
+                "Route through the recruiter holding the lock, or clear the lock in company policy."
+            }
+            Self::Policy(PolicyViolation::RollingCapReached { .. }) => {
+                "Wait for the rolling window to free a slot, or pick another employer."
+            }
+            Self::Policy(PolicyViolation::DuplicateOpportunity { .. })
+            | Self::AlreadyTracked(_) => {
+                "Already applied. Reconcile the ledger instead of applying again."
+            }
+            Self::HeldByRun(_) => "Finish or cancel the open run that holds this role.",
+            Self::UnsupportedAts(_) => "Apply manually in the employer portal.",
+            Self::InvalidUrl => "Fix the posting URL in the ledger.",
+            Self::UnsafeResume(_) | Self::MissingResume(_) => {
+                "Attach a tailored one-page PDF from the resume directory."
+            }
+            Self::ResumeGate(_) | Self::ResumeUnreadable(_) => {
+                "Rebuild the tailored resume until it passes the one-page gate."
+            }
+        }
+    }
+}
+
+/// Resume evidence for an opportunity that passed the pre-flight gate.
+#[derive(Debug, Clone)]
+enum ResumeEvidence {
+    /// The tailored PDF exists and passed the one-page ATS gate.
+    Verified(PathBuf),
+    /// No resume or resume directory was available to inspect.
+    Unchecked,
+}
+
+/// The single Rust pre-flight gate for apply batches. Queue triage, run creation and
+/// run start all delegate here so a role is judged the same way at every step.
+#[derive(Debug)]
+struct ApplyGate {
+    today: CalendarDate,
+    resume_dir: Option<PathBuf>,
+    resume_dir_is_explicit: bool,
+    holds: BTreeMap<String, String>,
+    resume_checks: BTreeMap<String, Result<ResumeEvidence, ApplyBlock>>,
+}
+
+impl ApplyGate {
+    fn open(store: &SqliteStore) -> Result<Self, StoreError> {
+        Ok(Self {
+            today: campaign_today(),
+            resume_dir: resolve_live_resume_dir(),
+            resume_dir_is_explicit: std::env::var("HUNT_RESUME_DIR")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty()),
+            holds: store.apply_run_holds()?,
+            resume_checks: BTreeMap::new(),
+        })
+    }
+
+    /// Judges `opp` for dispatch. `reserved` counts earlier roles at the same employer in
+    /// the batch; `own_run` lets a run recheck items it already holds.
+    fn check(
+        &mut self,
+        store: &SqliteStore,
+        opp: &Opportunity,
+        reserved: usize,
+        own_run: Option<&str>,
+    ) -> Result<Result<ResumeEvidence, ApplyBlock>, StoreError> {
+        match store.check_batch_submission_policy(&opp.company_slug, &opp.id, &self.today, reserved)
+        {
+            Ok(()) => {}
+            Err(StoreError::Policy(violation)) => return Ok(Err(ApplyBlock::Policy(violation))),
+            Err(err) => return Err(err),
+        }
+        if !opp.status.is_pre_submission() {
+            return Ok(Err(ApplyBlock::AlreadyTracked(opp.status)));
+        }
+        if let Some(run_id) = self.holds.get(opp.id.as_str()) {
+            if own_run != Some(run_id.as_str()) {
+                return Ok(Err(ApplyBlock::HeldByRun(run_id.clone())));
+            }
+        }
+        let ats = opp.ats.as_str().to_ascii_lowercase();
+        if !SUPPORTED_APPLY_ATS.contains(&ats.as_str()) {
+            return Ok(Err(ApplyBlock::UnsupportedAts(opp.ats.as_str().to_owned())));
+        }
+        let url = opp.url.trim().to_ascii_lowercase();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Ok(Err(ApplyBlock::InvalidUrl));
+        }
+        Ok(self.check_resume(opp.resume.trim()))
+    }
+
+    fn check_resume(&mut self, name: &str) -> Result<ResumeEvidence, ApplyBlock> {
+        let Some(dir) = self.resume_dir.clone() else {
+            return Ok(ResumeEvidence::Unchecked);
+        };
+        if name.is_empty() {
+            return Ok(ResumeEvidence::Unchecked);
+        }
+        if let Some(cached) = self.resume_checks.get(name) {
+            return cached.clone();
+        }
+        let verdict = self.inspect_resume(&dir, name);
+        self.resume_checks.insert(name.to_owned(), verdict.clone());
+        verdict
+    }
+
+    fn inspect_resume(&self, dir: &Path, name: &str) -> Result<ResumeEvidence, ApplyBlock> {
+        if !is_safe_resume_filename(name) {
+            return Err(ApplyBlock::UnsafeResume(name.to_owned()));
+        }
+        match fs::canonicalize(dir.join(name)) {
+            Ok(canon) if canon.starts_with(dir) && canon.is_file() => {
+                match inspect_pdf_file(&canon) {
+                    Ok(inspection) => {
+                        let defects = collect_resume_defects(&inspection.report);
+                        if defects.is_empty() {
+                            Ok(ResumeEvidence::Verified(canon))
+                        } else {
+                            Err(ApplyBlock::ResumeGate(defects.join("; ")))
+                        }
+                    }
+                    Err(err) => Err(ApplyBlock::ResumeUnreadable(err.to_string())),
+                }
+            }
+            _ if self.resume_dir_is_explicit => Err(ApplyBlock::MissingResume(name.to_owned())),
+            _ => Ok(ResumeEvidence::Unchecked),
+        }
+    }
 }
 
 fn format_page_size(report: &ResumeArtifactReport) -> String {
@@ -3555,6 +3737,7 @@ fn content_type_for_path(path: &Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "ico" => "image/x-icon",
         "webp" => "image/webp",
+        "wasm" => "application/wasm",
         _ => "application/octet-stream",
     }
 }
@@ -5473,187 +5656,357 @@ fn api_list_apply_runs(config: &LocalServerConfig) -> HttpResponse {
 }
 
 fn api_create_apply_run(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
-    let parsed: Value = match serde_json::from_slice(body) {
-        Ok(val) => val,
-        Err(err) => {
-            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
-        }
-    };
-
-    let Some(raw_ids) = parsed.get("opportunity_ids").and_then(Value::as_array) else {
-        return HttpResponse::json_error(
-            400,
-            "Bad Request",
-            "field 'opportunity_ids' must be a non-empty array of strings",
-        );
-    };
-    let mut unique_ids = Vec::new();
-    for entry in raw_ids {
-        let Some(s) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-            return HttpResponse::json_error(
-                400,
-                "Bad Request",
-                "every entry in 'opportunity_ids' must be a non-empty string",
-            );
-        };
-        if !unique_ids.iter().any(|existing: &String| existing == s) {
-            unique_ids.push(s.to_owned());
-        }
-    }
-    if unique_ids.is_empty() {
-        return HttpResponse::json_error(
-            400,
-            "Bad Request",
-            "field 'opportunity_ids' must contain at least one opportunity id",
-        );
-    }
-
-    let mode = match parsed.get("mode") {
-        None | Some(Value::Null) => ApplyMode::DryRun,
-        Some(Value::String(raw)) => match ApplyMode::parse(raw) {
-            Ok(m) => m,
-            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
-        },
-        Some(_) => {
-            return HttpResponse::json_error(400, "Bad Request", "field 'mode' must be a string");
-        }
+    let (parsed, unique_ids, mode) = match parse_apply_batch_request(body) {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
     };
 
     let mut store = match SqliteStore::open(&config.db_path) {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
+    let mut gate = match ApplyGate::open(&store) {
+        Ok(g) => g,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let verdicts = match judge_apply_batch(&store, &mut gate, &unique_ids) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Some(review_token) = parsed.get("review_token").and_then(Value::as_str) else {
+        return HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "field 'review_token' is required: review the exact batch via POST /api/apply/review first",
+        );
+    };
+    let blocked: Vec<Value> = verdicts
+        .iter()
+        .filter_map(|(opp, verdict)| {
+            verdict.as_ref().err().map(|block| {
+                json!({
+                    "opportunity_id": opp.id.as_str(),
+                    "reason": block.reason(),
+                    "next_action": block.next_action(),
+                })
+            })
+        })
+        .collect();
+    if !blocked.is_empty() {
+        return HttpResponse::json(
+            409,
+            "Conflict",
+            &json!({
+                "error": "pre-flight recheck blocked roles in this batch; remove them and review again",
+                "blocked": blocked,
+            }),
+        );
+    }
+    if review_token != apply_review_token(mode, &gate.today, &verdicts) {
+        return HttpResponse::json_error(
+            409,
+            "Conflict",
+            "batch changed since review: the IDs, mode, records or campaign day differ; review again",
+        );
+    }
 
     let seq = APPLY_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let run_id = format!("apply-{seq}-{nanos}");
-    let resume_dir = resolve_live_resume_dir();
-    let explicit_resume_dir_env = std::env::var("HUNT_RESUME_DIR")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty());
 
-    let mut items = Vec::with_capacity(unique_ids.len());
-    for (idx, opp_id_raw) in unique_ids.iter().enumerate() {
-        let opp_id = match OpportunityId::parse(opp_id_raw) {
-            Ok(id) => id,
-            Err(err) => return HttpResponse::json_error(400, "Bad Request", err.to_string()),
-        };
-        let opp = match store.get_opportunity(&opp_id) {
-            Ok(o) => o,
-            Err(StoreError::NotFound(_)) => {
-                return HttpResponse::json_error(
-                    404,
-                    "Not Found",
-                    format!("opportunity '{opp_id}' not found"),
-                );
+    let items: Vec<ApplyRunItem> = verdicts
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (opp, verdict))| {
+            let resume_path = match verdict {
+                Ok(ResumeEvidence::Verified(path)) => path.display().to_string(),
+                _ => opp.resume.trim().to_owned(),
+            };
+            ApplyRunItem {
+                id: format!("{run_id}-item-{}", idx + 1),
+                run_id: run_id.clone(),
+                opportunity_id: opp.id.as_str().to_owned(),
+                company: opp.company_name.clone(),
+                role: opp.role.clone(),
+                ats: opp.ats.as_str().to_ascii_lowercase(),
+                apply_url: opp.url.clone(),
+                resume_path,
+                status: ApplyItemStatus::Pending,
+                missing_questions: Vec::new(),
+                provided_code: None,
+                confirmation_url: None,
+                last_message: "Pre-flight safety checks passed; batch approved after review."
+                    .to_owned(),
+                updated_at: String::new(),
             }
-            Err(err) => {
-                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
-            }
-        };
-
-        let mut status = ApplyItemStatus::Pending;
-        let mut last_message = "Pre-flight safety checks passed.".to_owned();
-        let mut resolved_resume_path = opp.resume.trim().to_owned();
-
-        // Single-owner Rust Pre-Flight Safety Gate:
-        // 1. Company policy (RecruiterLock, 30-day RollingCap, DuplicateOpportunity)
-        match store.check_submission_policy(&opp.company_slug, &opp.id, &campaign_today()) {
-            Ok(()) => {}
-            Err(StoreError::Policy(violation)) => {
-                status = ApplyItemStatus::PreflightBlocked;
-                last_message = format!("Pre-flight policy block: {violation}");
-            }
-            Err(err) => {
-                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
-            }
-        }
-
-        // 2. Duplicate already-submitted guard when no company policy already blocked it
-        if status == ApplyItemStatus::Pending
-            && matches!(
-                opp.status,
-                ApplicationStatus::Submitted
-                    | ApplicationStatus::Interview
-                    | ApplicationStatus::PriorActive
-            )
-        {
-            status = ApplyItemStatus::PreflightBlocked;
-            last_message = format!(
-                "Pre-flight duplicate guard: opportunity is already tracked as '{}'",
-                opp.status.as_tracker_str()
-            );
-        }
-
-        // 3. Resume path resolution & 1-page PDF hard gate when resume directory is present
-        if status == ApplyItemStatus::Pending && !resolved_resume_path.is_empty() {
-            if let Some(ref dir) = resume_dir {
-                if !is_safe_resume_filename(&resolved_resume_path) {
-                    status = ApplyItemStatus::PreflightBlocked;
-                    last_message = format!(
-                        "Pre-flight resume block: unsafe resume filename '{resolved_resume_path}'"
-                    );
-                } else {
-                    let candidate = dir.join(&resolved_resume_path);
-                    match fs::canonicalize(&candidate) {
-                        Ok(canon) if canon.starts_with(dir) && canon.is_file() => {
-                            match inspect_pdf_file(&canon) {
-                                Ok(inspection) => {
-                                    let defects = collect_resume_defects(&inspection.report);
-                                    if defects.is_empty() {
-                                        resolved_resume_path = canon.display().to_string();
-                                    } else {
-                                        status = ApplyItemStatus::PreflightBlocked;
-                                        last_message = format!(
-                                            "Pre-flight 1-page resume gate failed: {}",
-                                            defects.join("; ")
-                                        );
-                                    }
-                                }
-                                Err(err) => {
-                                    status = ApplyItemStatus::PreflightBlocked;
-                                    last_message =
-                                        format!("Pre-flight resume inspection failed: {err}");
-                                }
-                            }
-                        }
-                        _ if explicit_resume_dir_env => {
-                            status = ApplyItemStatus::PreflightBlocked;
-                            last_message = format!(
-                                "Pre-flight resume missing under HUNT_RESUME_DIR: '{resolved_resume_path}'"
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        items.push(ApplyRunItem {
-            id: format!("{run_id}-item-{}", idx + 1),
-            run_id: run_id.clone(),
-            opportunity_id: opp.id.as_str().to_owned(),
-            company: opp.company_name.clone(),
-            role: opp.role.clone(),
-            ats: opp.ats.as_str().to_ascii_lowercase(),
-            apply_url: opp.url.clone(),
-            resume_path: resolved_resume_path,
-            status,
-            missing_questions: Vec::new(),
-            provided_code: None,
-            confirmation_url: None,
-            last_message,
-            updated_at: String::new(),
-        });
-    }
+        })
+        .collect();
 
     match store.create_apply_run(&run_id, mode, &items) {
         Ok(created) => HttpResponse::json(201, "Created", &json!({ "run": created })),
         Err(StoreError::InvalidApplyRun(msg)) => HttpResponse::json_error(400, "Bad Request", msg),
         Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     }
+}
+
+fn parse_apply_batch_request(body: &[u8]) -> Result<(Value, Vec<String>, ApplyMode), HttpResponse> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|err| {
+        HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"))
+    })?;
+    let Some(raw_ids) = parsed.get("opportunity_ids").and_then(Value::as_array) else {
+        return Err(HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "field 'opportunity_ids' must be a non-empty array of strings",
+        ));
+    };
+    let mut unique_ids: Vec<String> = Vec::new();
+    for entry in raw_ids {
+        let Some(s) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "every entry in 'opportunity_ids' must be a non-empty string",
+            ));
+        };
+        if !unique_ids.iter().any(|existing| existing == s) {
+            unique_ids.push(s.to_owned());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Err(HttpResponse::json_error(
+            400,
+            "Bad Request",
+            "field 'opportunity_ids' must contain at least one opportunity id",
+        ));
+    }
+    let mode = match parsed.get("mode") {
+        None | Some(Value::Null) => ApplyMode::DryRun,
+        Some(Value::String(raw)) => ApplyMode::parse(raw)
+            .map_err(|err| HttpResponse::json_error(400, "Bad Request", err.to_string()))?,
+        Some(_) => {
+            return Err(HttpResponse::json_error(
+                400,
+                "Bad Request",
+                "field 'mode' must be a string",
+            ));
+        }
+    };
+    Ok((parsed, unique_ids, mode))
+}
+
+type ApplyVerdict = (Opportunity, Result<ResumeEvidence, ApplyBlock>);
+
+/// Loads each requested opportunity in order and runs it through the shared gate,
+/// reserving rolling-cap slots for earlier eligible roles at the same employer.
+fn judge_apply_batch(
+    store: &SqliteStore,
+    gate: &mut ApplyGate,
+    ids: &[String],
+) -> Result<Vec<ApplyVerdict>, HttpResponse> {
+    let mut reserved: BTreeMap<String, usize> = BTreeMap::new();
+    let mut verdicts = Vec::with_capacity(ids.len());
+    for raw in ids {
+        let opp_id = OpportunityId::parse(raw)
+            .map_err(|err| HttpResponse::json_error(400, "Bad Request", err.to_string()))?;
+        let opp = match store.get_opportunity(&opp_id) {
+            Ok(o) => o,
+            Err(StoreError::NotFound(_)) => {
+                return Err(HttpResponse::json_error(
+                    404,
+                    "Not Found",
+                    format!("opportunity '{opp_id}' not found"),
+                ));
+            }
+            Err(err) => {
+                return Err(HttpResponse::json_error(
+                    500,
+                    "Internal Server Error",
+                    err.to_string(),
+                ))
+            }
+        };
+        let slot = reserved
+            .entry(opp.company_slug.as_str().to_owned())
+            .or_default();
+        let verdict = gate.check(store, &opp, *slot, None).map_err(|err| {
+            HttpResponse::json_error(500, "Internal Server Error", err.to_string())
+        })?;
+        if verdict.is_ok() {
+            *slot += 1;
+        }
+        verdicts.push((opp, verdict));
+    }
+    Ok(verdicts)
+}
+
+/// Binds an approval to the exact reviewed batch: order of IDs, mode, campaign day and
+/// every field the operator saw. Any change produces a different token.
+fn apply_review_token(mode: ApplyMode, today: &CalendarDate, verdicts: &[ApplyVerdict]) -> String {
+    let mut canonical = format!("v1\u{1f}{}\u{1f}{today}", mode.as_str());
+    for (opp, _) in verdicts {
+        for field in [
+            opp.id.as_str(),
+            opp.req_id.as_str(),
+            opp.company_name.as_str(),
+            opp.role.as_str(),
+            opp.ats.as_str(),
+            opp.url.as_str(),
+            opp.resume.as_str(),
+            opp.status.as_tracker_str(),
+        ] {
+            canonical.push('\u{1e}');
+            canonical.push_str(field);
+        }
+    }
+    sha256_hex(canonical.as_bytes())
+}
+
+fn apply_verdict_json(opp: &Opportunity, verdict: &Result<ResumeEvidence, ApplyBlock>) -> Value {
+    let (eligible, resume_verified, reason, next_action) = match verdict {
+        Ok(ResumeEvidence::Verified(_)) => (true, true, Value::Null, Value::Null),
+        Ok(ResumeEvidence::Unchecked) => (true, false, Value::Null, Value::Null),
+        Err(block) => (
+            false,
+            false,
+            Value::String(block.reason()),
+            Value::String(block.next_action().to_owned()),
+        ),
+    };
+    json!({
+        "opportunity_id": opp.id.as_str(),
+        "company": opp.company_name,
+        "role": opp.role,
+        "req_id": opp.req_id,
+        "ats": opp.ats.as_str(),
+        "url": opp.url,
+        "resume": opp.resume,
+        "status": opp.status.as_tracker_str(),
+        "eligible": eligible,
+        "resume_verified": resume_verified,
+        "reason": reason,
+        "next_action": next_action,
+    })
+}
+
+/// Pre-flight triage of every pre-submission role, judged one at a time.
+fn api_apply_queue(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let mut gate = match ApplyGate::open(&store) {
+        Ok(g) => g,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let opps = match store.list_opportunities() {
+        Ok(o) => o,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let mut roles = Vec::new();
+    for opp in opps.iter().filter(|o| o.status.is_pre_submission()) {
+        match gate.check(&store, opp, 0, None) {
+            Ok(verdict) => roles.push(apply_verdict_json(opp, &verdict)),
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string())
+            }
+        }
+    }
+    HttpResponse::json_ok(&json!({
+        "today": gate.today.to_string(),
+        "roles": roles,
+    }))
+}
+
+/// Rechecks an exact batch and, when every role passes, issues a token binding approval to it.
+fn api_apply_review(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let (_, ids, mode) = match parse_apply_batch_request(body) {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let mut gate = match ApplyGate::open(&store) {
+        Ok(g) => g,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let verdicts = match judge_apply_batch(&store, &mut gate, &ids) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let blocked_count = verdicts.iter().filter(|(_, v)| v.is_err()).count();
+    let review_token =
+        (blocked_count == 0).then(|| apply_review_token(mode, &gate.today, &verdicts));
+    HttpResponse::json_ok(&json!({
+        "mode": mode.as_str(),
+        "today": gate.today.to_string(),
+        "items": verdicts
+            .iter()
+            .map(|(opp, verdict)| apply_verdict_json(opp, verdict))
+            .collect::<Vec<_>>(),
+        "blocked_count": blocked_count,
+        "review_token": review_token,
+    }))
+}
+
+/// Reruns the shared gate over every dispatchable item immediately before the runner
+/// starts, marking any role that no longer passes as `preflight_blocked`.
+fn recheck_apply_run_before_dispatch(
+    store: &mut SqliteStore,
+    run: ApplyRunWithItems,
+) -> Result<ApplyRunWithItems, StoreError> {
+    let mut gate = ApplyGate::open(store)?;
+    let mut reserved: BTreeMap<String, usize> = BTreeMap::new();
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    for item in run.items.iter().filter(|i| i.status.is_dispatchable()) {
+        let reason = match OpportunityId::parse(&item.opportunity_id) {
+            Err(err) => Some(format!("Pre-flight recheck: invalid opportunity id: {err}")),
+            Ok(opp_id) => match store.get_opportunity(&opp_id) {
+                Err(StoreError::NotFound(_)) => {
+                    Some("Pre-flight recheck: opportunity no longer exists".to_owned())
+                }
+                Err(err) => return Err(err),
+                Ok(opp) => {
+                    let slot = reserved
+                        .entry(opp.company_slug.as_str().to_owned())
+                        .or_default();
+                    match gate.check(store, &opp, *slot, Some(run.run.id.as_str()))? {
+                        Ok(_) => {
+                            *slot += 1;
+                            None
+                        }
+                        Err(block) => Some(block.reason()),
+                    }
+                }
+            },
+        };
+        if let Some(reason) = reason {
+            blocks.push((item.id.clone(), reason));
+        }
+    }
+    if blocks.is_empty() {
+        return Ok(run);
+    }
+    let mut latest = run;
+    for (item_id, reason) in blocks {
+        latest = store.update_apply_item(
+            &latest.run.id.clone(),
+            &item_id,
+            &ApplyItemUpdate {
+                status: ApplyItemStatus::PreflightBlocked,
+                missing_questions: None,
+                confirmation_url: None,
+                clear_provided_code: true,
+                last_message: reason,
+            },
+        )?;
+    }
+    Ok(latest)
 }
 
 fn spawn_apply_runner_process(
@@ -5750,6 +6103,37 @@ fn api_start_apply_run(config: &LocalServerConfig, run_id: &str) -> HttpResponse
         }
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
+    if matches!(
+        existing.run.status,
+        ApplyRunStatus::Completed | ApplyRunStatus::Cancelled
+    ) {
+        return HttpResponse::json_error(
+            409,
+            "Conflict",
+            format!(
+                "apply run '{run_id}' is {}; review a new batch instead",
+                existing.run.status.as_str()
+            ),
+        );
+    }
+    let existing = match recheck_apply_run_before_dispatch(&mut store, existing) {
+        Ok(run) => run,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    if !existing
+        .items
+        .iter()
+        .any(|item| item.status.is_dispatchable())
+    {
+        return HttpResponse::json(
+            409,
+            "Conflict",
+            &json!({
+                "error": "pre-flight recheck left no dispatchable roles in this run",
+                "run": existing,
+            }),
+        );
+    }
 
     if config.demo_info.is_some() {
         let pending_items: Vec<ApplyRunItem> = existing
@@ -6224,39 +6608,11 @@ fn api_hybrid_search(config: &LocalServerConfig, query_str: &str) -> HttpRespons
     // 1. Opportunities (Ledger)
     if let Ok(opps) = store.list_opportunities() {
         for opp in opps {
-            let status_str = opp.status.as_tracker_str().to_owned();
-            let ats_str = opp.ats.as_str().to_ascii_lowercase();
-            let track_str = opp.track.as_str().to_owned();
-            let title = format!("{} — {}", opp.company_name, opp.role);
-            let subtitle = format!("{} · {} · {}", opp.location, opp.ats.as_str(), status_str);
-            let body = format!(
-                "Req {} | Track {} | Wave {} | Resume {} | {}",
-                opp.req_id, track_str, opp.wave, opp.resume, opp.notes
-            );
-            let mut facets = BTreeMap::new();
-            facets.insert("status".to_owned(), vec![status_str.clone()]);
-            facets.insert("ats".to_owned(), vec![ats_str.clone()]);
-            facets.insert("track".to_owned(), vec![track_str.clone()]);
-
-            let id = opp.id.as_str().to_owned();
             meta.insert(
-                ("opportunity".to_owned(), id.clone()),
-                ("ledger", status_str),
+                ("opportunity".to_owned(), opp.id.as_str().to_owned()),
+                ("ledger", opp.status.as_tracker_str().to_owned()),
             );
-            docs.push(SearchDocument {
-                id,
-                kind: "opportunity".to_owned(),
-                title,
-                subtitle,
-                body,
-                tags: vec![
-                    opp.company_slug.as_str().to_owned(),
-                    opp.req_id,
-                    ats_str,
-                    track_str,
-                ],
-                facets,
-            });
+            docs.push(opportunity_search_document(&opp));
         }
     }
 
@@ -7530,6 +7886,11 @@ mod tests {
         assert_eq!(
             content_type_for_path(Path::new("manifest.webmanifest")),
             "application/manifest+json; charset=utf-8"
+        );
+        // WebAssembly.instantiateStreaming rejects any other MIME type.
+        assert_eq!(
+            content_type_for_path(Path::new("assets/wasm/hunt_wasm_bg.wasm")),
+            "application/wasm"
         );
 
         let _ = fs::remove_file(&db_path);

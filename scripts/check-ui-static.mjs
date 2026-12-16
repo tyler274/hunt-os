@@ -4,7 +4,8 @@
  *
  * Verifies:
  *   1. `node --check apps/ui/static/app.js` syntax validity.
- *   2. Strict Content-Security-Policy in `apps/ui/static/index.html` (`default-src 'self'; script-src 'self'`).
+ *   2. Strict Content-Security-Policy in `apps/ui/static/index.html` (`default-src 'self'`; `script-src` limited
+ *      to `'self'` plus `'wasm-unsafe-eval'` for the same-origin Rust WASM engine).
  *   3. Zero inline `<script>` blocks and zero inline `on*=` event handlers in `index.html`.
  *   4. Zero external CDN URLs across `index.html`, `styles.css`, and `app.js`.
  *   5. Every `$('id')` lookup in `app.js` resolves to an `id="..."` attribute in `index.html`.
@@ -91,7 +92,9 @@ function main() {
 
   const errors = [];
 
-  for (const p of [htmlPath, cssPath, jsPath]) {
+  const wasmGluePath = path.join(staticDir, 'assets/wasm/hunt_wasm.js');
+  const wasmBinPath = path.join(staticDir, 'assets/wasm/hunt_wasm_bg.wasm');
+  for (const p of [htmlPath, cssPath, jsPath, wasmGluePath, wasmBinPath]) {
     if (!fs.existsSync(p)) {
       console.error(`FAIL: required static UI file missing: ${p}`);
       process.exit(1);
@@ -119,8 +122,14 @@ function main() {
     const csp = cspMatch[1] || cspMatch[2] || '';
     if (!csp.includes("default-src 'self'")) errors.push("CSP missing `default-src 'self'`");
     if (!csp.includes("script-src 'self'")) errors.push("CSP missing `script-src 'self'`");
-    if (/script-src[^;]*(?:'unsafe-inline'|'unsafe-eval')/i.test(csp)) {
-      errors.push('CSP script-src must not allow unsafe-inline or unsafe-eval');
+    const scriptSrc = csp.split(';').map((d) => d.trim()).find((d) => d.split(/\s+/)[0] === 'script-src') || '';
+    const scriptSources = scriptSrc.split(/\s+/).slice(1);
+    // 'wasm-unsafe-eval' only permits WebAssembly compilation of same-origin modules; it does not
+    // enable eval()/new Function(). Everything else must stay 'self'.
+    const allowedScriptSources = new Set(["'self'", "'wasm-unsafe-eval'"]);
+    const disallowed = scriptSources.filter((src) => !allowedScriptSources.has(src));
+    if (disallowed.length > 0) {
+      errors.push(`CSP script-src allows only 'self' and 'wasm-unsafe-eval' (found ${disallowed.join(' ')})`);
     }
     for (const name of ['frame-src', 'object-src']) {
       const directives = csp.split(';').map((d) => d.trim()).filter((d) => d.split(/\s+/)[0] === name);

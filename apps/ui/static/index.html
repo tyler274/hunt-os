@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'self'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'self'; base-uri 'self'">
   <title>HuntOS — Reignbow Arbiter · Path of the Hunt</title>
   <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
   <meta name="theme-color" content="#070b14">
@@ -945,6 +945,18 @@
                 <strong>Fail-Closed Invariants:</strong> Never bypasses CAPTCHAs/bot checks &middot; Pauses on unverified questions &middot; Preflight enforces RecruiterLock, 30-Day Cap &amp; 1-Page PDF Gate.
               </div>
 
+              <div class="apply-progress" aria-label="Today's confirmed applications">
+                <div class="apply-progress-figures">
+                  <span class="apply-progress-label">Campaign day <span id="apply-progress-date" class="tabular">—</span></span>
+                  <strong id="apply-progress-confirmed" class="tabular">0</strong>
+                  <span id="apply-progress-goal" class="tabular">/ 100</span>
+                  <span id="apply-progress-remaining" class="pill tabular">100 remaining</span>
+                </div>
+                <div id="apply-progress-track" class="progress-track" role="progressbar" aria-label="Confirmed applications toward today's goal" aria-valuemin="0" aria-valuenow="0" aria-valuemax="100">
+                  <div id="apply-progress-bar" class="progress-fill"></div>
+                </div>
+              </div>
+
               <div class="answers-toolbar">
                 <input id="apply-search" class="search-input" type="search" placeholder="Filter queued roles by company, title, location, or resume…" autocomplete="off" spellcheck="false">
                 <div class="select-row">
@@ -958,13 +970,21 @@
                   </select>
                 </div>
                 <div class="inline-actions">
-                  <button id="apply-select-gh9" class="btn btn-sm" type="button">Select Next 9 Greenhouse</button>
+                  <button id="apply-suggest-btn" class="btn btn-sm" type="button" title="Stage the next safe batch from one ATS origin, capped by today's remaining goal. Never launches.">Suggest Safe Batch</button>
                   <button id="apply-clear-selection" class="btn btn-sm btn-ghost" type="button">Clear Selection</button>
-                  <span id="apply-selected-count" class="pill swarm-pill-connected tabular">0 selected</span>
+                  <span id="apply-selected-count" class="pill swarm-pill-connected tabular" aria-live="polite">0 selected</span>
                 </div>
               </div>
 
+              <h4 class="apply-list-heading">Ready for review</h4>
               <div id="apply-queue-candidates" class="apply-candidates-list"></div>
+
+              <section id="apply-blocked-section" class="apply-blocked-section hidden" aria-label="Roles blocked from batching">
+                <h4 class="apply-list-heading">Blocked from batch (<span id="apply-blocked-count" class="tabular">0</span>)</h4>
+                <div id="apply-blocked-candidates" class="apply-candidates-list"></div>
+              </section>
+
+              <div id="apply-review-panel" class="apply-review-panel hidden" aria-live="polite"></div>
 
               <div class="apply-launch-bar">
                 <div class="inline-actions">
@@ -975,7 +995,10 @@
                     <option value="submit_verified">Submit Verified Clean</option>
                   </select>
                 </div>
-                <button id="apply-launch-btn" class="btn btn-primary" type="button" disabled>Create &amp; Launch Apply Batch</button>
+                <div class="inline-actions">
+                  <button id="apply-review-btn" class="btn" type="button" disabled>Review Batch</button>
+                  <button id="apply-launch-btn" class="btn btn-primary" type="button" disabled>Approve &amp; Launch Reviewed Batch</button>
+                </div>
               </div>
             </section>
 
@@ -1716,6 +1739,7 @@
       <footer class="container footer">
         <span>HuntOS — Reignbow Arbiter · Path of the Hunt · Local-First Rust + Tauri v2 + Zero-CDN Static GitHub Pages</span>
         <span id="footer-meta" class="tabular"></span>
+        <span id="engine-badge" class="engine-badge" role="status" aria-live="polite">Rust WASM loading…</span>
       </footer>
     </div>
   </div>

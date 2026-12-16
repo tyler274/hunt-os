@@ -2,7 +2,7 @@
 
 HuntOS runs a scoped, parallel GitHub Actions DAG (`.github/workflows/ci.yml`) backed by split Cargo caches, Determinate Nix Magic Cache, a cached GHCR CI runner image (`ci.Dockerfile`), and local `nektos/act` parity (`scripts/run-act-ci.sh`).
 
-## 11-Node Parallel CI DAG
+## 12-Node Parallel CI DAG
 
 ```mermaid
 flowchart LR
@@ -12,11 +12,12 @@ flowchart LR
     UI["4. ui-static\nNode 22 check-ui-static.mjs\n(if ui=true)"]
     DENY["5. cargo-deny\nAdvisories, licenses, bans\n(if deps=true)"]
     CLIPPY_HOST["6. rust-clippy-host\n--workspace --all-targets\n[cache: clippy-host]"]
-    CLIPPY_WASM["7. rust-clippy-wasm\nhunt-domain · hunt-search · hunt-ui\n[cache: clippy-wasm]"]
-    TEST_CORE["8. rust-test-core\n7 core crates\n[cache: test-core]"]
+    CLIPPY_WASM["7. rust-clippy-wasm\nhunt-domain · hunt-search · hunt-ledger\nhunt-wasm · hunt-ui\n[cache: clippy-wasm]"]
+    TEST_CORE["8. rust-test-core\n9 core crates\n[cache: test-core]"]
     TEST_CLI["9. rust-test-cli-desktop\nhunt-cli + hunt-desktop + poppler\n[cache: test-cli-desktop]"]
-    NIX["10. nix-devshell\nMagic Nix Cache + flake check\n(if nix=true & !ACT)"]
-    RESULT["11. result (Required Gate)\nCI result\n(scripts/ci_scope.py result)"]
+    WASM_BUNDLE["10. wasm-bundle\nNix rebuild + clean diff\nnative/WASM parity\n(if wasm=true)"]
+    NIX["11. nix-devshell\nMagic Nix Cache + flake check\n(if nix=true & !ACT)"]
+    RESULT["12. result (Required Gate)\nCI result\n(scripts/ci_scope.py result)"]
 
     SCOPE --> PY
     SCOPE --> UI
@@ -25,12 +26,14 @@ flowchart LR
     SCOPE --> CLIPPY_WASM
     SCOPE --> TEST_CORE
     SCOPE --> TEST_CLI
+    SCOPE --> WASM_BUNDLE
     SCOPE --> NIX
 
     FAST --> CLIPPY_HOST
     FAST --> CLIPPY_WASM
     FAST --> TEST_CORE
     FAST --> TEST_CLI
+    FAST --> WASM_BUNDLE
     FAST --> NIX
 
     SCOPE --> RESULT
@@ -42,6 +45,7 @@ flowchart LR
     CLIPPY_WASM --> RESULT
     TEST_CORE --> RESULT
     TEST_CLI --> RESULT
+    WASM_BUNDLE --> RESULT
     NIX --> RESULT
 ```
 
@@ -55,7 +59,7 @@ flowchart LR
 | `orchestrator/*` | `false` | `false` | `false` | `true` | `false` | `false` | `false` | ~20–30s |
 | `docs/*`, `README.md` | `false` | `false` | `false` | `false` | `false` | `false` | `true` | ~15–20s |
 | `crates/hunt-cli/*` | `true` | `false` | `false` | `false` | `false` | `false` | `false` | ~1.5–2.5m (warm) |
-| `crates/hunt-domain/*`, `crates/hunt-search/*`, `apps/ui/src/*` | `true` | `true` | `false` | `false` | `false` | `false` | `false` | ~1.5–2.5m (warm) |
+| `crates/hunt-domain/*`, `crates/hunt-search/*`, `crates/hunt-ledger/*`, `crates/hunt-wasm/*`, `apps/ui/src/*`, `apps/ui/static/assets/wasm/*` | `true` | `true` | `false` | `false` | `false` | `false` | `false` | ~1.5–2.5m (warm) |
 | `Cargo.lock` + `deny.toml` | `true` | `true` | `false` | `false` | `true` | `false` | `false` | ~2–3m (warm) |
 | `flake.nix`, `flake.lock` | `true` | `false` | `false` | `false` | `false` | `true` | `false` | ~2–3m (warm) |
 | `push` (`main`), `merge_group`, `schedule`, `workflow_dispatch` | `true` | `true` | `true` | `true` | `true` | `true` | `true` | ~2.5–4m (warm) |

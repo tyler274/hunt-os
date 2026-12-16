@@ -2039,6 +2039,7 @@ dependencies = [
  "hunt-comms",
  "hunt-desktop",
  "hunt-domain",
+ "hunt-ledger",
  "hunt-mcp",
  "hunt-search",
  "hunt-store",
@@ -2091,6 +2092,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hunt-ledger"
+version = "0.1.0"
+dependencies = [
+ "hunt-domain",
+ "hunt-search",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hunt-mcp"
 version = "0.1.0"
 dependencies = [
@@ -2107,6 +2119,7 @@ dependencies = [
 name = "hunt-search"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2120,6 +2133,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac 0.12.1",
  "hunt-domain",
+ "hunt-ledger",
  "local-sqlite",
  "pbkdf2",
  "sea-orm",
@@ -2136,6 +2150,16 @@ name = "hunt-ui"
 version = "0.1.0"
 dependencies = [
  "hunt-domain",
+]
+
+[[package]]
+name = "hunt-wasm"
+version = "0.1.0"
+dependencies = [
+ "hunt-domain",
+ "hunt-ledger",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

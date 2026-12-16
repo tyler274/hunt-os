@@ -39,6 +39,7 @@ JOB_SCOPE_MAP: Mapping[str, str | None] = {
     "cargo-deny": "deps",
     "rust-clippy-host": "rust",
     "rust-clippy-wasm": "wasm",
+    "wasm-bundle": "wasm",
     "rust-test-core": "rust",
     "rust-test-cli-desktop": "rust",
     "nix-devshell": "nix",
@@ -47,7 +48,12 @@ JOB_SCOPE_MAP: Mapping[str, str | None] = {
 WASM_CRATE_PREFIXES: tuple[str, ...] = (
     "crates/hunt-domain/",
     "crates/hunt-search/",
+    "crates/hunt-ledger/",
+    "crates/hunt-wasm/",
 )
+
+# The committed browser bundle must be rebuilt and parity-checked whenever it changes.
+WASM_BUNDLE_PREFIX = "apps/ui/static/assets/wasm/"
 
 SHARED_FULL_TRIGGER_FILES: frozenset[str] = frozenset(
     {
@@ -113,7 +119,7 @@ def _is_ui_static_path(path: str) -> bool:
 
 
 def _is_wasm_rust_path(path: str) -> bool:
-    if path.startswith(WASM_CRATE_PREFIXES):
+    if path.startswith(WASM_CRATE_PREFIXES) or path.startswith(WASM_BUNDLE_PREFIX):
         return True
     if path.startswith("apps/ui/") and not _is_ui_static_path(path):
         return True

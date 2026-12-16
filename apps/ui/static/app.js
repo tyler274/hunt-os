@@ -138,6 +138,9 @@
     applyFilters: { ats: 'all', search: '' },
     applyMode: 'dry_run',
     applySelectedIds: new Set(),
+    applyQueueVerdicts: new Map(),
+    applyQueueLoaded: false,
+    applyReview: null,
     applyProfileOpen: false,
     applyProfileLoaded: false,
     applyCodeDrafts: new Map(),
@@ -438,7 +441,7 @@
         if (typeof b.pitch_angle === 'string' && $('b2b-new-pitch')) $('b2b-new-pitch').value = b.pitch_angle;
       }
       if (saved.applyFilters && typeof saved.applyFilters === 'object') {
-        if (['all', 'greenhouse', 'ashby', 'lever'].includes(saved.applyFilters.ats)) {
+        if (['all', 'greenhouse', 'ashby', 'lever', 'workday', 'icims'].includes(saved.applyFilters.ats)) {
           state.applyFilters.ats = saved.applyFilters.ats;
         }
         state.applyFilters.search = typeof saved.applyFilters.search === 'string' ? saved.applyFilters.search : '';
@@ -784,6 +787,7 @@
         state.activeTab === 'apply'
           ? fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
           : Promise.resolve(null),
+        state.activeTab === 'apply' ? fetchApplyQueue() : Promise.resolve(null),
       ];
       const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, watchlistRes, swarmRes, applyRes, vaultStatusRes] = await Promise.allSettled(polls);
 
@@ -796,7 +800,7 @@
           dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
         };
         state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-        state.stats = computeStats(state.applications, state.meta, preStats);
+        state.stats = computeDashboardStats(state.applications, state.meta, preStats);
       }
       if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
         state.liveContracts = contractsRes.value;
@@ -860,6 +864,142 @@
     } finally {
       state.liveSyncInFlight = false;
     }
+  }
+
+  // --- Rust WASM Engine (hunt-wasm) ----------------------------------------
+  // Stats aggregation and opportunity search run in the same Rust code as the `hunt` server
+  // (`hunt-ledger` + `hunt-search`), compiled to wasm32. The module only derives views from
+  // ledger JSON this page already holds: no secrets, Gmail, SQLite, automation, or network.
+  // If it fails to load or rejects the ledger, the JS fallback runs and the UI says so.
+  const RUST_ENGINE_URL = './assets/wasm/hunt_wasm.js';
+  const rustEngine = {
+    status: 'loading', // 'loading' | 'active' | 'fallback'
+    reason: '',
+    version: '',
+    loadMs: 0,
+    module: null,
+    ledger: null,
+    ledgerSource: '',
+    statsEngine: '',
+  };
+
+  function setRustEngineFallback(reason) {
+    rustEngine.status = 'fallback';
+    rustEngine.reason = reason;
+    if (rustEngine.ledger) {
+      rustEngine.ledger.free();
+      rustEngine.ledger = null;
+    }
+    rustEngine.ledgerSource = '';
+    renderEngineBadge();
+  }
+
+  async function initRustEngine() {
+    const t0 = performance.now();
+    try {
+      if (typeof WebAssembly !== 'object') throw new Error('WebAssembly unsupported in this browser');
+      const mod = await import(RUST_ENGINE_URL);
+      await mod.default();
+      const info = JSON.parse(mod.engineInfo());
+      rustEngine.module = mod;
+      rustEngine.version = info.version;
+      rustEngine.loadMs = performance.now() - t0;
+      rustEngine.status = 'active';
+    } catch (err) {
+      setRustEngineFallback(`load failed: ${err?.message || err}`);
+      return;
+    }
+    renderEngineBadge();
+  }
+
+  const rustEngineReady = initRustEngine();
+
+  // Loads the ledger into WASM, reusing the instance while the ledger JSON is unchanged.
+  function rustLedgerFor(apps, meta) {
+    if (rustEngine.status !== 'active') return null;
+    const source = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: meta.updatedAt || '',
+      dailyGoal: Number(meta.dailyGoal || 100),
+      campaignName: meta.campaignName || '',
+      applications: apps,
+    });
+    if (rustEngine.ledger && rustEngine.ledgerSource === source) return rustEngine.ledger;
+    try {
+      const ledger = new rustEngine.module.LedgerEngine(source);
+      if (rustEngine.ledger) rustEngine.ledger.free();
+      rustEngine.ledger = ledger;
+      rustEngine.ledgerSource = source;
+      return ledger;
+    } catch (err) {
+      setRustEngineFallback(`ledger rejected: ${err?.message || err}`);
+      return null;
+    }
+  }
+
+  function computeDashboardStats(apps, meta, pre) {
+    const ledger = rustLedgerFor(apps, meta);
+    if (ledger) {
+      rustEngine.statsEngine = 'rust-wasm';
+      document.documentElement.dataset.statsEngine = 'rust-wasm';
+      renderEngineBadge();
+      return JSON.parse(ledger.dashboardStatsJson(pre?.totals?.todayDate || campaignToday()));
+    }
+    rustEngine.statsEngine = 'js-fallback';
+    document.documentElement.dataset.statsEngine = 'js-fallback';
+    renderEngineBadge();
+    return computeStats(apps, meta, pre);
+  }
+
+  function renderEngineBadge() {
+    const badge = $('engine-badge');
+    if (!badge) return;
+    badge.classList.remove('engine-badge-active', 'engine-badge-fallback');
+    if (rustEngine.status === 'active') {
+      badge.textContent = `Rust WASM · stats + search`;
+      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats and offline search run in Rust`;
+      badge.classList.add('engine-badge-active');
+    } else if (rustEngine.status === 'fallback') {
+      badge.textContent = 'JS fallback · Rust WASM unavailable';
+      badge.title = `Stats and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
+      badge.classList.add('engine-badge-fallback');
+    } else {
+      badge.textContent = 'Rust WASM loading…';
+      badge.title = '';
+    }
+    document.documentElement.dataset.rustEngine = rustEngine.status;
+  }
+
+  function runRustOpportunitySearch(query, kind) {
+    if (kind !== 'all' && kind !== 'opportunity') return null;
+    const ledger = rustLedgerFor(state.applications, state.meta);
+    if (!ledger) return null;
+    const t0 = performance.now();
+    let page;
+    try {
+      page = JSON.parse(ledger.searchJson(query, 20));
+    } catch (err) {
+      setRustEngineFallback(`search failed: ${err?.message || err}`);
+      return null;
+    }
+    const statusById = new Map(state.applications.map((app) => [app.id, app.status]));
+    const hits = page.hits.map((hit) => {
+      const status = statusById.get(hit.id) || '';
+      return { ...hit, tab: 'ledger', badge: STATUS_META[status]?.label || status };
+    });
+    return {
+      engine: 'Rust WASM · BM25 + Vector RRF',
+      took_ms: Number((performance.now() - t0).toFixed(2)),
+      total: page.total,
+      hits,
+    };
+  }
+
+  function runOfflineSearch(query, kind) {
+    const rust = runRustOpportunitySearch(query, kind);
+    if (rust) return rust;
+    const res = runStaticFallbackSearch(query, kind);
+    return res;
   }
 
   // --- Global Hybrid Full-Text + Vector Search Command Palette (Cmd/Ctrl+K) -
@@ -1009,7 +1149,7 @@
     const sliced = hits.slice(0, 20);
     const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     return {
-      engine: 'Local Static Index',
+      engine: 'JS fallback · substring match',
       took_ms: Number(elapsed.toFixed(1)),
       total: hits.length,
       hits: sliced,
@@ -1022,7 +1162,7 @@
     const metaEl = $('global-search-engine-meta');
 
     if (state.mode !== 'local_live') {
-      const res = runStaticFallbackSearch(query, kind);
+      const res = runOfflineSearch(query, kind);
       state.globalSearchHits = res.hits;
       state.globalSearchSelectedIdx = 0;
       if (metaEl) {
@@ -1068,11 +1208,11 @@
       renderGlobalSearchResults();
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      const fallback = runStaticFallbackSearch(query, kind);
+      const fallback = runOfflineSearch(query, kind);
       state.globalSearchHits = fallback.hits;
       state.globalSearchSelectedIdx = 0;
       if (metaEl) {
-        metaEl.textContent = `Fallback Local Index · ${fallback.took_ms}ms · ${fallback.total} matches`;
+        metaEl.textContent = `Server search unavailable · ${fallback.engine} · ${fallback.took_ms}ms · ${fallback.total} matches`;
       }
       renderGlobalSearchResults();
     }
@@ -2063,6 +2203,7 @@
       const [runsResp, vaultResp] = await Promise.allSettled([
         fetch('/api/apply/runs', { cache: 'no-cache' }),
         fetch('/api/apply/vault-status', { cache: 'no-cache' }),
+        fetchApplyQueue(),
       ]);
       if (runsResp.status === 'fulfilled' && runsResp.value.ok) {
         const body = await runsResp.value.json();
@@ -2168,33 +2309,186 @@
     });
   }
 
-  function selectNextGreenhouseBatch(limit) {
-    const count = Number(limit || 9);
-    const gh = state.applications
-      .filter((a) => {
-        if (!a || !a.id) return false;
-        const st = String(a.status || 'queued').toLowerCase();
+  /** One definition of today's progress, shared by Overview and Apply Queue. */
+  function dailyGoalProgress() {
+    const t = (state.stats && state.stats.totals) || {};
+    const goal = Math.max(1, Number(t.dailyGoal || 100));
+    const confirmed = Math.max(0, Number(t.submittedToday || 0));
+    return {
+      goal,
+      confirmed,
+      remaining: Math.max(0, goal - confirmed),
+      pct: Math.min(100, Math.round((confirmed / goal) * 100)),
+      date: t.todayDate || '',
+    };
+  }
+
+  function applyVerdictFor(id) {
+    return state.applyQueueVerdicts.get(id) || null;
+  }
+
+  /** 0 = gate passed with a verified 1-page PDF, 1 = gate passed but PDF unchecked, 2 = not yet judged. */
+  function applyReadinessRank(id) {
+    const v = applyVerdictFor(id);
+    if (!v) return 2;
+    return v.resume_verified ? 0 : 1;
+  }
+
+  function isApplyBlocked(id) {
+    const v = applyVerdictFor(id);
+    return Boolean(v && v.eligible === false);
+  }
+
+  function selectedApplyIds() {
+    return Array.from(state.applySelectedIds);
+  }
+
+  function applySelectionKey(ids, mode) {
+    return `${mode}\u001f${ids.join('\u001e')}`;
+  }
+
+  function currentApplyMode() {
+    return $('apply-mode-select')?.value || state.applyMode || 'dry_run';
+  }
+
+  /** A review only authorizes the exact IDs and mode it was issued for. */
+  function applyReviewIsCurrent() {
+    const r = state.applyReview;
+    if (!r || !r.token || r.blockedCount > 0) return false;
+    return r.key === applySelectionKey(selectedApplyIds(), currentApplyMode());
+  }
+
+  function invalidateApplyReview() {
+    state.applyReview = null;
+  }
+
+  async function fetchApplyQueue() {
+    if (state.mode !== 'local_live') return;
+    try {
+      const resp = await fetch('/api/apply/queue', { cache: 'no-cache' });
+      if (!resp.ok) return;
+      const body = await resp.json();
+      const next = new Map();
+      for (const role of Array.isArray(body.roles) ? body.roles : []) {
+        if (role && role.opportunity_id) next.set(role.opportunity_id, role);
+      }
+      state.applyQueueVerdicts = next;
+      state.applyQueueLoaded = true;
+    } catch (_) {}
+  }
+
+  /**
+   * Stages (never launches) the next safe batch from one ATS origin: the active ATS
+   * filter when set, otherwise the origin with the most gate-passing roles. Verified
+   * PDFs rank first and the batch is capped by today's remaining goal.
+   */
+  function suggestSafeApplyBatch() {
+    const { remaining } = dailyGoalProgress();
+    if (remaining <= 0) {
+      showApplyFeedback('Daily goal reached for this campaign day; no batch suggested.', true);
+      return;
+    }
+    if (!state.applyQueueLoaded) {
+      showApplyFeedback('Pre-flight verdicts have not loaded yet; refresh and try again.', true);
+      return;
+    }
+    const ready = queuedApplyCandidates().filter((a) => {
+      const v = applyVerdictFor(a.id);
+      return v && v.eligible === true;
+    });
+    let origin = String(state.applyFilters.ats || 'all').toLowerCase();
+    if (origin === 'all') {
+      const counts = new Map();
+      for (const a of ready) {
         const ats = String(a.ats || '').toLowerCase();
-        return ['queued', 'ready_to_submit', 'action_needed'].includes(st) && ats === 'greenhouse';
-      })
-      .slice(0, count);
-    state.applySelectedIds = new Set(gh.map((a) => a.id));
+        const c = counts.get(ats) || { verified: 0, total: 0 };
+        c.total += 1;
+        if (applyReadinessRank(a.id) === 0) c.verified += 1;
+        counts.set(ats, c);
+      }
+      origin = '';
+      let best = null;
+      for (const [ats, c] of counts) {
+        if (!best || c.verified > best.verified || (c.verified === best.verified && c.total > best.total)) {
+          best = c;
+          origin = ats;
+        }
+      }
+    }
+    const picks = ready
+      .filter((a) => String(a.ats || '').toLowerCase() === origin)
+      .sort((a, b) => applyReadinessRank(a.id) - applyReadinessRank(b.id))
+      .slice(0, remaining);
+    state.applySelectedIds = new Set(picks.map((a) => a.id));
+    invalidateApplyReview();
     renderApplyCandidates();
-    if (gh.length) {
-      showApplyFeedback(`Selected ${gh.length} queued Greenhouse role(s) for batch execution.`, false);
+    if (picks.length) {
+      const verified = picks.filter((a) => applyReadinessRank(a.id) === 0).length;
+      showApplyFeedback(
+        `Suggested ${picks.length} ${origin} role(s) (${verified} with verified PDFs), capped at ${remaining} remaining today. Review the batch before anything runs.`,
+        false
+      );
     } else {
-      showApplyFeedback('No queued Greenhouse roles available right now.', true);
+      showApplyFeedback('No gate-passing roles match the current filters.', true);
+    }
+  }
+
+  async function reviewApplyBatch() {
+    if (state.mode !== 'local_live') return;
+    const ids = selectedApplyIds();
+    if (!ids.length) {
+      showApplyFeedback('Select at least one role before reviewing a batch.', true);
+      return;
+    }
+    const mode = currentApplyMode();
+    const reviewBtn = $('apply-review-btn');
+    if (reviewBtn) {
+      reviewBtn.disabled = true;
+      reviewBtn.textContent = 'Reviewing…';
+    }
+    try {
+      const resp = await fetch('/api/apply/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunity_ids: ids, mode }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(body.error || body.message || `HTTP ${resp.status}`);
+      state.applyReview = {
+        key: applySelectionKey(ids, mode),
+        ids,
+        mode,
+        token: typeof body.review_token === 'string' ? body.review_token : '',
+        items: Array.isArray(body.items) ? body.items : [],
+        blockedCount: Number(body.blocked_count || 0),
+        today: body.today || '',
+      };
+      if (state.applyReview.blockedCount > 0) {
+        showApplyFeedback(
+          `${state.applyReview.blockedCount} reviewed role(s) are blocked. Remove them before approving.`,
+          true
+        );
+      } else {
+        showApplyFeedback(`Reviewed ${ids.length} role(s). Check every requisition ID, then approve.`, false);
+      }
+    } catch (err) {
+      invalidateApplyReview();
+      showApplyFeedback(`Batch review failed: ${err.message || err}`, true);
+    } finally {
+      if (reviewBtn) reviewBtn.textContent = 'Review Batch';
+      renderApplyCandidates();
     }
   }
 
   async function createAndLaunchApplyBatch() {
     if (state.mode !== 'local_live') return;
-    const ids = Array.from(state.applySelectedIds);
-    if (!ids.length) {
-      showApplyFeedback('Select at least one queued opportunity before launching an apply batch.', true);
+    if (!applyReviewIsCurrent()) {
+      invalidateApplyReview();
+      renderApplyCandidates();
+      showApplyFeedback('Selection or mode changed since review. Review the batch again before approving.', true);
       return;
     }
-    const mode = $('apply-mode-select')?.value || state.applyMode || 'dry_run';
+    const { ids, mode, token } = state.applyReview;
     const launchBtn = $('apply-launch-btn');
     if (launchBtn) {
       launchBtn.disabled = true;
@@ -2205,10 +2499,11 @@
       const createResp = await fetch('/api/apply/runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ opportunity_ids: ids, mode }),
+        body: JSON.stringify({ opportunity_ids: ids, mode, review_token: token }),
       });
       const createBody = await createResp.json().catch(() => ({}));
       if (!createResp.ok) {
+        invalidateApplyReview();
         throw new Error(createBody.error || createBody.message || `HTTP ${createResp.status}`);
       }
       const createdRun = normalizeApplyRun(createBody.run || createBody);
@@ -2228,6 +2523,7 @@
       }
 
       state.applySelectedIds.clear();
+      invalidateApplyReview();
       showApplyFeedback(
         `Created and launched batch ${runId} (${APPLY_MODE_LABELS[mode] || mode}) with ${ids.length} role(s).`,
         false
@@ -2235,11 +2531,10 @@
       await fetchApplyRuns();
     } catch (err) {
       showApplyFeedback(`Batch launch failed: ${err.message || err}`, true);
+      await fetchApplyRuns();
     } finally {
-      if (launchBtn) {
-        launchBtn.textContent = 'Create & Launch Apply Batch';
-        launchBtn.disabled = state.applySelectedIds.size === 0;
-      }
+      if (launchBtn) launchBtn.textContent = 'Approve & Launch Reviewed Batch';
+      renderApplyCandidates();
     }
   }
 
@@ -2473,55 +2768,173 @@
     const launchBtn = $('apply-launch-btn');
     if (!listEl) return;
 
+    // Drop a review the moment the selection or mode it covered changes.
+    if (state.applyReview && !applyReviewIsCurrent()) invalidateApplyReview();
+
+    renderApplyProgress();
+    const selectedCount = state.applySelectedIds.size;
+    if (countEl) countEl.textContent = `${selectedCount} selected`;
+    const reviewBtn = $('apply-review-btn');
+    if (reviewBtn) reviewBtn.disabled = selectedCount === 0;
+    if (launchBtn) launchBtn.disabled = !applyReviewIsCurrent();
+
     const candidates = queuedApplyCandidates();
-    if (countEl) countEl.textContent = `${state.applySelectedIds.size} selected`;
-    if (launchBtn) launchBtn.disabled = state.applySelectedIds.size === 0;
+    const visibleIds = new Set(candidates.map((a) => a.id));
+    // Selected roles stay visible even when the current filter would hide them.
+    const hiddenSelected = state.applications.filter(
+      (a) => a && a.id && state.applySelectedIds.has(a.id) && !visibleIds.has(a.id)
+    );
+    const pool = hiddenSelected.concat(candidates);
+    const ready = pool.filter((a) => !isApplyBlocked(a.id));
+    const blocked = pool.filter((a) => isApplyBlocked(a.id));
+    ready.sort((a, b) => {
+      const sel = Number(state.applySelectedIds.has(b.id)) - Number(state.applySelectedIds.has(a.id));
+      return sel || applyReadinessRank(a.id) - applyReadinessRank(b.id);
+    });
 
     listEl.replaceChildren();
-    if (!candidates.length) {
+    if (!ready.length) {
       listEl.appendChild(
-        createEl('div', 'vault-item', 'No queued / ready opportunities match this ATS & search filter.')
+        createEl('div', 'vault-item', 'No gate-passing queued roles match this ATS & search filter.')
       );
-      return;
+    }
+    for (const app of ready) listEl.appendChild(buildApplyCandidateRow(app, false));
+
+    const blockedEl = $('apply-blocked-candidates');
+    const blockedHead = $('apply-blocked-count');
+    if (blockedHead) blockedHead.textContent = String(blocked.length);
+    $('apply-blocked-section')?.classList.toggle('hidden', blocked.length === 0);
+    if (blockedEl) {
+      blockedEl.replaceChildren();
+      for (const app of blocked) blockedEl.appendChild(buildApplyCandidateRow(app, true));
     }
 
-    for (const app of candidates.slice(0, 80)) {
-      const checked = state.applySelectedIds.has(app.id);
-      const row = createEl('label', `apply-candidate-row${checked ? ' is-checked' : ''}`);
+    renderApplyReviewPanel();
+  }
 
-      const left = createEl('div', 'apply-candidate-left');
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = checked;
-      cb.addEventListener('change', () => {
-        if (cb.checked) state.applySelectedIds.add(app.id);
-        else state.applySelectedIds.delete(app.id);
-        renderApplyCandidates();
-      });
-      left.appendChild(cb);
+  function renderApplyProgress() {
+    const p = dailyGoalProgress();
+    if ($('apply-progress-confirmed')) $('apply-progress-confirmed').textContent = String(p.confirmed);
+    if ($('apply-progress-goal')) $('apply-progress-goal').textContent = `/ ${p.goal}`;
+    if ($('apply-progress-remaining')) $('apply-progress-remaining').textContent = `${p.remaining} remaining`;
+    if ($('apply-progress-date')) $('apply-progress-date').textContent = p.date || '—';
+    const bar = $('apply-progress-bar');
+    if (bar) bar.style.width = `${p.pct}%`;
+    $('apply-progress-track')?.setAttribute('aria-valuenow', String(p.confirmed));
+    $('apply-progress-track')?.setAttribute('aria-valuemax', String(p.goal));
+  }
 
-      const info = document.createElement('div');
-      info.appendChild(createEl('strong', '', `${app.company || 'Company'} — ${app.role || app.id}`));
-      const meta = createEl('div', 'role-meta');
-      if (app.ats) meta.appendChild(createEl('span', 'chip', app.ats));
-      if (app.location) meta.appendChild(createEl('span', 'chip', app.location));
-      if (app.resume) meta.appendChild(createEl('span', 'chip', app.resume));
-      info.appendChild(meta);
-      left.appendChild(info);
-      row.appendChild(left);
+  function buildReqIdCopy(reqId) {
+    const wrap = createEl('span', 'apply-req-id');
+    if (!reqId) {
+      wrap.appendChild(createEl('span', 'apply-req-missing', 'No requisition ID'));
+      return wrap;
+    }
+    wrap.appendChild(createEl('code', 'apply-req-code', reqId));
+    const btn = createEl('button', 'btn btn-sm btn-ghost apply-copy-btn', 'Copy');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', `Copy requisition ID ${reqId}`);
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const ok = await copyPlainText(reqId);
+      btn.textContent = ok ? 'Copied' : 'Copy failed';
+      setTimeout(() => {
+        btn.textContent = 'Copy';
+      }, 1500);
+    });
+    wrap.appendChild(btn);
+    return wrap;
+  }
 
-      const href = safeUrl(app.url);
-      if (href) {
-        const link = createEl('a', 'link-a', 'Open');
-        link.href = href;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.addEventListener('click', (e) => e.stopPropagation());
-        row.appendChild(link);
+  function buildApplyCandidateRow(app, blocked) {
+    const checked = state.applySelectedIds.has(app.id);
+    const row = createEl(
+      'div',
+      `apply-candidate-row${checked ? ' is-checked' : ''}${blocked ? ' is-blocked' : ''}`
+    );
+
+    const left = createEl('div', 'apply-candidate-left');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.id = `apply-cb-${app.id}`;
+    // Blocked roles can be deselected but never added.
+    cb.disabled = blocked && !checked;
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.applySelectedIds.add(app.id);
+      else state.applySelectedIds.delete(app.id);
+      renderApplyCandidates();
+    });
+    left.appendChild(cb);
+
+    const info = document.createElement('div');
+    const title = createEl('label', 'apply-candidate-title', `${app.company || 'Company'} — ${app.role || app.id}`);
+    title.htmlFor = cb.id;
+    info.appendChild(title);
+    info.appendChild(buildReqIdCopy(app.reqId));
+    const meta = createEl('div', 'role-meta');
+    const verdict = applyVerdictFor(app.id);
+    if (!blocked) {
+      const rank = applyReadinessRank(app.id);
+      const label = ['Verified 1-page PDF', 'PDF not verified', 'Pre-flight pending'][rank];
+      meta.appendChild(createEl('span', `chip apply-readiness-${rank}`, label));
+    }
+    if (app.ats) meta.appendChild(createEl('span', 'chip', app.ats));
+    if (app.location) meta.appendChild(createEl('span', 'chip', app.location));
+    if (app.resume) meta.appendChild(createEl('span', 'chip', app.resume));
+    info.appendChild(meta);
+    if (blocked && verdict) {
+      info.appendChild(createEl('div', 'apply-block-reason', verdict.reason || 'Blocked by pre-flight gate'));
+      if (verdict.next_action) {
+        info.appendChild(createEl('div', 'apply-block-next', `Next: ${verdict.next_action}`));
       }
-
-      listEl.appendChild(row);
     }
+    left.appendChild(info);
+    row.appendChild(left);
+
+    const href = safeUrl(app.url);
+    if (href) {
+      const link = createEl('a', 'link-a', 'Open');
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      row.appendChild(link);
+    }
+    return row;
+  }
+
+  function renderApplyReviewPanel() {
+    const panel = $('apply-review-panel');
+    if (!panel) return;
+    const r = state.applyReview;
+    panel.replaceChildren();
+    panel.classList.toggle('hidden', !r);
+    if (!r) return;
+    const head = createEl('div', 'apply-review-head');
+    head.appendChild(
+      createEl(
+        'strong',
+        '',
+        `Reviewed ${r.items.length} role(s) · ${APPLY_MODE_LABELS[r.mode] || r.mode} · campaign day ${r.today || '—'}`
+      )
+    );
+    if (r.blockedCount > 0) {
+      head.appendChild(createEl('span', 'pill apply-review-blocked', `${r.blockedCount} blocked`));
+    }
+    panel.appendChild(head);
+    const list = createEl('ol', 'apply-review-list');
+    for (const item of r.items) {
+      const li = createEl('li', item.eligible ? 'apply-review-item' : 'apply-review-item is-blocked');
+      li.appendChild(createEl('span', 'apply-review-name', `${item.company || ''} — ${item.role || ''}`));
+      li.appendChild(buildReqIdCopy(item.req_id));
+      if (!item.eligible) {
+        li.appendChild(createEl('div', 'apply-block-reason', item.reason || 'Blocked'));
+        if (item.next_action) li.appendChild(createEl('div', 'apply-block-next', `Next: ${item.next_action}`));
+      }
+      list.appendChild(li);
+    }
+    panel.appendChild(list);
   }
 
   function renderApplyRunsList(opts) {
@@ -5620,7 +6033,7 @@
         dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || state.meta.dailyGoal || 100),
       };
       state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-      state.stats = computeStats(state.applications, state.meta, preStats);
+      state.stats = computeDashboardStats(state.applications, state.meta, preStats);
     }
     if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
       state.liveContracts = contractsRes.value;
@@ -5989,8 +6402,9 @@
       dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-    state.stats = computeStats(state.applications, state.meta, preStats);
-    state.livePrepPacks = await fetchLivePrepPacks(state.applications);
+    state.stats = computeDashboardStats(state.applications, state.meta, preStats);
+    const [prepPacks] = await Promise.all([fetchLivePrepPacks(state.applications), fetchApplyQueue()]);
+    state.livePrepPacks = prepPacks;
 
     renderDemoBar();
     updateVaultAvailabilityUi();
@@ -6005,7 +6419,9 @@
   }
 
   async function loadData() {
-    if (await probeLocalLiveApi()) {
+    // The WASM engine loads concurrently with the live probe; neither blocks the other.
+    const [isLive] = await Promise.all([probeLocalLiveApi(), rustEngineReady]);
+    if (isLive) {
       await loadLocalLiveData();
       return;
     }
@@ -6065,7 +6481,7 @@
       dailyGoal: Number(ledger.dailyGoal || preStats?.totals?.dailyGoal || 100),
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
-    state.stats = computeStats(state.applications, state.meta, preStats);
+    state.stats = computeDashboardStats(state.applications, state.meta, preStats);
 
     updateLiveSyncUi();
     populateDropdowns();
@@ -7690,25 +8106,23 @@
     ivPill.textContent = `★ Interviews: ${interviews}`;
     ivPill.classList.toggle('hidden', interviews <= 0);
 
-    const goal = Math.max(1, Number(t.dailyGoal || 100));
-    const today = Number(t.submittedToday || 0);
-    const goalPct = Math.min(100, Math.round((today / goal) * 100));
-    $('kpi-goal-date').textContent = t.todayDate || '—';
-    $('kpi-today').textContent = String(today);
-    $('kpi-goal-denom').textContent = `/ ${goal}`;
-    $('kpi-goal-bar').style.width = `${goalPct}%`;
-    $('kpi-goal-sub').textContent = `${goalPct}% of daily target`;
+    const progress = dailyGoalProgress();
+    $('kpi-goal-date').textContent = progress.date || '—';
+    $('kpi-today').textContent = String(progress.confirmed);
+    $('kpi-goal-denom').textContent = `/ ${progress.goal}`;
+    $('kpi-goal-bar').style.width = `${progress.pct}%`;
+    $('kpi-goal-sub').textContent = `${progress.pct}% of daily target · ${progress.remaining} remaining`;
 
     const r = 20;
     const circ = 2 * Math.PI * r;
-    const off = circ * (1 - goalPct / 100);
+    const off = circ * (1 - progress.pct / 100);
     $('kpi-goal-ring').innerHTML = `
       <svg viewBox="0 0 50 50" width="50" height="50">
         <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--surface-alt)" stroke-width="5"/>
         <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--c-cyan)" stroke-width="5"
           stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"
           transform="rotate(-90 25 25)"/>
-        <text x="25" y="28.5" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">${goalPct}%</text>
+        <text x="25" y="28.5" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">${progress.pct}%</text>
       </svg>`;
 
     const ready = Number(t.readyToSubmit || 0);
@@ -8886,15 +9300,17 @@
     $('apply-mode-select').addEventListener('change', (e) => {
       state.applyMode = e.target.value || 'dry_run';
       saveUiState();
+      renderApplyCandidates();
     });
 
-    $('apply-select-gh9').addEventListener('click', () => selectNextGreenhouseBatch(9));
+    $('apply-suggest-btn').addEventListener('click', suggestSafeApplyBatch);
 
     $('apply-clear-selection').addEventListener('click', () => {
       state.applySelectedIds.clear();
       renderApplyCandidates();
     });
 
+    $('apply-review-btn').addEventListener('click', reviewApplyBatch);
     $('apply-launch-btn').addEventListener('click', createAndLaunchApplyBatch);
 
     // Global Hybrid Search Command Palette (Cmd/Ctrl+K)

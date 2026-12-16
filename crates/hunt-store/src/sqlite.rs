@@ -16,10 +16,7 @@ use crate::entities::{
 };
 use crate::migration::{Migrator, MigratorTrait};
 use crate::pii::{validate_public_opportunity, validate_public_text};
-use crate::tracker_io::{
-    compute_pipeline_stats, ExportReport, ImportReport, PipelineStats, TrackerApplicationRow,
-    TrackerLedgerFile, UpsertOutcome,
-};
+use crate::reports::{ExportReport, ImportReport, UpsertOutcome};
 use crate::StoreError;
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
@@ -28,6 +25,9 @@ use hunt_domain::{
     RoleTrack, RollingCap, SubmittedVia,
 };
 use hunt_domain::{CalendarDate, CampaignTimeZone};
+use hunt_ledger::{
+    compute_pipeline_stats, PipelineStats, TrackerApplicationRow, TrackerLedgerFile,
+};
 use local_sqlite::{file_options, immediate, StoreRuntime};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
 use sea_orm::{
@@ -184,6 +184,22 @@ impl ApplyItemStatus {
 
     pub fn is_failed(self) -> bool {
         matches!(self, Self::Failed | Self::PreflightBlocked)
+    }
+
+    /// Returns `true` when starting the run would hand this item to the browser runner.
+    pub fn is_dispatchable(self) -> bool {
+        !matches!(
+            self,
+            Self::Confirmed | Self::PreflightBlocked | Self::Cancelled
+        )
+    }
+
+    /// Returns `true` while the item still owns its opportunity: queued, in flight or paused for a human.
+    pub fn holds_opportunity(self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Running | Self::CodeRequired | Self::NeedsInput | Self::BotCheck
+        )
     }
 }
 
@@ -1243,6 +1259,18 @@ impl SqliteStore {
         opportunity_id: &OpportunityId,
         today: &CalendarDate,
     ) -> Result<(), StoreError> {
+        self.check_batch_submission_policy(company, opportunity_id, today, 0)
+    }
+
+    /// Like [`Self::check_submission_policy`], counting `reserved` earlier roles for the
+    /// same employer in the batch under review against the rolling cap.
+    pub fn check_batch_submission_policy(
+        &self,
+        company: &CompanySlug,
+        opportunity_id: &OpportunityId,
+        today: &CalendarDate,
+        reserved: usize,
+    ) -> Result<(), StoreError> {
         let Some(policy) = self.get_company_policy(company)? else {
             return Ok(());
         };
@@ -1262,6 +1290,7 @@ impl SqliteStore {
                     cap.counts_on(applied.as_ref(), today)
                 })
                 .count()
+                + reserved
         });
         let existing_submitted_ids: Vec<OpportunityId> =
             submitted.iter().map(|opp| opp.id.clone()).collect();
@@ -2778,6 +2807,18 @@ impl SqliteStore {
             run: decode_apply_run(run_row)?,
             items,
         })
+    }
+
+    /// Maps each opportunity still owned by an apply run item to that run's id.
+    pub fn apply_run_holds(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        let rows = self.run(apply_run_item::Entity::find().all(&self.db))?;
+        let mut holds = BTreeMap::new();
+        for row in rows {
+            if ApplyItemStatus::parse(&row.status)?.holds_opportunity() {
+                holds.insert(row.opportunity_id, row.run_id);
+            }
+        }
+        Ok(holds)
     }
 
     /// Stores a human-supplied email security code on a paused `apply_run_items` row.

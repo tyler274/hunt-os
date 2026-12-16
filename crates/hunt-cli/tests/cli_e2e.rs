@@ -4037,39 +4037,130 @@ fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_priva
     );
     assert_eq!(s_bad_mode, 400);
 
-    // 3. POST /api/apply/runs enforces RecruiterLock -> preflight_blocked while clean opp stays pending
-    let (s_create, created) = post_json_http(
+    // 3a. GET /api/apply/queue triages every pre-submission role through the Rust gate
+    let (s_queue, b_queue) = tcp_http_request(
         addr,
-        "/api/apply/runs",
+        "GET /api/apply/queue HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_queue, 200, "queue body: {b_queue}");
+    let queue: serde_json::Value = serde_json::from_str(&b_queue).expect("queue json");
+    let queue_roles = queue["roles"].as_array().expect("roles");
+    let queued_locked = queue_roles
+        .iter()
+        .find(|r| r["opportunity_id"] == serde_json::json!("locked-quant-gh-1"))
+        .expect("locked role in queue");
+    assert_eq!(queued_locked["eligible"], serde_json::json!(false));
+    assert_eq!(queued_locked["req_id"], serde_json::json!("LQ-1"));
+    assert!(queued_locked["reason"]
+        .as_str()
+        .expect("reason")
+        .contains("recruiter lock"));
+    assert!(queued_locked["next_action"]
+        .as_str()
+        .is_some_and(|a| !a.is_empty()));
+    let queued_clean = queue_roles
+        .iter()
+        .find(|r| r["opportunity_id"] == serde_json::json!("clean-systems-gh-2"))
+        .expect("clean role in queue");
+    assert_eq!(queued_clean["eligible"], serde_json::json!(true));
+
+    // 3b. A review that includes a blocked role yields no approval token
+    let (s_review_mixed, review_mixed) = post_json_http(
+        addr,
+        "/api/apply/review",
         &serde_json::json!({
             "opportunity_ids": ["locked-quant-gh-1", "clean-systems-gh-2"],
             "mode": "dry_run"
         }),
     );
-    assert_eq!(s_create, 201);
+    assert_eq!(s_review_mixed, 200, "review: {review_mixed}");
+    assert_eq!(review_mixed["blocked_count"], serde_json::json!(1));
+    assert!(review_mixed["review_token"].is_null());
+
+    // 3c. Creating a run without a reviewed token, with blocked roles, or with a
+    //     different mode than reviewed fails closed before anything is stored
+    let (s_no_token, _) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({ "opportunity_ids": ["clean-systems-gh-2"], "mode": "dry_run" }),
+    );
+    assert_eq!(s_no_token, 400);
+
+    let (s_review, review) = post_json_http(
+        addr,
+        "/api/apply/review",
+        &serde_json::json!({ "opportunity_ids": ["clean-systems-gh-2"], "mode": "dry_run" }),
+    );
+    assert_eq!(s_review, 200, "review: {review}");
+    assert_eq!(review["items"][0]["req_id"], serde_json::json!("CS-2"));
+    let review_token = review["review_token"]
+        .as_str()
+        .expect("clean batch gets a review token")
+        .to_owned();
+
+    let (s_blocked_create, blocked_create) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({
+            "opportunity_ids": ["locked-quant-gh-1", "clean-systems-gh-2"],
+            "mode": "dry_run",
+            "review_token": review_token
+        }),
+    );
+    assert_eq!(s_blocked_create, 409, "{blocked_create}");
+    assert_eq!(
+        blocked_create["blocked"][0]["opportunity_id"],
+        serde_json::json!("locked-quant-gh-1")
+    );
+
+    let (s_mode_swap, _) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({
+            "opportunity_ids": ["clean-systems-gh-2"],
+            "mode": "submit_verified",
+            "review_token": review_token
+        }),
+    );
+    assert_eq!(s_mode_swap, 409);
+
+    let (s_runs_empty, b_runs_empty) = tcp_http_request(
+        addr,
+        "GET /api/apply/runs HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_runs_empty, 200);
+    let runs_empty: serde_json::Value = serde_json::from_str(&b_runs_empty).expect("runs");
+    assert!(runs_empty["runs"].as_array().expect("runs").is_empty());
+
+    // 3d. The exact reviewed batch creates a pending run
+    let (s_create, created) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({
+            "opportunity_ids": ["clean-systems-gh-2"],
+            "mode": "dry_run",
+            "review_token": review_token
+        }),
+    );
+    assert_eq!(s_create, 201, "{created}");
     let run_id = created["run"]["id"].as_str().expect("run id").to_owned();
     let items = created["run"]["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-
-    let locked_item = items
-        .iter()
-        .find(|i| i["opportunity_id"] == serde_json::json!("locked-quant-gh-1"))
-        .expect("locked item");
-    assert_eq!(
-        locked_item["status"],
-        serde_json::json!("preflight_blocked")
-    );
-    assert!(locked_item["last_message"]
-        .as_str()
-        .expect("msg")
-        .contains("Pre-flight policy block"));
-
-    let clean_item = items
-        .iter()
-        .find(|i| i["opportunity_id"] == serde_json::json!("clean-systems-gh-2"))
-        .expect("clean item");
+    assert_eq!(items.len(), 1);
+    let clean_item = &items[0];
     assert_eq!(clean_item["status"], serde_json::json!("pending"));
     let clean_item_id = clean_item["id"].as_str().expect("clean item id").to_owned();
+
+    // 3e. A pending run holds its role: reviewing it again elsewhere is blocked
+    let (_, held_review) = post_json_http(
+        addr,
+        "/api/apply/review",
+        &serde_json::json!({ "opportunity_ids": ["clean-systems-gh-2"], "mode": "dry_run" }),
+    );
+    assert_eq!(held_review["blocked_count"], serde_json::json!(1));
+    assert!(held_review["items"][0]["reason"]
+        .as_str()
+        .expect("reason")
+        .contains(&run_id));
 
     // 4. POST /api/apply/runs/<id>/start executes real python3 apply_runner.py in dry_run mode
     let (s_start, started) = post_json_http(
@@ -4218,6 +4309,67 @@ fn hunt_apply_orchestration_preflight_dry_run_code_cancel_profile_demo_and_priva
     );
     assert_eq!(s_cancel_ok, 200);
     assert_eq!(cancel_json["run"]["status"], serde_json::json!("cancelled"));
+
+    let (s_restart, _) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{run_id}/start"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_restart, 409, "a cancelled run never restarts");
+
+    // 8b. Start rechecks policy immediately before dispatch: a lock added after
+    //     approval blocks the item and nothing is launched
+    let (_, recheck_review) = post_json_http(
+        addr,
+        "/api/apply/review",
+        &serde_json::json!({ "opportunity_ids": ["clean-systems-gh-2"], "mode": "dry_run" }),
+    );
+    let recheck_token = recheck_review["review_token"]
+        .as_str()
+        .expect("cancelled run releases its hold")
+        .to_owned();
+    let (s_recheck_create, recheck_created) = post_json_http(
+        addr,
+        "/api/apply/runs",
+        &serde_json::json!({
+            "opportunity_ids": ["clean-systems-gh-2"],
+            "mode": "dry_run",
+            "review_token": recheck_token
+        }),
+    );
+    assert_eq!(s_recheck_create, 201, "{recheck_created}");
+    let recheck_run_id = recheck_created["run"]["id"]
+        .as_str()
+        .expect("run id")
+        .to_owned();
+    {
+        let mut store = SqliteStore::open(&live_db).expect("open db");
+        store
+            .upsert_company_policy(&CompanyPolicy::new(
+                CompanySlug::parse("clean-systems").expect("slug"),
+                None,
+                RecruiterLock::Locked {
+                    channel: RecruiterChannel::AgencyOutreach,
+                    reason: "Agency engaged after review".to_owned(),
+                },
+            ))
+            .expect("lock after approval");
+    }
+    let (s_recheck_start, recheck_started) = post_json_http(
+        addr,
+        &format!("/api/apply/runs/{recheck_run_id}/start"),
+        &serde_json::json!({}),
+    );
+    assert_eq!(s_recheck_start, 409, "{recheck_started}");
+    let rechecked_item = &recheck_started["run"]["items"][0];
+    assert_eq!(
+        rechecked_item["status"],
+        serde_json::json!("preflight_blocked")
+    );
+    assert!(rechecked_item["last_message"]
+        .as_str()
+        .expect("msg")
+        .contains("recruiter lock"));
 
     handle.shutdown();
 
