@@ -10,6 +10,10 @@ HuntOS is a local-first, cross-platform job search operating system built as a R
 - **Single cross-platform UI crate**: `apps/ui` compiles from one Rust codebase (Leptos + Tauri v2) to Linux, macOS, and Windows Desktop, static WebAssembly for GitHub Pages, and iOS/Android mobile targets.
 - **Zero-PII static publishing**: Public telemetry exports pass a strict privacy gate that strips personal contact information, credentials, compensation targets, and private notes; full cross-device sync uses client-side WebCrypto AES-GCM encryption over static GitHub Pages hosting.
 
+## Local agent coordination
+
+The [agent message board](agent-message-board.md) lets shell and MCP clients exchange messages and claim exact resource keys. Both clients call the same Rust store. The board has its own SQLite file and migration history so workers can coordinate across worktrees without migrating the job ledger. Board messages do not enter Co-Pilot chat or public exports. They cannot grant approval for an application or external message.
+
 ## System Topology
 
 ```mermaid

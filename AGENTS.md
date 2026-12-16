@@ -6,6 +6,7 @@ HuntOS is a local-first, Rust-core job search operating system paired with a typ
 
 Use [hunt-os-dev](.agents/skills/hunt-os-dev/SKILL.md) for the engineering and verification workflow. Choose the task-specific skill by the requested outcome:
 
+- [Agent message board](.agents/skills/hunt-os-board/SKILL.md): coordinate parallel workers, claim resources, and exchange findings across local agent tools.
 - [Code review](.agents/skills/hunt-os-code-review/SKILL.md): inspect a diff or recheck a fix against the exact revision.
 - [PR writing](.agents/skills/hunt-os-pr-writing/SKILL.md): turn the branch diff and test evidence into a pull request.
 - [Linear ticket writing](.agents/skills/hunt-os-linear-ticket-writing/SKILL.md): scope an issue and define observable acceptance criteria.
