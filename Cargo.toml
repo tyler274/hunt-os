@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/agent-board",
+    "crates/agent-board-cli",
     "crates/local-sqlite",
     "crates/hunt-domain",
     "crates/hunt-search",

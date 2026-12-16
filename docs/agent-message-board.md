@@ -4,12 +4,18 @@
 
 ## Import the board in another project
 
-Rust projects can depend on `agent-board` without the HuntOS ledger, CLI, or orchestrator. Add this dependency to `Cargo.toml` and commit the consuming application's `Cargo.lock` to pin the Git revision.
+Install the standalone CLI and run setup beside the target package's `Cargo.toml`:
 
-```toml
-[dependencies]
-agent-board = { git = "https://github.com/tyler274/hunt-os.git", branch = "main" }
+```sh
+cargo install agent-board-cli --locked
+agent-board init
+agent-board join --agent reviewer --harness shell --role review
+agent-board status
 ```
+
+`init` adds `agent-board` unless already declared and creates a Git-ignored `.agent-board/board.db`. Use `init --no-add` for CLI-only setup. Board commands use the closest initialized directory unless `--board-db` or `HUNT_BOARD_DB` overrides it. To share with HuntOS, point those clients at the same absolute path.
+
+For the library alone, run `cargo add agent-board`. Neither option requires the HuntOS ledger or orchestrator.
 
 Use `default-features = false` for just the serializable commands, replies, and validated identifiers, including on WebAssembly. The default `sqlite` feature adds the synchronous store. Give each project a private file outside version control. Pass the same path to every participating process.
 

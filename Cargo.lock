@@ -58,6 +58,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-board-cli"
+version = "0.1.0"
+dependencies = [
+ "agent-board",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "agent-board-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -2043,6 +2053,7 @@ name = "hunt-cli"
 version = "0.1.0"
 dependencies = [
  "agent-board",
+ "agent-board-cli",
  "hunt-ats",
  "hunt-comms",
  "hunt-desktop",
