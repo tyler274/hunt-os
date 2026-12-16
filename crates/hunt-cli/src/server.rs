@@ -22,8 +22,9 @@ use hunt_comms::{generate_interview_pack, render_interview_pack_markdown, ReplyD
 use hunt_desktop::{browser_script_catalog, compile_user_script, require_http_url};
 use hunt_domain::{
     slugify_company, ApplicationStatus, AtsPlatform, CalendarDate, CompanySlug, EngagementModel,
-    FactGraph, MessageDirection, Opportunity, OpportunityId, OpportunityKind, PolicyViolation,
-    RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage, SubmittedVia,
+    FactGraph, FundraisingStage, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
+    OutreachChannel, PolicyViolation, RecruiterMessage, ReplyApprovalState, RoleTrack, SowStage,
+    SubmittedVia,
 };
 use hunt_ledger::opportunity_search_document;
 use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
@@ -31,10 +32,11 @@ use hunt_store::{
     campaign_today, today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus,
     ApplyItemUpdate, ApplyMode, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment,
     AssessmentKind, AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage,
-    B2bVertical, BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, ImprovementTargetArea,
-    NewBrowserScript, NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt,
-    PracticeDifficulty, PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore,
-    StoreError, SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
+    B2bVertical, BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, DraftInput,
+    FundraisingFirmPatch, FundraisingSummary, ImprovementTargetArea, NewBrowserScript,
+    NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt, PracticeDifficulty,
+    PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError,
+    SwarmMessage, SwarmMessageRole, TrackerApplicationRow, TrackerLedgerFile,
     UpsertDiscoveredPosting, WatchAts, WatchPriority, WatchedCompany, WatchedCompanyPatch,
 };
 use serde_json::{json, Value};
@@ -354,18 +356,26 @@ fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedRequest>, String
     }
 
     let path = target.split('?').next().unwrap_or_default();
-    if matches!(path, "/api/resumes/compile" | "/api/resumes/tailor")
-        || path.starts_with("/api/resumes/pdf/")
-    {
+    let resume_studio = matches!(path, "/api/resumes/compile" | "/api/resumes/tailor")
+        || path.starts_with("/api/resumes/pdf/");
+    let fundraising = path == "/api/fundraising" || path.starts_with("/api/fundraising/");
+    if resume_studio || fundraising {
         let port = stream.local_addr().map_err(|e| e.to_string())?.port();
         let host = host.unwrap_or_default();
+        let writes = if fundraising {
+            method != "GET"
+        } else {
+            method == "POST"
+        };
         if (host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}"))
             || origin.is_some_and(|s| s != format!("http://{host}"))
-            || (method == "POST" && !json_body)
+            || (writes && !json_body)
         {
-            return Err(
-                "Resume Studio requires same-origin loopback requests and JSON posts".into(),
-            );
+            return Err(if fundraising {
+                "Fundraising requires same-origin loopback requests and JSON writes".into()
+            } else {
+                "Resume Studio requires same-origin loopback requests and JSON posts".into()
+            });
         }
     }
     let mut body = vec![0_u8; content_length];
@@ -640,6 +650,25 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
             if req.method == "DELETE" {
                 return api_delete_b2b_lead(config, &lead_id);
             }
+        }
+    }
+
+    if raw_path == "/api/fundraising" && req.method == "GET" {
+        return api_list_fundraising(config);
+    }
+
+    if raw_path == "/api/fundraising/import" && req.method == "POST" {
+        return api_import_fundraising(config, &req.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/fundraising/firms/") {
+        if let Some(id_segment) = rest.strip_suffix("/drafts") {
+            if req.method == "POST" && !id_segment.is_empty() && !id_segment.contains('/') {
+                return api_save_fundraising_draft(config, &percent_decode(id_segment), &req.body);
+            }
+        }
+        if req.method == "PATCH" && !rest.is_empty() && !rest.contains('/') {
+            return api_update_fundraising_firm(config, &percent_decode(rest), &req.body);
         }
     }
 
@@ -4893,6 +4922,143 @@ fn optional_string_field(parsed: &Value, key: &str) -> Result<Option<String>, St
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(format!("field '{key}' must be a string")),
+    }
+}
+
+const FUNDRAISING_STORAGE_NOTICE: &str =
+    "Private local SQLite only. Never exported publicly. HuntOS has no send, connect or schedule action for investors.";
+
+fn fundraising_store_error(err: StoreError) -> HttpResponse {
+    match err {
+        StoreError::FundraisingFirmNotFound(id) => HttpResponse::json_error(
+            404,
+            "Not Found",
+            format!("fundraising firm '{id}' not found"),
+        ),
+        StoreError::InvalidFundraising(_) | StoreError::Json(_) | StoreError::Domain(_) => {
+            HttpResponse::json_error(400, "Bad Request", err.to_string())
+        }
+        other => HttpResponse::json_error(500, "Internal Server Error", other.to_string()),
+    }
+}
+
+fn fundraising_firm_response(firm: &hunt_store::FundraisingFirm) -> HttpResponse {
+    HttpResponse::json_ok(&json!({ "firm": firm }))
+}
+
+fn api_list_fundraising(config: &LocalServerConfig) -> HttpResponse {
+    let store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let today = campaign_today().to_string();
+    match store.list_fundraising_firms() {
+        Ok(firms) => {
+            let summary = FundraisingSummary::compute(&firms, &today);
+            HttpResponse::json_ok(&json!({
+                "firms": firms,
+                "summary": summary,
+                "today": today,
+                "storage_notice": FUNDRAISING_STORAGE_NOTICE
+            }))
+        }
+        Err(err) => fundraising_store_error(err),
+    }
+}
+
+/// Accepts the schema-version-1 research file as the raw request body.
+fn api_import_fundraising(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
+    let Ok(raw) = std::str::from_utf8(body) else {
+        return HttpResponse::json_error(400, "Bad Request", "import body must be UTF-8 JSON");
+    };
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.import_fundraising_json(raw) {
+        Ok(report) => HttpResponse::json_ok(&json!({ "report": report })),
+        Err(err) => fundraising_store_error(err),
+    }
+}
+
+/// Reads a string field where absence means "unchanged" and `null` means "clear".
+fn nullable_string_field(parsed: &Value, key: &str) -> Result<Option<Option<String>>, String> {
+    match parsed.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(s.clone()))),
+        Some(_) => Err(format!("field '{key}' must be a string or null")),
+    }
+}
+
+fn fundraising_patch_from_json(parsed: &Value) -> Result<FundraisingFirmPatch, String> {
+    const KNOWN: [&str; 6] = [
+        "stage",
+        "preferred_channel",
+        "next_action",
+        "follow_up_on",
+        "do_not_contact",
+        "notes",
+    ];
+    let Some(obj) = parsed.as_object() else {
+        return Err("patch body must be a JSON object".to_owned());
+    };
+    if let Some(unknown) = obj.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        return Err(format!("unknown field '{unknown}'"));
+    }
+    let stage = optional_string_field(parsed, "stage")?
+        .map(|raw| FundraisingStage::parse(&raw))
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let preferred_channel = nullable_string_field(parsed, "preferred_channel")?
+        .map(|v| v.map(|raw| OutreachChannel::parse(&raw)).transpose())
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    Ok(FundraisingFirmPatch {
+        stage,
+        preferred_channel,
+        next_action: optional_string_field(parsed, "next_action")?,
+        follow_up_on: nullable_string_field(parsed, "follow_up_on")?,
+        do_not_contact: nullable_string_field(parsed, "do_not_contact")?,
+        notes: optional_string_field(parsed, "notes")?,
+    })
+}
+
+fn api_update_fundraising_firm(config: &LocalServerConfig, id: &str, body: &[u8]) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(val) => val,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid JSON: {err}"));
+        }
+    };
+    let patch = match fundraising_patch_from_json(&parsed) {
+        Ok(p) => p,
+        Err(msg) => return HttpResponse::json_error(400, "Bad Request", msg),
+    };
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.update_fundraising_firm(id, &patch) {
+        Ok(firm) => fundraising_firm_response(&firm),
+        Err(err) => fundraising_store_error(err),
+    }
+}
+
+fn api_save_fundraising_draft(config: &LocalServerConfig, id: &str, body: &[u8]) -> HttpResponse {
+    let input: DraftInput = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(err) => {
+            return HttpResponse::json_error(400, "Bad Request", format!("invalid draft: {err}"));
+        }
+    };
+    let mut store = match SqliteStore::open(&config.db_path) {
+        Ok(s) => s,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match store.save_fundraising_draft(id, input) {
+        Ok(firm) => fundraising_firm_response(&firm),
+        Err(err) => fundraising_store_error(err),
     }
 }
 

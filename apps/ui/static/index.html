@@ -134,6 +134,10 @@
 
         <div class="nav-group">
           <div class="nav-group-label">Workspace</div>
+          <button id="tab-fundraising" type="button" role="tab" class="nav-tab" data-tab="fundraising" aria-selected="false" title="Fundraising">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◇</span><span class="nav-label">Fundraising</span></span>
+            <span id="fundraising-count-pill" class="tab-count tabular hidden">0</span>
+          </button>
           <button type="button" role="tab" class="nav-tab" data-tab="browser" aria-selected="false" title="Browser">
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">◫</span><span class="nav-label">Browser</span></span>
           </button>
@@ -1151,6 +1155,58 @@
           <div id="contracts-list" class="contracts-grid"></div>
         </div>
       </div>
+    </section>
+
+    <!-- Private Dabney.moe fundraising workspace (local live server only) -->
+    <section id="panel-fundraising" class="tab-panel hidden">
+      <section class="card" aria-label="Dabney.moe fundraising workspace">
+        <div class="card-head">
+          <div>
+            <h2>Dabney.moe Fundraising</h2>
+            <p class="card-desc">Researched firms, sourced contact routes and unsent introductions. Review, copy and send outside HuntOS yourself.</p>
+          </div>
+          <span class="safety-pill-amber">Private local SQLite &mdash; nothing is sent from HuntOS</span>
+        </div>
+
+        <div class="answers-stats-strip" aria-label="Fundraising summary">
+          <span id="fund-stat-total" class="pill tabular">Firms: 0</span>
+          <span id="fund-stat-shortlisted" class="pill tabular">Shortlisted: 0</span>
+          <span id="fund-stat-ready" class="pill swarm-pill-connected tabular">Draft ready: 0</span>
+          <span id="fund-stat-contacted" class="pill tabular">Contacted: 0</span>
+          <span id="fund-stat-due" class="pill tabular">Follow-ups due: 0</span>
+          <span id="fund-stat-missing" class="pill tabular">Missing channel: 0</span>
+          <span id="fund-stat-dnc" class="pill tabular">Do not contact: 0</span>
+        </div>
+
+        <div id="fund-static-notice" class="info-callout" role="note">
+          <div class="info-callout-title">Fundraising Is Local-Only</div>
+          <p class="card-desc">Investor research and drafts stay in local SQLite and are never exported. Run <code>hunt serve</code> to open this workspace.</p>
+        </div>
+
+        <div id="fund-live-wrap" class="answers-live-wrap hidden">
+          <div class="answers-toolbar">
+            <input id="fund-search" class="search-input" type="search" placeholder="Filter by firm, thesis, partner or location…" autocomplete="off" spellcheck="false">
+            <div class="select-row">
+              <select id="fund-stage-filter" aria-label="Filter firms by stage">
+                <option value="all">All Stages</option>
+                <option value="research">Research</option>
+                <option value="shortlisted">Shortlisted</option>
+                <option value="draft_ready">Draft Ready</option>
+                <option value="contacted">Contacted</option>
+                <option value="in_conversation">In Conversation</option>
+                <option value="passed">Passed</option>
+                <option value="follow_up_due">Follow-up due</option>
+                <option value="do_not_contact">Do not contact</option>
+              </select>
+            </div>
+            <label class="btn btn-sm fund-import-label" for="fund-import-file">Import research JSON</label>
+            <input id="fund-import-file" class="visually-hidden" type="file" accept="application/json,.json">
+          </div>
+
+          <div id="fund-feedback" class="vault-feedback hidden" role="status"></div>
+          <div id="fund-firm-list" class="fund-firm-list"></div>
+        </div>
+      </section>
     </section>
 
     <!-- Tab 4: Unified Recruiter Threads (Live SQLite or Unlocked Vault) -->

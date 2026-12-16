@@ -25,6 +25,7 @@
     'prep',
     'practice',
     'swarm',
+    'fundraising',
     'browser',
     'vault',
   ];
@@ -43,6 +44,7 @@
     resumes: 'Candidate Kit / Resumes',
     prep: 'Candidate Kit / Interview Prep',
     practice: 'Candidate Kit / Practice Lab',
+    fundraising: 'Workspace / Fundraising',
     browser: 'Workspace / Browser',
     vault: 'Workspace / Vault & Sync',
   };
@@ -111,6 +113,12 @@
     editingAssessmentId: '',
     hideCompletedDeadlines: false,
     b2bLeads: [],
+    fundraisingFirms: [],
+    fundraisingSummary: null,
+    fundraisingToday: '',
+    fundraisingLoaded: false,
+    fundraisingFilters: { search: '', stage: 'all' },
+    fundraisingDirtyIds: new Set(),
     b2bSummary: null,
     b2bFilters: { search: '', vertical: 'all', stage: 'all' },
     b2bCreateOpen: false,
@@ -788,8 +796,11 @@
           ? fetch('/api/apply/vault-status', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
           : Promise.resolve(null),
         state.activeTab === 'apply' ? fetchApplyQueue() : Promise.resolve(null),
+        state.activeTab === 'fundraising'
+          ? fetch('/api/fundraising', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
       ];
-      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, watchlistRes, swarmRes, applyRes, vaultStatusRes] = await Promise.allSettled(polls);
+      const [appsRes, statsRes, contractsRes, threadsRes, answersRes, assessmentsRes, b2bRes, watchlistRes, swarmRes, applyRes, vaultStatusRes, , fundRes] = await Promise.allSettled(polls);
 
       if (appsRes.status === 'fulfilled' && appsRes.value) {
         const ledger = appsRes.value;
@@ -855,6 +866,10 @@
       }
       if (state.activeTab === 'apply' && applyRes && applyRes.status === 'fulfilled' && applyRes.value) {
         renderApplyView({ preserveActiveInputs: true });
+      }
+      if (fundRes && fundRes.status === 'fulfilled' && fundRes.value) {
+        applyFundraisingPayload(fundRes.value);
+        renderFundraisingView({ preserveEditing: true });
       }
 
       if (Math.abs(window.scrollY - savedScrollY) > 4) {
@@ -4773,6 +4788,380 @@
     return s.length > max ? `${s.slice(0, max - 1)}…` : s;
   }
 
+  // --- Private Dabney.moe fundraising workspace ---------------------------
+  const FUND_STAGE_LABELS = {
+    research: 'Research',
+    shortlisted: 'Shortlisted',
+    draft_ready: 'Draft Ready',
+    contacted: 'Contacted',
+    in_conversation: 'In Conversation',
+    passed: 'Passed',
+  };
+  const FUND_CHANNEL_LABELS = { email: 'Email', linkedin: 'LinkedIn', firm_form: 'Firm form' };
+
+  function showFundFeedback(message, isError) {
+    const el = $('fund-feedback');
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.classList.toggle('is-error', Boolean(isError));
+    el.classList.remove('hidden');
+  }
+
+  function applyFundraisingPayload(body) {
+    state.fundraisingFirms = Array.isArray(body.firms) ? body.firms : [];
+    state.fundraisingSummary = body.summary || null;
+    state.fundraisingToday = typeof body.today === 'string' ? body.today : '';
+    state.fundraisingLoaded = true;
+  }
+
+  async function fundraisingRequest(url, init) {
+    const resp = await fetch(url, { cache: 'no-cache', ...init });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    return body;
+  }
+
+  async function fetchFundraising() {
+    try {
+      applyFundraisingPayload(await fundraisingRequest('/api/fundraising'));
+    } catch (err) {
+      showFundFeedback(`Could not load fundraising workspace: ${err.message || err}`, true);
+    }
+    renderFundraisingView();
+  }
+
+  async function importFundraisingFile(file) {
+    try {
+      const text = await file.text();
+      const body = await fundraisingRequest('/api/fundraising/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: text,
+      });
+      const r = body.report || {};
+      showFundFeedback(
+        `Imported ${r.firms_in_file ?? 0} firms: ${r.inserted ?? 0} new, ${r.updated ?? 0} updated, ` +
+          `${r.contacts_added ?? 0} contacts added, ${r.drafts_added ?? 0} drafts added, ${r.drafts_kept ?? 0} edited drafts kept.`,
+        false
+      );
+    } catch (err) {
+      showFundFeedback(`Import rejected, nothing was saved: ${err.message || err}`, true);
+    }
+    await fetchFundraising();
+  }
+
+  function replaceFundraisingFirm(firm) {
+    if (!firm || !firm.id) return;
+    const idx = state.fundraisingFirms.findIndex((f) => f.id === firm.id);
+    if (idx >= 0) state.fundraisingFirms[idx] = firm;
+    else state.fundraisingFirms.push(firm);
+  }
+
+  async function patchFundraisingFirm(id, patch, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const body = await fundraisingRequest(`/api/fundraising/firms/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      state.fundraisingDirtyIds.delete(id);
+      replaceFundraisingFirm(body.firm);
+      showFundFeedback('Saved. Nothing was sent.', false);
+      await fetchFundraising();
+    } catch (err) {
+      showFundFeedback(`Not saved: ${err.message || err}`, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveFundraisingDraft(id, channel, subject, bodyText, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const body = await fundraisingRequest(`/api/fundraising/firms/${encodeURIComponent(id)}/drafts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel, subject, body: bodyText }),
+      });
+      state.fundraisingDirtyIds.delete(id);
+      replaceFundraisingFirm(body.firm);
+      showFundFeedback('Draft saved locally. Nothing was sent.', false);
+      await fetchFundraising();
+    } catch (err) {
+      showFundFeedback(`Draft not saved: ${err.message || err}`, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function isFundFollowUpDue(firm) {
+    const today = state.fundraisingToday;
+    return Boolean(
+      today &&
+        firm.follow_up_on &&
+        firm.follow_up_on <= today &&
+        firm.stage !== 'passed' &&
+        firm.suppression?.state !== 'do_not_contact'
+    );
+  }
+
+  function filteredFundraisingFirms() {
+    const q = state.fundraisingFilters.search.trim().toLowerCase();
+    const stage = state.fundraisingFilters.stage;
+    return state.fundraisingFirms.filter((f) => {
+      if (stage === 'follow_up_due' && !isFundFollowUpDue(f)) return false;
+      if (stage === 'do_not_contact' && f.suppression?.state !== 'do_not_contact') return false;
+      if (stage !== 'all' && stage !== 'follow_up_due' && stage !== 'do_not_contact' && f.stage !== stage) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = [f.name, f.location, f.thesis, f.fit, f.stage_focus, ...(f.contacts || []).map((c) => `${c.name} ${c.title}`)]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function fundLink(label, url) {
+    const href = safeUrl(url);
+    if (!href) return createEl('span', '', label);
+    const a = createEl('a', 'link-a', label);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  }
+
+  function fundField(label, value) {
+    const p = createEl('p', 'fund-field');
+    p.appendChild(createEl('strong', '', `${label}: `));
+    p.appendChild(document.createTextNode(String(value)));
+    return p;
+  }
+
+  function fundSelect(label, options, value) {
+    const wrap = createEl('label', 'discover-field');
+    wrap.appendChild(createEl('span', 'field-label', label));
+    const sel = createEl('select', 'discover-select');
+    for (const [v, text] of options) {
+      const opt = createEl('option', '', text);
+      opt.value = v;
+      sel.appendChild(opt);
+    }
+    sel.value = value;
+    wrap.appendChild(sel);
+    return { wrap, input: sel };
+  }
+
+  function fundInput(label, value, type) {
+    const wrap = createEl('label', 'discover-field');
+    wrap.appendChild(createEl('span', 'field-label', label));
+    const inp = createEl('input', 'search-input discover-input');
+    inp.type = type || 'text';
+    inp.value = value || '';
+    wrap.appendChild(inp);
+    return { wrap, input: inp };
+  }
+
+  function renderFundraisingFirm(firm) {
+    const suppressed = firm.suppression?.state === 'do_not_contact';
+    const due = isFundFollowUpDue(firm);
+    const card = createEl('article', 'fund-card');
+    card.classList.toggle('is-suppressed', suppressed);
+    card.classList.toggle('is-due', due);
+    const markDirty = () => state.fundraisingDirtyIds.add(firm.id);
+    card.addEventListener('input', markDirty);
+    card.addEventListener('change', markDirty);
+
+    const head = createEl('div', 'fund-card-head');
+    head.appendChild(createEl('span', 'fund-card-title', firm.name || firm.id));
+    const badges = createEl('div', 'fund-badges');
+    badges.appendChild(createEl('span', 'fund-stage', FUND_STAGE_LABELS[firm.stage] || firm.stage));
+    if (firm.preferred_channel) {
+      badges.appendChild(createEl('span', 'chip', `Preferred: ${FUND_CHANNEL_LABELS[firm.preferred_channel] || firm.preferred_channel}`));
+    }
+    if (due) badges.appendChild(createEl('span', 'fund-due', `Follow up ${firm.follow_up_on}`));
+    if (suppressed) badges.appendChild(createEl('span', 'fund-dnc', 'Do not contact'));
+    if (!(firm.contacts || []).length) badges.appendChild(createEl('span', 'fund-due', 'Missing channel'));
+    head.appendChild(badges);
+    card.appendChild(head);
+
+    if (suppressed) card.appendChild(fundField('Do-not-contact reason', firm.suppression.reason || ''));
+    if (firm.website) {
+      const p = createEl('p', 'fund-field');
+      p.appendChild(createEl('strong', '', 'Website: '));
+      p.appendChild(fundLink(firm.website, firm.website));
+      card.appendChild(p);
+    }
+    if (firm.location) card.appendChild(fundField('Location', firm.location));
+    if (firm.stage_focus) card.appendChild(fundField('Stage focus', firm.stage_focus));
+    if (firm.thesis) card.appendChild(fundField('Thesis', firm.thesis));
+    if (firm.fit) card.appendChild(fundField('Fit', firm.fit));
+    if (firm.caveat) card.appendChild(fundField('Caveat', firm.caveat));
+    if (firm.verified_on) card.appendChild(fundField('Verified', firm.verified_on));
+    if (firm.next_action) card.appendChild(fundField('Next action', firm.next_action));
+
+    const contacts = createEl('details', 'fund-section');
+    contacts.open = true;
+    contacts.appendChild(createEl('summary', '', `Contacts (${(firm.contacts || []).length})`));
+    const cList = createEl('ul', 'fund-list');
+    for (const c of firm.contacts || []) {
+      const li = createEl('li');
+      li.appendChild(document.createTextNode(`${c.name}${c.title ? `, ${c.title}` : ''} · ${FUND_CHANNEL_LABELS[c.channel] || c.channel}: `));
+      li.appendChild(c.channel === 'email' ? createEl('span', 'chip', c.route) : fundLink(c.route, c.route));
+      li.appendChild(document.createTextNode(` · verified ${c.verified_on} · `));
+      li.appendChild(fundLink('source', c.source_url));
+      cList.appendChild(li);
+    }
+    if (!(firm.contacts || []).length) cList.appendChild(createEl('li', '', 'No published contact route recorded.'));
+    contacts.appendChild(cList);
+    card.appendChild(contacts);
+
+    if ((firm.sources || []).length) {
+      const sources = createEl('details', 'fund-section');
+      sources.appendChild(createEl('summary', '', `Sources (${firm.sources.length})`));
+      const sList = createEl('ul', 'fund-list');
+      for (const s of firm.sources) {
+        const li = createEl('li');
+        li.appendChild(fundLink(s.label || s.url, s.url));
+        sList.appendChild(li);
+      }
+      sources.appendChild(sList);
+      card.appendChild(sources);
+    }
+
+    const channels = [...new Set((firm.contacts || []).map((c) => c.channel))];
+    const drafts = createEl('details', 'fund-section');
+    drafts.open = true;
+    drafts.appendChild(createEl('summary', '', `Unsent drafts (${(firm.drafts || []).length})`));
+    const draftChannels = [...new Set([...(firm.drafts || []).map((d) => d.channel), ...channels])];
+    for (const channel of draftChannels) {
+      const existing = (firm.drafts || []).find((d) => d.channel === channel) || { subject: '', body: '' };
+      const box = createEl('div', 'fund-draft');
+      box.classList.toggle('is-preferred', channel === firm.preferred_channel);
+      box.appendChild(createEl('span', 'field-label', `${FUND_CHANNEL_LABELS[channel] || channel} draft${channel === firm.preferred_channel ? ' (preferred)' : ''}`));
+      const subj = createEl('input', 'search-input discover-input');
+      subj.type = 'text';
+      subj.placeholder = 'Subject';
+      subj.value = existing.subject || '';
+      subj.setAttribute('aria-label', `${firm.name} ${channel} subject`);
+      const body = createEl('textarea', 'draft-textarea');
+      body.rows = 6;
+      body.value = existing.body || '';
+      body.setAttribute('aria-label', `${firm.name} ${channel} draft body`);
+      box.appendChild(subj);
+      box.appendChild(body);
+      const actions = createEl('div', 'inline-actions');
+      const copyBtn = createEl('button', 'btn btn-sm', 'Copy');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        const text = subj.value.trim() ? `Subject: ${subj.value.trim()}\n\n${body.value}` : body.value;
+        try {
+          await navigator.clipboard.writeText(text);
+          showFundFeedback('Copied. Review and send it yourself outside HuntOS.', false);
+        } catch (_) {
+          showFundFeedback('Clipboard write was blocked by browser permissions.', true);
+        }
+      });
+      const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save draft');
+      saveBtn.type = 'button';
+      saveBtn.disabled = suppressed;
+      saveBtn.addEventListener('click', () => saveFundraisingDraft(firm.id, channel, subj.value, body.value, saveBtn));
+      actions.appendChild(copyBtn);
+      actions.appendChild(saveBtn);
+      box.appendChild(actions);
+      drafts.appendChild(box);
+    }
+    if (!draftChannels.length) drafts.appendChild(createEl('p', 'fund-field', 'Add a sourced contact route before drafting.'));
+    card.appendChild(drafts);
+
+    const controls = createEl('div', 'fund-controls');
+    const stageSel = fundSelect('Stage', Object.entries(FUND_STAGE_LABELS), firm.stage);
+    const channelSel = fundSelect(
+      'Preferred channel',
+      [['', 'None'], ...channels.map((c) => [c, FUND_CHANNEL_LABELS[c] || c])],
+      firm.preferred_channel || ''
+    );
+    const followUp = fundInput('Follow-up date', firm.follow_up_on || '', 'date');
+    const nextAction = fundInput('Next action', firm.next_action || '');
+    const dnc = fundInput('Do-not-contact reason', suppressed ? firm.suppression.reason : '');
+    dnc.input.placeholder = 'Leave empty to allow contact';
+    for (const f of [stageSel, channelSel, followUp, nextAction, dnc]) controls.appendChild(f.wrap);
+    card.appendChild(controls);
+
+    const notesWrap = createEl('label', 'discover-field');
+    notesWrap.appendChild(createEl('span', 'field-label', 'Notes'));
+    const notes = createEl('textarea', 'draft-textarea app-edit-textarea');
+    notes.rows = 2;
+    notes.value = firm.notes || '';
+    notesWrap.appendChild(notes);
+    card.appendChild(notesWrap);
+
+    const actions = createEl('div', 'inline-actions');
+    const saveBtn = createEl('button', 'btn btn-primary btn-sm', 'Save firm');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', () => {
+      const reason = dnc.input.value.trim();
+      patchFundraisingFirm(
+        firm.id,
+        {
+          stage: stageSel.input.value,
+          preferred_channel: channelSel.input.value || null,
+          follow_up_on: followUp.input.value || null,
+          next_action: nextAction.input.value,
+          do_not_contact: reason ? reason : null,
+          notes: notes.value,
+        },
+        saveBtn
+      );
+    });
+    actions.appendChild(saveBtn);
+    card.appendChild(actions);
+    return card;
+  }
+
+  function renderFundraisingView(opts) {
+    const isLive = state.mode === 'local_live';
+    $('fund-static-notice')?.classList.toggle('hidden', isLive);
+    $('fund-live-wrap')?.classList.toggle('hidden', !isLive);
+
+    const firms = state.fundraisingFirms;
+    const s = state.fundraisingSummary || {};
+    const set = (id, text) => {
+      const el = $(id);
+      if (el) el.textContent = text;
+    };
+    set('fund-stat-total', `Firms: ${s.total ?? firms.length}`);
+    set('fund-stat-shortlisted', `Shortlisted: ${s.shortlisted ?? 0}`);
+    set('fund-stat-ready', `Draft ready: ${s.draft_ready ?? 0}`);
+    set('fund-stat-contacted', `Contacted: ${(s.contacted ?? 0) + (s.in_conversation ?? 0)}`);
+    set('fund-stat-due', `Follow-ups due: ${s.follow_ups_due ?? 0}`);
+    set('fund-stat-missing', `Missing channel: ${s.missing_channel ?? 0}`);
+    set('fund-stat-dnc', `Do not contact: ${s.do_not_contact ?? 0}`);
+    const pill = $('fundraising-count-pill');
+    if (pill) {
+      const due = s.follow_ups_due ?? 0;
+      pill.textContent = String(due);
+      pill.classList.toggle('hidden', !isLive || due === 0);
+    }
+
+    const list = $('fund-firm-list');
+    if (!isLive || !list) return;
+    if (opts && opts.preserveEditing && state.fundraisingDirtyIds.size > 0) return;
+    list.replaceChildren();
+    if (!state.fundraisingLoaded) {
+      list.appendChild(createEl('div', 'vault-item', 'Loading fundraising workspace…'));
+      return;
+    }
+    const rows = filteredFundraisingFirms();
+    if (!rows.length) {
+      list.appendChild(
+        createEl('div', 'vault-item', firms.length ? 'No firms match this filter.' : 'No firms yet. Import a research JSON file to begin.')
+      );
+      return;
+    }
+    for (const firm of rows) list.appendChild(renderFundraisingFirm(firm));
+  }
+
   function createEl(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -6687,6 +7076,10 @@
     renderAnswersView();
     renderContracts();
     renderB2bCrmSection();
+    renderFundraisingView();
+    if (state.activeTab === 'fundraising' && state.mode === 'local_live' && !state.fundraisingLoaded) {
+      fetchFundraising();
+    }
     renderThreadsView();
     renderPrepView();
     renderPracticeView();
@@ -8755,6 +9148,10 @@
     if (nextTab === 'vault' && state.mode === 'local_live') {
       ensureLiveVaultEnvelopeLoaded();
     }
+    if (nextTab === 'fundraising') {
+      if (state.mode === 'local_live') fetchFundraising();
+      else renderFundraisingView();
+    }
     if (nextTab === 'swarm') {
       const chatLog = $('swarm-chat-log');
       if (chatLog) {
@@ -9221,6 +9618,20 @@
     $('assessment-create-form').addEventListener('submit', (e) => {
       e.preventDefault();
       createAssessment();
+    });
+
+    $('fund-search').addEventListener('input', (e) => {
+      state.fundraisingFilters.search = e.target.value;
+      renderFundraisingView();
+    });
+    $('fund-stage-filter').addEventListener('change', (e) => {
+      state.fundraisingFilters.stage = e.target.value || 'all';
+      renderFundraisingView();
+    });
+    $('fund-import-file').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) importFundraisingFile(file);
     });
 
     // Interactive Dabney.moe B2B CRM controls

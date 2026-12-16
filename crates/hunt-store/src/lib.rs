@@ -2,6 +2,7 @@
 
 pub mod crypto;
 pub mod entities;
+pub mod fundraising;
 pub mod migration;
 pub mod pii;
 pub mod prep_studio;
@@ -18,6 +19,11 @@ pub use crypto::{
     decrypt_vault_json, derive_aes256_key, encrypt_vault_json, encrypt_vault_with_params,
     EncryptedVaultEnvelope, VAULT_CIPHER_ID, VAULT_ENVELOPE_VERSION, VAULT_IV_LEN, VAULT_KDF_ID,
     VAULT_PBKDF2_ITERATIONS, VAULT_SALT_LEN,
+};
+pub use fundraising::{
+    DraftInput, FirmImport, FirmImportFile, FundraisingFirm, FundraisingFirmPatch,
+    FundraisingImportReport, FundraisingSummary, IntroDraft, InvestorContact, SourceLink,
+    FUNDRAISING_IMPORT_SCHEMA_VERSION,
 };
 pub use hunt_ledger::{
     compute_pipeline_stats, AtsCount, CompanyCount, DateCount, KindSplitStats, PipelineStats,
@@ -109,6 +115,10 @@ pub enum StoreError {
     PrepModuleNotFound(String),
     #[error("invalid prep study module: {0}")]
     InvalidPrepModule(String),
+    #[error("fundraising firm not found: {0}")]
+    FundraisingFirmNotFound(String),
+    #[error("invalid fundraising record: {0}")]
+    InvalidFundraising(String),
     #[error("public store write rejected: {0}")]
     PiiDetected(#[from] PiiViolation),
     #[error("domain validation error: {0}")]
@@ -1569,7 +1579,7 @@ mod tests {
             assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
 
             let statuses = store.migration_status().expect("migration status");
-            assert_eq!(statuses.len(), 4);
+            assert_eq!(statuses.len(), 5);
             assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
             assert_eq!(statuses[0].1, "Applied");
             assert_eq!(statuses[1].0, "m20261215_000002_apply_orchestration");
@@ -1578,6 +1588,8 @@ mod tests {
             assert_eq!(statuses[2].1, "Applied");
             assert_eq!(statuses[3].0, "m20261215_000004_prep_citations_and_guide");
             assert_eq!(statuses[3].1, "Applied");
+            assert_eq!(statuses[4].0, "m20261215_000005_fundraising_workspace");
+            assert_eq!(statuses[4].1, "Applied");
             store.migrate_up().expect("idempotent migrate_up");
         });
 
@@ -1597,14 +1609,14 @@ mod tests {
             let applied = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after up");
-            assert_eq!(applied.len(), 4);
+            assert_eq!(applied.len(), 5);
             assert!(applied.iter().all(|m| m.status().to_string() == "Applied"));
 
             Migrator::down(&db, None).await.expect("migrator down");
             let pending = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after down");
-            assert_eq!(pending.len(), 4);
+            assert_eq!(pending.len(), 5);
             assert!(pending.iter().all(|m| m.status().to_string() == "Pending"));
 
             Migrator::up(&db, None).await.expect("migrator re-up");
