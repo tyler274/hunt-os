@@ -733,12 +733,75 @@ fn browser_store_error(err: StoreError) -> HttpResponse {
     }
 }
 
+fn format_system_time_iso_utc(ts: SystemTime) -> String {
+    let secs = ts
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant civil-from-days algorithm (UTC, zero external deps).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn resolve_live_updated_at(
+    config: &LocalServerConfig,
+    latest_applied_date: Option<&str>,
+) -> String {
+    let configured = config.updated_at.trim();
+    if !configured.is_empty() && configured != DEFAULT_UPDATED_AT {
+        return configured.to_owned();
+    }
+
+    let mut latest_mtime = fs::metadata(&config.db_path)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let mut wal_os = config.db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    if let Ok(wal_mtime) = fs::metadata(PathBuf::from(wal_os)).and_then(|meta| meta.modified()) {
+        latest_mtime = Some(match latest_mtime {
+            Some(existing) if existing >= wal_mtime => existing,
+            _ => wal_mtime,
+        });
+    }
+
+    let live_iso = format_system_time_iso_utc(latest_mtime.unwrap_or_else(SystemTime::now));
+    if let Some(applied_day) = latest_applied_date.map(str::trim).filter(|d| d.len() == 10) {
+        if live_iso.get(..10).is_some_and(|day| applied_day > day) {
+            return format!("{applied_day}T12:00:00Z");
+        }
+    }
+    live_iso
+}
+
 fn api_stats(config: &LocalServerConfig) -> HttpResponse {
     let store = match SqliteStore::open(&config.db_path) {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    match store.compute_stats(config.daily_goal, &config.campaign_name, &config.updated_at) {
+    let latest_applied = store.list_opportunities().ok().and_then(|opps| {
+        opps.into_iter()
+            .filter_map(|o| o.applied_date)
+            .filter(|d| d.len() == 10)
+            .max()
+    });
+    let updated_at = resolve_live_updated_at(config, latest_applied.as_deref());
+    match store.compute_stats(config.daily_goal, &config.campaign_name, &updated_at) {
         Ok(stats) => match serde_json::to_value(stats) {
             Ok(val) => HttpResponse::json_ok(&val),
             Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
@@ -756,9 +819,15 @@ fn api_applications(config: &LocalServerConfig) -> HttpResponse {
         Ok(a) => a,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
+    let latest_applied = apps
+        .iter()
+        .filter_map(|o| o.applied_date.as_deref())
+        .filter(|d| d.len() == 10)
+        .max();
+    let updated_at = resolve_live_updated_at(config, latest_applied);
     let ledger = TrackerLedgerFile {
         schema_version: 1,
-        updated_at: config.updated_at.clone(),
+        updated_at,
         daily_goal: config.daily_goal,
         campaign_name: config.campaign_name.clone(),
         applications: apps
@@ -987,12 +1056,13 @@ fn api_approve_thread_draft(
         }
     };
 
+    let fallback_approved_at = resolve_live_updated_at(config, None);
     let approved_at = parsed_body
         .get("approved_at")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&config.updated_at);
+        .unwrap_or(&fallback_approved_at);
 
     match ReplyDispatcher::approve_reply(&mut store, thread_id, &message_id, approved_at) {
         Ok(msg) => HttpResponse::json_ok(&json!({
@@ -1539,7 +1609,7 @@ fn api_draft_thread_reply(
         direction: MessageDirection::Outbound,
         subject,
         body: draft_body.to_owned(),
-        timestamp: config.updated_at.clone(),
+        timestamp: resolve_live_updated_at(config, None),
         approval_state: ReplyApprovalState::Draft,
     };
 
@@ -2068,7 +2138,7 @@ fn api_generate_prep_pack(config: &LocalServerConfig, body: &[u8]) -> HttpRespon
         "role": opp.role,
         "resume": opp.resume,
         "track": opp.track.as_str(),
-        "generated_at": config.updated_at,
+        "generated_at": resolve_live_updated_at(config, None),
         "pack": pack,
         "markdown": markdown
     }))
@@ -3246,6 +3316,7 @@ fn content_type_for_path(path: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" => "application/javascript; charset=utf-8",
         "json" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "svg" => "image/svg+xml; charset=utf-8",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -3335,8 +3406,8 @@ fn compute_swarm_db_summary(
     store: &SqliteStore,
     config: &LocalServerConfig,
 ) -> Result<Value, StoreError> {
-    let stats =
-        store.compute_stats(config.daily_goal, &config.campaign_name, &config.updated_at)?;
+    let updated_at = resolve_live_updated_at(config, None);
+    let stats = store.compute_stats(config.daily_goal, &config.campaign_name, &updated_at)?;
     let threads_count = store.list_recruiter_threads()?.len();
     let practice_problems_count = store.count_practice_problems()?;
     Ok(json!({
@@ -6383,5 +6454,39 @@ mod tests {
         let missing = probe_bitwarden_vault_status("hunt-nonexistent-bw-binary-xyz");
         assert!(!missing.installed);
         assert_eq!(missing.status, "unavailable");
+    }
+
+    #[test]
+    fn live_updated_at_tracks_db_mtime_and_manifest_content_type_is_valid() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let db_path = std::env::temp_dir().join(format!("hunt-os-ux-qa-ts-{nanos}.sqlite"));
+        let _store = SqliteStore::open(&db_path).expect("open sqlite db");
+
+        let config = LocalServerConfig::new(db_path.clone(), None, 0);
+        let live_ts = resolve_live_updated_at(&config, None);
+        assert_ne!(
+            live_ts, DEFAULT_UPDATED_AT,
+            "live server must resolve DB mtime instead of stale DEFAULT_UPDATED_AT"
+        );
+        assert!(
+            live_ts.ends_with('Z') && live_ts.len() == 20 && live_ts.as_bytes()[10] == b'T',
+            "expected RFC-3339 UTC timestamp, got {live_ts}"
+        );
+
+        let mut custom = config.clone();
+        custom.updated_at = "2027-01-02T03:04:05Z".to_owned();
+        assert_eq!(
+            resolve_live_updated_at(&custom, None),
+            "2027-01-02T03:04:05Z"
+        );
+
+        assert_eq!(
+            content_type_for_path(Path::new("manifest.webmanifest")),
+            "application/manifest+json; charset=utf-8"
+        );
+
+        let _ = fs::remove_file(&db_path);
     }
 }

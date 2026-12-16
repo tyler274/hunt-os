@@ -3,8 +3,15 @@
 
   const PAGE_SIZE = 30;
   const THEME_KEY = 'huntos-theme';
+  const DISPLAY_MODE_KEY = 'huntos-display-mode';
   const UI_STATE_KEY = 'huntos_ui_state_v1';
   const LIVE_SYNC_INTERVAL_MS = 15000;
+  const DISPLAY_MODE_ORDER = ['auto', 'compact', 'tv'];
+  const DISPLAY_MODE_META = {
+    auto: { short: 'Auto', full: 'Auto', icon: '◱' },
+    compact: { short: 'Compact', full: 'Compact', icon: '▤' },
+    tv: { short: 'TV 10ft', full: 'TV Big Picture', icon: '▣' },
+  };
   const VALID_TABS = [
     'overview',
     'ledger',
@@ -38,11 +45,16 @@
     vault: 'Workspace / Vault & Sync',
   };
 
-  // Apply persisted theme immediately without inline scripts (CSP script-src 'self' safe).
+  // Apply persisted theme and display mode immediately without inline scripts (CSP script-src 'self' safe).
+  let initialDisplayMode = 'auto';
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === 'light' || saved === 'dark') {
       document.documentElement.setAttribute('data-theme', saved);
+    }
+    const savedDisplay = localStorage.getItem(DISPLAY_MODE_KEY);
+    if (savedDisplay && DISPLAY_MODE_ORDER.includes(savedDisplay)) {
+      initialDisplayMode = savedDisplay;
     }
   } catch (_) {}
 
@@ -125,6 +137,7 @@
     vaultEnvelopeChecked: false,
     sidebarCollapsed: false,
     mobileDrawerOpen: false,
+    displayMode: initialDisplayMode,
     practiceProblems: [],
     practiceFilter: 'all',
     selectedPracticeId: '',
@@ -276,6 +289,7 @@
         },
         applyMode: state.applyMode || 'dry_run',
         sidebarCollapsed: Boolean(state.sidebarCollapsed),
+        displayMode: state.displayMode || 'auto',
         liveSyncEnabled: Boolean(state.liveSyncEnabled),
         scrollY: Math.max(0, Math.round(window.scrollY || 0)),
       };
@@ -406,6 +420,7 @@
         if ($('apply-mode-select')) $('apply-mode-select').value = state.applyMode;
       }
       if (typeof saved.sidebarCollapsed === 'boolean') state.sidebarCollapsed = saved.sidebarCollapsed;
+      if (DISPLAY_MODE_ORDER.includes(saved.displayMode)) state.displayMode = saved.displayMode;
       if (typeof saved.liveSyncEnabled === 'boolean') state.liveSyncEnabled = saved.liveSyncEnabled;
       if (typeof saved.scrollY === 'number' && Number.isFinite(saved.scrollY) && saved.scrollY > 0) {
         state.pendingRestoreScrollY = Math.round(saved.scrollY);
@@ -416,10 +431,48 @@
     const savedTab = saved && VALID_TAB_SET.has(saved.activeTab) ? saved.activeTab : '';
     const initialTab = hashTab || savedTab || 'overview';
     applySidebarUi();
+    applyDisplayModeUi();
     updateThemeToggleUi();
     switchTab(initialTab, { skipHistory: true, skipSave: true, preserveScroll: true });
     syncUrlHash(initialTab, false);
     updateLiveSyncUi();
+  }
+
+  function applyDisplayModeUi() {
+    const mode = DISPLAY_MODE_ORDER.includes(state.displayMode) ? state.displayMode : 'auto';
+    state.displayMode = mode;
+    document.body.classList.toggle('tv-mode', mode === 'tv');
+    document.body.classList.toggle('compact-mode', mode === 'compact');
+    document.documentElement.setAttribute('data-display-mode', mode);
+    const meta = DISPLAY_MODE_META[mode] || DISPLAY_MODE_META.auto;
+    const toggleBtn = $('display-mode-toggle');
+    const iconEl = $('display-mode-icon');
+    const labelEl = $('display-mode-label');
+    const sidebarBtn = $('sidebar-display-mode-btn');
+    if (iconEl) iconEl.textContent = meta.icon;
+    if (labelEl) labelEl.textContent = meta.short;
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('is-tv-active', mode === 'tv');
+      toggleBtn.classList.toggle('is-compact-active', mode === 'compact');
+      toggleBtn.title = `Display Mode: ${meta.full} (Shift+T to cycle Auto / Compact / TV Big Picture)`;
+      toggleBtn.setAttribute('aria-label', `Display Mode: ${meta.full}. Press to cycle Auto, Compact, or TV Big Picture`);
+    }
+    if (sidebarBtn) {
+      sidebarBtn.textContent = `Display: ${meta.full}`;
+      sidebarBtn.classList.toggle('is-tv-active', mode === 'tv');
+    }
+  }
+
+  function cycleDisplayMode(explicitMode) {
+    let next = explicitMode;
+    if (!DISPLAY_MODE_ORDER.includes(next)) {
+      const idx = DISPLAY_MODE_ORDER.indexOf(state.displayMode || 'auto');
+      next = DISPLAY_MODE_ORDER[(idx + 1) % DISPLAY_MODE_ORDER.length];
+    }
+    state.displayMode = next;
+    applyDisplayModeUi();
+    try { localStorage.setItem(DISPLAY_MODE_KEY, next); } catch (_) {}
+    saveUiState();
   }
 
   function applySidebarUi() {
@@ -441,12 +494,28 @@
       btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
       btn.title = isLight ? 'Switch to Dark theme' : 'Switch to Light theme';
     }
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', isLight ? '#f5f7fc' : '#070b14');
+    }
   }
 
   function formatLocalTimestamp(iso) {
     if (!iso) return '';
-    const d = new Date(String(iso));
-    if (!Number.isFinite(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
+    const raw = String(iso).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const parts = raw.split('-').map(Number);
+      const localDay = new Date(parts[0], parts[1] - 1, parts[2]);
+      if (Number.isFinite(localDay.getTime())) {
+        try {
+          return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(localDay);
+        } catch (_) {
+          return raw;
+        }
+      }
+    }
+    const d = new Date(raw);
+    if (!Number.isFinite(d.getTime())) return raw.slice(0, 16).replace('T', ' ');
     try {
       return new Intl.DateTimeFormat(undefined, {
         month: 'short',
@@ -2183,10 +2252,11 @@
       const badgeCls = cd.urgency === 'urgent' ? 'countdown-urgent' : cd.urgency === 'done' ? 'countdown-done' : 'countdown-ok';
 
       const card = createEl('article', `deadline-card ${cardCls}`);
-      const top = document.createElement('div');
+      card.setAttribute('tabindex', '0');
+      const top = createEl('div', 'deadline-card-body');
 
-      const head = createEl('div', 'vault-item-head');
-      head.appendChild(createEl('span', '', `${a.company || 'Company'} — ${a.title || ''}`));
+      const head = createEl('div', 'vault-item-head deadline-card-head');
+      head.appendChild(createEl('span', 'deadline-card-title', `${a.company || 'Company'} — ${a.title || ''}`));
       head.appendChild(createEl('span', `policy-badge ${badgeCls}`, cd.label));
       top.appendChild(head);
 
@@ -2302,39 +2372,43 @@
       card.appendChild(top);
 
       if (!isEditing) {
-        const footer = createEl('div', 'resume-card-footer');
-        const jumps = createEl('div', 'inline-actions');
-        const prepBtn = createEl('button', 'btn btn-sm', 'Prep Pack');
+        const footer = createEl('div', 'deadline-card-footer');
+        const primaryRow = createEl('div', 'deadline-primary-actions');
+        const prepBtn = createEl('button', 'btn btn-sm deadline-primary-btn', 'Prep Pack');
         prepBtn.type = 'button';
         prepBtn.addEventListener('click', () => jumpToPrepForCompany(a.company));
-        jumps.appendChild(prepBtn);
+        primaryRow.appendChild(prepBtn);
 
-        const practiceBtn = createEl('button', 'btn btn-sm', 'Practice Lab');
+        const practiceBtn = createEl('button', 'btn btn-sm deadline-primary-btn', 'Practice Lab');
         practiceBtn.type = 'button';
         practiceBtn.addEventListener('click', () => switchTab('practice'));
-        jumps.appendChild(practiceBtn);
-        footer.appendChild(jumps);
+        primaryRow.appendChild(practiceBtn);
+        footer.appendChild(primaryRow);
 
-        const actions = createEl('div', 'inline-actions');
-        const editBtn = createEl('button', 'btn btn-sm', 'Edit');
+        const utilityRow = createEl('div', 'deadline-utility-actions');
+        const editBtn = createEl('button', 'btn btn-ghost btn-xs deadline-util-btn', 'Edit');
         editBtn.type = 'button';
+        editBtn.title = 'Edit deadline details';
         editBtn.addEventListener('click', () => {
           state.editingAssessmentId = a.id;
           renderDeadlinesSection();
         });
-        actions.appendChild(editBtn);
+        utilityRow.appendChild(editBtn);
 
         if (st !== 'completed') {
-          const doneBtn = createEl('button', 'btn btn-sm', 'Mark Completed');
+          const doneBtn = createEl('button', 'btn btn-ghost btn-xs deadline-util-btn deadline-done-btn', '✓ Done');
           doneBtn.type = 'button';
+          doneBtn.title = 'Mark Completed';
+          doneBtn.setAttribute('aria-label', 'Mark deadline completed');
           doneBtn.addEventListener('click', () => markAssessmentCompleted(a.id, doneBtn));
-          actions.appendChild(doneBtn);
+          utilityRow.appendChild(doneBtn);
         }
-        const delBtn = createEl('button', 'btn btn-sm btn-danger-ghost', 'Delete');
+        const delBtn = createEl('button', 'btn btn-ghost btn-xs btn-danger-ghost deadline-util-btn', 'Delete');
         delBtn.type = 'button';
+        delBtn.title = 'Delete deadline (click twice to confirm)';
         bindTwoClickDelete(delBtn, () => deleteAssessment(a.id, delBtn));
-        actions.appendChild(delBtn);
-        footer.appendChild(actions);
+        utilityRow.appendChild(delBtn);
+        footer.appendChild(utilityRow);
         card.appendChild(footer);
       }
 
@@ -6673,9 +6747,14 @@
 
   function renderHeaderAndKpis() {
     $('campaign-subtitle').textContent = state.meta.campaignName;
-    $('last-updated').textContent = state.meta.updatedAt
-      ? `Updated ${state.meta.updatedAt.slice(0, 16).replace('T', ' ')}`
-      : 'Local Snapshot';
+    const updatedEl = $('last-updated');
+    const rawUpdated = state.meta.updatedAt || state.stats?.totals?.todayDate || '';
+    if (updatedEl) {
+      updatedEl.textContent = rawUpdated
+        ? `Updated ${formatLocalTimestamp(rawUpdated)}`
+        : 'Local Snapshot';
+      updatedEl.title = rawUpdated ? `Last synced: ${rawUpdated}` : 'Local Snapshot';
+    }
 
     const t = state.stats.totals;
     const k = state.stats.byKind;
@@ -7321,6 +7400,12 @@
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
+    document.querySelectorAll('.mobile-nav-btn[data-mobile-tab]').forEach((btn) => {
+      const on = btn.getAttribute('data-mobile-tab') === nextTab;
+      btn.classList.toggle('is-active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
     for (const key of VALID_TABS) {
       const panel = $(`panel-${key}`);
       if (panel) panel.classList.toggle('hidden', key !== nextTab);
@@ -7933,14 +8018,178 @@
       }
     });
 
+    $('display-mode-toggle').addEventListener('click', () => cycleDisplayMode());
+    $('sidebar-display-mode-btn').addEventListener('click', () => cycleDisplayMode());
+
+    document.querySelectorAll('.mobile-nav-btn[data-mobile-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.getAttribute('data-mobile-tab') || 'overview'));
+    });
+    $('mobile-nav-search').addEventListener('click', openGlobalSearch);
+    $('mobile-nav-menu').addEventListener('click', () => {
+      if (state.mobileDrawerOpen) closeMobileDrawer();
+      else openMobileDrawer();
+    });
+
+    function isEditableElement(el) {
+      if (!el) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    }
+
+    function collectTvFocusables() {
+      const activePanel = $(`panel-${state.activeTab}`);
+      const roots = [$('app-sidebar'), document.querySelector('.topbar-actions'), activePanel].filter(Boolean);
+      const seen = new Set();
+      const out = [];
+      for (const root of roots) {
+        const nodes = root.querySelectorAll(
+          '.nav-tab, .kpi-clickable, .deadline-card, button:not([disabled]), a[href], summary, [tabindex="0"]'
+        );
+        for (const el of nodes) {
+          if (seen.has(el)) continue;
+          if (el.closest('.hidden')) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 4 || rect.height < 4) continue;
+          seen.add(el);
+          out.push({ el, rect });
+        }
+      }
+      return out;
+    }
+
+    function moveTvSpatialFocus(direction) {
+      const candidates = collectTvFocusables();
+      if (!candidates.length) return false;
+      const current = document.activeElement;
+      const currentEntry = candidates.find((c) => c.el === current);
+      if (!currentEntry) {
+        const fallback = document.querySelector('.nav-tab.is-active') || candidates[0].el;
+        fallback.focus();
+        fallback.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        return true;
+      }
+
+      const inSidebar = Boolean(current.closest('#app-sidebar'));
+      const curRect = currentEntry.rect;
+      const cx = curRect.left + curRect.width / 2;
+      const cy = curRect.top + curRect.height / 2;
+
+      // Clean cross-region handoff between sidebar rail and main panel.
+      if (inSidebar && direction === 'ArrowRight') {
+        const mainCandidates = candidates.filter((c) => !c.el.closest('#app-sidebar') && !c.el.closest('.topbar-actions'));
+        if (mainCandidates.length) {
+          let best = mainCandidates[0];
+          let bestDist = Infinity;
+          for (const c of mainCandidates) {
+            const dy = Math.abs(c.rect.top + c.rect.height / 2 - cy);
+            const dx = Math.max(0, c.rect.left - curRect.right);
+            const score = dx + dy * 1.4;
+            if (score < bestDist) {
+              bestDist = score;
+              best = c;
+            }
+          }
+          best.el.focus();
+          best.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+          return true;
+        }
+      }
+
+      let best = null;
+      let bestScore = Infinity;
+      for (const c of candidates) {
+        if (c.el === current) continue;
+        // Avoid stepping from a card directly into one of its own child buttons on vertical moves unless ArrowDown.
+        if (current.contains(c.el) && direction !== 'ArrowDown' && direction !== 'ArrowRight') continue;
+        const tx = c.rect.left + c.rect.width / 2;
+        const ty = c.rect.top + c.rect.height / 2;
+        const dx = tx - cx;
+        const dy = ty - cy;
+
+        let primary = 0;
+        let ortho = 0;
+        if (direction === 'ArrowDown') {
+          if (dy <= 6) continue;
+          primary = dy;
+          ortho = Math.abs(dx);
+        } else if (direction === 'ArrowUp') {
+          if (dy >= -6) continue;
+          primary = -dy;
+          ortho = Math.abs(dx);
+        } else if (direction === 'ArrowRight') {
+          if (dx <= 6) continue;
+          primary = dx;
+          ortho = Math.abs(dy);
+        } else if (direction === 'ArrowLeft') {
+          if (dx >= -6) continue;
+          primary = -dx;
+          ortho = Math.abs(dy);
+        }
+
+        const score = primary + ortho * 2.2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+
+      if (!best && !inSidebar && direction === 'ArrowLeft') {
+        const activeTabBtn = document.querySelector('#app-sidebar .nav-tab.is-active') || document.querySelector('#app-sidebar .nav-tab');
+        if (activeTabBtn) {
+          activeTabBtn.focus();
+          activeTabBtn.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+          return true;
+        }
+      }
+
+      if (best) {
+        best.el.focus();
+        best.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        return true;
+      }
+      return false;
+    }
+
     document.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (state.globalSearchOpen) closeGlobalSearch();
         else openGlobalSearch();
-      } else if (e.key === 'Escape' && state.globalSearchOpen) {
+        return;
+      }
+      if (e.key === 'Escape' && state.globalSearchOpen) {
         e.preventDefault();
         closeGlobalSearch();
+        return;
+      }
+      if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 't' && !isEditableElement(document.activeElement)) {
+        e.preventDefault();
+        cycleDisplayMode();
+        return;
+      }
+      if (document.body.classList.contains('tv-mode') && !state.globalSearchOpen && !isEditableElement(document.activeElement)) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          if (moveTvSpatialFocus(e.key)) {
+            e.preventDefault();
+          }
+        } else if (e.key === 'Enter' && document.activeElement?.classList.contains('deadline-card')) {
+          const primaryBtn = document.activeElement.querySelector('.deadline-primary-btn, button');
+          if (primaryBtn) {
+            e.preventDefault();
+            primaryBtn.click();
+          }
+        } else if (e.key === 'Escape') {
+          if (state.mobileDrawerOpen) {
+            e.preventDefault();
+            closeMobileDrawer();
+          } else {
+            const activeTabBtn = document.querySelector('#app-sidebar .nav-tab.is-active');
+            if (activeTabBtn && document.activeElement !== activeTabBtn) {
+              e.preventDefault();
+              activeTabBtn.focus();
+            }
+          }
+        }
       }
     });
 

@@ -2,11 +2,18 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'">
   <title>HuntOS — Reignbow Arbiter · Path of the Hunt</title>
   <meta name="description" content="HuntOS cross-platform static telemetry dashboard with pure-SVG analytics, W-2 & B2B contracting views, and client-side WebCrypto AES-256-GCM vault unlock.">
+  <meta name="theme-color" content="#070b14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="HuntOS">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./assets/brand/favicon.svg">
+  <link rel="apple-touch-icon" href="./assets/brand/hunt-os-icon.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -43,6 +50,10 @@
         <span id="topbar-campaign-pill" class="pill tabular hidden">0 submitted</span>
         <span id="vault-status-pill" class="pill pill-muted">Public Mode</span>
         <button id="export-csv-btn" class="btn btn-sm hidden" type="button" aria-hidden="true">Export CSV</button>
+        <button id="display-mode-toggle" class="btn btn-sm display-mode-btn" type="button" aria-label="Cycle display mode: Auto, Compact, or TV Big Picture" title="Display Mode: Auto (Shift+T to cycle Auto / Compact / TV Big Picture)">
+          <span id="display-mode-icon" aria-hidden="true">◱</span>
+          <span id="display-mode-label" class="display-mode-label">Auto</span>
+        </button>
         <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="Toggle theme" aria-pressed="false" title="Toggle Dark / Light theme">
           <span id="theme-icon" aria-hidden="true">☀</span>
         </button>
@@ -126,6 +137,7 @@
       </nav>
 
       <div class="sidebar-footer">
+        <button id="sidebar-display-mode-btn" class="btn btn-sm sidebar-display-btn" type="button" title="Cycle Display Mode (Shift+T): Auto, Compact, or TV Big Picture">Display: Auto</button>
         <p id="campaign-subtitle" class="sidebar-subtitle">Local-First Job Search Operating System</p>
       </div>
     </aside>
@@ -1413,6 +1425,30 @@
       </footer>
     </div>
   </div>
+
+  <!-- Mobile Bottom Quick-Navigation Bar (visible on <=640px screens & mobile apps) -->
+  <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Mobile quick navigation">
+    <button type="button" class="mobile-nav-btn is-active" data-mobile-tab="overview" aria-label="Overview">
+      <span class="mobile-nav-glyph" aria-hidden="true">◈</span>
+      <span class="mobile-nav-label">Overview</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="ledger" aria-label="Ledger">
+      <span class="mobile-nav-glyph" aria-hidden="true">▤</span>
+      <span class="mobile-nav-label">Ledger</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="apply" aria-label="Apply Queue">
+      <span class="mobile-nav-glyph" aria-hidden="true">▶</span>
+      <span class="mobile-nav-label">Apply</span>
+    </button>
+    <button id="mobile-nav-search" type="button" class="mobile-nav-btn" aria-label="Search">
+      <span class="mobile-nav-glyph" aria-hidden="true">⌕</span>
+      <span class="mobile-nav-label">Search</span>
+    </button>
+    <button id="mobile-nav-menu" type="button" class="mobile-nav-btn" aria-label="All Sections">
+      <span class="mobile-nav-glyph" aria-hidden="true">☰</span>
+      <span class="mobile-nav-label">Menu</span>
+    </button>
+  </nav>
 
   <!-- Global Hybrid Full-Text + Vector Search Command Palette (⌘K / Ctrl+K) -->
   <div id="global-search-backdrop" class="global-search-backdrop hidden" aria-hidden="true"></div>

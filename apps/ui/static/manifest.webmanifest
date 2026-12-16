@@ -1,0 +1,26 @@
+{
+  "name": "HuntOS — Path of the Hunt",
+  "short_name": "HuntOS",
+  "description": "Local-first multi-ATS job search command center with live telemetry, hybrid search, and zero-PII encrypted vault.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./assets/brand/hunt-os-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/brand/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

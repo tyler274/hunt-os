@@ -4299,3 +4299,54 @@ fn hunt_hybrid_search_api_ranks_cross_entity_typo_prefix_and_kind_filters() {
 
     demo_handle.shutdown();
 }
+
+#[test]
+fn hunt_ux_qa_multi_form_factor_manifest_and_live_updated_timestamp() {
+    let tmp = TempDirGuard::new("hunt-cli-ux-qa-mff");
+    let ui_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ui/static");
+
+    let demo_handle = start_demo_server(&DemoOptions {
+        port: 0,
+        ui_dir: Some(ui_dir),
+        db_path: Some(tmp.path.join("demo.db")),
+        export_only: None,
+    })
+    .expect("start demo server");
+    let addr = demo_handle.addr();
+
+    // 1. PWA manifest is served with 200 and valid local icon paths.
+    let (s_manifest, b_manifest) = tcp_http_request(
+        addr,
+        "GET /manifest.webmanifest HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_manifest, 200, "manifest.webmanifest must return 200");
+    let manifest: serde_json::Value = serde_json::from_str(&b_manifest).expect("manifest json");
+    assert_eq!(manifest["short_name"], serde_json::json!("HuntOS"));
+    assert_eq!(manifest["display"], serde_json::json!("standalone"));
+    assert!(!manifest["icons"].as_array().expect("icons").is_empty());
+
+    // 2. /api/stats and /api/applications report a live non-stale updatedAt timestamp.
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200);
+    let stats_json: serde_json::Value = serde_json::from_str(&b_stats).expect("stats json");
+    let stats_ts = stats_json["updatedAt"].as_str().expect("stats updatedAt");
+    assert_ne!(
+        stats_ts, "2026-12-14T23:59:00Z",
+        "live /api/stats must not serve stale hardcoded DEFAULT_UPDATED_AT"
+    );
+
+    let (s_apps, b_apps) = tcp_http_request(
+        addr,
+        "GET /api/applications HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_apps, 200);
+    let apps_json: serde_json::Value = serde_json::from_str(&b_apps).expect("apps json");
+    let apps_ts = apps_json["updatedAt"].as_str().expect("apps updatedAt");
+    assert_ne!(
+        apps_ts, "2026-12-14T23:59:00Z",
+        "live /api/applications must not serve stale hardcoded DEFAULT_UPDATED_AT"
+    );
+
+    demo_handle.shutdown();
+}
