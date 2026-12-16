@@ -8,9 +8,9 @@ pub mod watchlist;
 
 pub use ashby_readiness::{
     check_ashby_readiness, check_ashby_url, classify_required_field, fetch_ashby_posting,
-    parse_posting_check, AshbyPostingRef, PostingCheck, PostingDetails, ReadinessReport,
-    ReadinessSummary, ReadinessTarget, ReadinessVerdict, RequiredField, RequiredFieldClass,
-    DEFAULT_ASHBY_REQUEST_INTERVAL,
+    parse_posting_check, AshbyPostingRef, CandidateFacts, PostingCheck, PostingDetails,
+    QuestionKind, ReadinessReport, ReadinessSummary, ReadinessTarget, ReadinessVerdict,
+    RequiredField, RequiredFieldClass, DEFAULT_ASHBY_REQUEST_INTERVAL,
 };
 pub use connectors::{
     fetch_raw_postings, parse_ashby_payload, parse_greenhouse_payload, parse_lever_payload,

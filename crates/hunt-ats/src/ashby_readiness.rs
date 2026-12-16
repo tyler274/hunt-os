@@ -2,8 +2,10 @@
 
 //! Read-only Ashby posting readiness: liveness, exact posting identity, location and work
 //! arrangement, and required application fields classified by who can answer them.
-//! Never fills or submits a form and never reads candidate data.
+//! Never fills or submits a form. Candidate data arrives only as `CandidateFacts`: which
+//! question kinds have an answer on record, never the answers themselves.
 
+use std::collections::BTreeSet;
 use std::thread;
 use std::time::Duration;
 
@@ -61,13 +63,87 @@ impl AshbyPostingRef {
     }
 }
 
+/// A question answerable only from a candidate fact on record: a verified Answer Vault answer
+/// or the local profile. Both the readiness check and the vault lookup classify through here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuestionKind {
+    WorkAuthorization,
+    VisaSponsorship,
+    EadBasis,
+    LinkedInUrl,
+}
+
+impl QuestionKind {
+    /// Maps question text to the fact it asks for, or `None` for any other question.
+    pub fn classify(question: &str) -> Option<Self> {
+        let text = normalize_title(question);
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has_word = |w: &str| words.contains(&w);
+        if text.contains("linkedin")
+            && (text.starts_with("linkedin")
+                || ["profile", "url", "link"].iter().any(|w| has_word(w)))
+        {
+            Some(Self::LinkedInUrl)
+        } else if has_word("ead")
+            || text.contains("employment authorization document")
+            || (has_word("basis") && text.contains("authoriz"))
+        {
+            Some(Self::EadBasis)
+        } else if text.contains("sponsor") || has_word("visa") {
+            Some(Self::VisaSponsorship)
+        } else if [
+            "authorized to work",
+            "work authorization",
+            "eligible to work",
+            "right to work",
+        ]
+        .iter()
+        .any(|cue| text.contains(cue))
+        {
+            Some(Self::WorkAuthorization)
+        } else {
+            None
+        }
+    }
+}
+
+/// Which `QuestionKind`s the candidate has an answer for. Empty means nothing is on record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CandidateFacts {
+    known: BTreeSet<QuestionKind>,
+}
+
+impl CandidateFacts {
+    /// Collects facts from verified vault question patterns and the profile's LinkedIn URL.
+    pub fn from_sources<'a>(
+        verified_questions: impl IntoIterator<Item = &'a str>,
+        linkedin_url: Option<&str>,
+    ) -> Self {
+        let mut known: BTreeSet<_> = verified_questions
+            .into_iter()
+            .filter_map(QuestionKind::classify)
+            .collect();
+        if linkedin_url.is_some_and(|url| !url.trim().is_empty()) {
+            known.insert(QuestionKind::LinkedInUrl);
+        }
+        Self { known }
+    }
+
+    pub fn knows(&self, kind: QuestionKind) -> bool {
+        self.known.contains(&kind)
+    }
+}
+
 /// Who can answer a required application field without new human input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequiredFieldClass {
-    /// Identity, contact, resume, links and location held in the local candidate profile.
+    /// Held in the local candidate profile or recorded as a verified Answer Vault answer.
     ProfileKnown,
-    /// Recurring screening questions with one canonical answer (work authorization, sponsorship, referral source).
+    /// Recurring questions with one canonical answer that needs no candidate fact (referral source).
     Standard,
     /// Posting-specific questions that need a human-written or human-approved answer.
     NeedsHuman,
@@ -76,7 +152,6 @@ pub enum RequiredFieldClass {
 enum TitlePattern {
     Exact(&'static str),
     Prefix(&'static str),
-    Contains(&'static str),
 }
 
 impl TitlePattern {
@@ -84,7 +159,6 @@ impl TitlePattern {
         match self {
             Self::Exact(p) => title == *p,
             Self::Prefix(p) => title.starts_with(p),
-            Self::Contains(p) => title.contains(p),
         }
     }
 }
@@ -99,7 +173,7 @@ const PROFILE_SYSTEM_PATHS: &[&str] = &[
 
 const TITLE_RULES: &[(TitlePattern, RequiredFieldClass)] = {
     use RequiredFieldClass::{ProfileKnown as P, Standard as S};
-    use TitlePattern::{Contains, Exact, Prefix};
+    use TitlePattern::{Exact, Prefix};
     &[
         (Exact("name"), P),
         (Exact("full name"), P),
@@ -117,22 +191,29 @@ const TITLE_RULES: &[(TitlePattern, RequiredFieldClass)] = {
         (Exact("cv"), P),
         (Exact("location"), P),
         (Exact("current location"), P),
-        (Prefix("linkedin"), P),
         (Prefix("github"), P),
         (Prefix("website"), P),
         (Prefix("personal website"), P),
         (Prefix("portfolio"), P),
-        (Prefix("are you legally authorized"), S),
-        (Contains("authorized to work"), S),
-        (Contains("sponsorship"), S),
         (Prefix("how did you hear"), S),
     ]
 };
 
-/// Classifies one required field by its Ashby path and visible title.
-pub fn classify_required_field(path: &str, title: &str) -> RequiredFieldClass {
+/// Classifies one required field by its Ashby path, visible title and the candidate's facts.
+pub fn classify_required_field(
+    path: &str,
+    title: &str,
+    facts: &CandidateFacts,
+) -> RequiredFieldClass {
     if PROFILE_SYSTEM_PATHS.contains(&path) {
         return RequiredFieldClass::ProfileKnown;
+    }
+    if let Some(kind) = QuestionKind::classify(title) {
+        return if facts.knows(kind) {
+            RequiredFieldClass::ProfileKnown
+        } else {
+            RequiredFieldClass::NeedsHuman
+        };
     }
     let normalized = normalize_title(title);
     TITLE_RULES
@@ -312,6 +393,7 @@ pub fn fetch_ashby_posting(
 pub fn parse_posting_check(
     posting: &AshbyPostingRef,
     job: &Value,
+    facts: &CandidateFacts,
 ) -> Result<PostingCheck, AtsError> {
     let id = str_field(job, "id").unwrap_or_default();
     if !id.eq_ignore_ascii_case(posting.posting_id()) {
@@ -340,7 +422,7 @@ pub fn parse_posting_check(
             let path = str_field(field, "path").unwrap_or_default();
             let title = str_field(field, "title").unwrap_or_default();
             RequiredField {
-                class: classify_required_field(&path, &title),
+                class: classify_required_field(&path, &title, facts),
                 field_type: str_field(field, "type").unwrap_or_default(),
                 title,
             }
@@ -372,11 +454,15 @@ pub fn parse_posting_check(
 }
 
 /// Checks one posting URL.
-pub fn check_ashby_url(transport: &dyn HttpTransport, url: &str) -> Result<PostingCheck, AtsError> {
+pub fn check_ashby_url(
+    transport: &dyn HttpTransport,
+    url: &str,
+    facts: &CandidateFacts,
+) -> Result<PostingCheck, AtsError> {
     let posting = AshbyPostingRef::parse_url(url)?;
     match fetch_ashby_posting(transport, &posting)? {
         None => Ok(PostingCheck::Closed),
-        Some(job) => parse_posting_check(&posting, &job),
+        Some(job) => parse_posting_check(&posting, &job, facts),
     }
 }
 
@@ -385,6 +471,7 @@ pub fn check_ashby_url(transport: &dyn HttpTransport, url: &str) -> Result<Posti
 pub fn check_ashby_readiness(
     transport: &dyn HttpTransport,
     targets: &[ReadinessTarget],
+    facts: &CandidateFacts,
     interval: Duration,
     on_report: &mut dyn FnMut(&ReadinessReport),
 ) -> Vec<ReadinessReport> {
@@ -402,7 +489,7 @@ pub fn check_ashby_readiness(
             if index > 0 && !interval.is_zero() {
                 thread::sleep(interval);
             }
-            let result = check_ashby_url(transport, &target.url);
+            let result = check_ashby_url(transport, &target.url, facts);
             rate_limited = matches!(result, Err(AtsError::HttpStatus { status: 429, .. }));
             let check = result.unwrap_or_else(|err| PostingCheck::Error {
                 reason: err.to_string(),
@@ -563,8 +650,22 @@ mod tests {
         format!("https://jobs.ashbyhq.com/{board}/{ID}/application")
     }
 
+    /// Synthetic candidate with a verified sponsorship answer and a LinkedIn URL on record.
+    fn sponsorship_facts() -> CandidateFacts {
+        CandidateFacts::from_sources(
+            ["Will you require visa sponsorship now or in the future?"],
+            Some("https://linkedin.example.test/in/alex-example"),
+        )
+    }
+
     fn run(transport: &ScriptedTransport, targets: &[ReadinessTarget]) -> Vec<ReadinessReport> {
-        check_ashby_readiness(transport, targets, Duration::ZERO, &mut |_| {})
+        check_ashby_readiness(
+            transport,
+            targets,
+            &sponsorship_facts(),
+            Duration::ZERO,
+            &mut |_| {},
+        )
     }
 
     #[test]
@@ -589,19 +690,14 @@ mod tests {
     #[test]
     fn classifies_required_fields_by_who_can_answer() {
         use RequiredFieldClass::{NeedsHuman, ProfileKnown, Standard};
+        let facts = sponsorship_facts();
         let cases = [
             ("_systemfield_phone", "Anything", ProfileKnown),
-            ("p", "LinkedIn Profile", ProfileKnown),
             ("p", "  Current   Location * ", ProfileKnown),
             (
                 "p",
-                "Are you legally authorized to work in the United States?",
-                Standard,
-            ),
-            (
-                "p",
                 "Will you now or in the future require sponsorship?",
-                Standard,
+                ProfileKnown,
             ),
             ("p", "How did you hear about us?", Standard),
             (
@@ -612,8 +708,98 @@ mod tests {
             ("p", "Why do you want to work here?", NeedsHuman),
         ];
         for (path, title, expected) in cases {
-            assert_eq!(classify_required_field(path, title), expected, "{title}");
+            assert_eq!(
+                classify_required_field(path, title, &facts),
+                expected,
+                "{title}"
+            );
         }
+    }
+
+    #[test]
+    fn maps_question_text_to_one_kind() {
+        use QuestionKind::{EadBasis, LinkedInUrl, VisaSponsorship, WorkAuthorization};
+        let cases = [
+            (
+                "Are you legally authorized to work in the United States?",
+                Some(WorkAuthorization),
+            ),
+            (
+                "Are you eligible to work in the US without restriction?",
+                Some(WorkAuthorization),
+            ),
+            (
+                "Will you now or in the future require visa sponsorship?",
+                Some(VisaSponsorship),
+            ),
+            ("Do you need H-1B visa support?", Some(VisaSponsorship)),
+            ("If you hold an EAD, what is its basis?", Some(EadBasis)),
+            (
+                "On what basis are you authorized to work (e.g. OPT, H-4)?",
+                Some(EadBasis),
+            ),
+            ("LinkedIn Profile", Some(LinkedInUrl)),
+            (
+                "Please include a link to your LinkedIn profile",
+                Some(LinkedInUrl),
+            ),
+            ("LinkedIn URL *", Some(LinkedInUrl)),
+            ("How did you hear about us? (e.g. LinkedIn)", None),
+            ("Why do you want to work here?", None),
+        ];
+        for (question, expected) in cases {
+            assert_eq!(QuestionKind::classify(question), expected, "{question}");
+        }
+    }
+
+    #[test]
+    fn screening_questions_need_a_human_without_a_recorded_answer() {
+        let questions = [
+            "Are you legally authorized to work in the United States?",
+            "Will you now or in the future require visa sponsorship?",
+            "If you hold an EAD, what is its basis?",
+            "Please include a link to your LinkedIn profile",
+        ];
+        let empty = CandidateFacts::default();
+        for question in questions {
+            assert_eq!(
+                classify_required_field("q", question, &empty),
+                RequiredFieldClass::NeedsHuman,
+                "{question} with nothing on record"
+            );
+        }
+
+        let unrelated = CandidateFacts::from_sources(["What is your notice period?"], Some("  "));
+        assert_eq!(unrelated, CandidateFacts::default(), "no kind recorded");
+
+        let recorded = CandidateFacts::from_sources(
+            [
+                "Are you authorized to work in the US?",
+                "Do you require sponsorship?",
+                "What is the basis of your EAD?",
+            ],
+            Some("https://linkedin.example.test/in/alex-example"),
+        );
+        for question in questions {
+            assert_eq!(
+                classify_required_field("q", question, &recorded),
+                RequiredFieldClass::ProfileKnown,
+                "{question} with an answer on record"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_vault_answer_turns_a_ready_posting_into_needs_human() {
+        let transport = ScriptedTransport::new(vec![Ok(posting(ID, true, &[]))]);
+        let reports = check_ashby_readiness(
+            &transport,
+            &[target("t0", &url("anyscale"))],
+            &CandidateFacts::default(),
+            Duration::ZERO,
+            &mut |_| {},
+        );
+        assert_eq!(reports[0].verdict, ReadinessVerdict::NeedsHuman);
     }
 
     #[test]
