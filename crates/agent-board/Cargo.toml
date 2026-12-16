@@ -3,7 +3,14 @@ name = "agent-board"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+description = "Local message passing, durable inboxes and atomic resource leases for cooperating agents"
+repository = "https://github.com/tyler274/hunt-os"
+documentation = "https://docs.rs/agent-board"
+readme = "README.md"
+keywords = ["agents", "coordination", "sqlite", "messaging", "leases"]
+categories = ["concurrency", "database"]
+include = ["src/**", "tests/**", "README.md", "Cargo.toml"]
 
 [features]
 default = ["sqlite"]
@@ -12,7 +19,7 @@ sqlite = ["dep:local-sqlite", "dep:sea-orm", "dep:sea-orm-migration", "dep:tokio
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
-local-sqlite = { path = "../local-sqlite", optional = true }
+local-sqlite = { package = "agent-board-sqlite", version = "0.1.0", path = "../local-sqlite", optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
-//! Local message passing and advisory leases for cooperating agents.
-//! Disable default features to use the serializable protocol without SQLite.
+#![cfg_attr(feature = "sqlite", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "sqlite"),
+    doc = "Serializable commands and replies for cooperating agents. Enable `sqlite` to use the persistent store."
+)]
 
 mod protocol;
 pub use protocol::*;

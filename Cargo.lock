@@ -47,13 +47,21 @@ dependencies = [
 name = "agent-board"
 version = "0.1.0"
 dependencies = [
+ "agent-board-sqlite",
  "getrandom 0.4.4",
- "local-sqlite",
  "sea-orm",
  "sea-orm-migration",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "agent-board-sqlite"
+version = "0.1.0"
+dependencies = [
+ "sea-orm",
  "tokio",
 ]
 
@@ -2130,12 +2138,12 @@ name = "hunt-store"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "agent-board-sqlite",
  "base64 0.23.1",
  "getrandom 0.4.4",
  "hmac 0.12.1",
  "hunt-domain",
  "hunt-ledger",
- "local-sqlite",
  "pbkdf2",
  "sea-orm",
  "sea-orm-migration",
@@ -2753,14 +2761,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "local-sqlite"
-version = "0.1.0"
-dependencies = [
- "sea-orm",
- "tokio",
-]
 
 [[package]]
 name = "lock_api"
