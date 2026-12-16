@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
 use hunt_comms::{
-    classify_inbound_message, is_self_sent_message, reconcile_inbound_message_with_config,
-    RawInboundMessage, ReconcileConfig, ReconcileOutcome,
+    classify_inbound_message, is_self_sent_message, parse_gmail_messages,
+    reconcile_inbound_message_with_config, GmailAccount, RawInboundMessage, ReconcileConfig,
+    ReconcileOutcome,
 };
 use hunt_domain::ApplicationStatus;
 use hunt_store::SqliteStore;
@@ -21,7 +22,7 @@ pub const DEFAULT_GMAIL_QUERY: &str = "in:inbox newer_than:14d";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncGmailOptions {
     pub db_path: PathBuf,
-    pub accounts: Vec<String>,
+    pub accounts: Vec<GmailAccount>,
     pub query: String,
     pub dry_run: bool,
     pub input_json: Option<PathBuf>,
@@ -67,7 +68,7 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
                 path: path.clone(),
                 source,
             })?;
-            parse_messages_json(&raw)?
+            parse_messages_json(&raw, &opts.accounts)?
         }
         None => fetch_live_gmail_messages(&opts.accounts, &opts.query)?,
     };
@@ -75,8 +76,7 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
     let self_addresses: BTreeSet<String> = opts
         .accounts
         .iter()
-        .map(|a| a.trim().to_ascii_lowercase())
-        .filter(|a| !a.is_empty())
+        .map(|a| a.as_str().to_owned())
         .collect();
     let reconcile_config = ReconcileConfig {
         self_addresses: self_addresses.clone(),
@@ -92,7 +92,7 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
 
     if opts.dry_run {
         for msg in &messages {
-            if !msg.message_id.trim().is_empty() && store.has_email_message_id(&msg.message_id)? {
+            if store.has_any_email_message_id(&msg.dedupe_aliases())? {
                 summary.duplicates += 1;
                 continue;
             }
@@ -147,53 +147,43 @@ pub fn run_sync_gmail(opts: &SyncGmailOptions) -> Result<SyncGmailSummary, CliEr
     Ok(summary)
 }
 
-/// Parses sanitized fixture JSON into `Vec<RawInboundMessage>`, accepting either direct
-/// `RawInboundMessage` objects or raw Gmail API JSON messages (`id`, `payload.headers`, `snippet`).
-pub fn parse_messages_json(raw_json: &str) -> Result<Vec<RawInboundMessage>, CliError> {
-    let parsed: Value = serde_json::from_str(raw_json)
-        .map_err(|err| CliError::InvalidArgs(format!("invalid sync-gmail JSON: {err}")))?;
-
-    let items = if let Some(arr) = parsed.as_array() {
-        arr.as_slice()
-    } else if let Some(arr) = parsed.get("messages").and_then(Value::as_array) {
-        arr.as_slice()
-    } else {
-        return Err(CliError::InvalidArgs(
-            "expected JSON array of messages or object with 'messages' array".to_owned(),
-        ));
+/// Parses saved Gmail JSON (Gmail MCP pages, Gmail API messages or `RawInboundMessage`
+/// fixtures) for `accounts`. Gmail-format messages are keyed by account plus Gmail message ID, so
+/// exactly one account is needed unless each message carries its own `account` field.
+pub fn parse_messages_json(
+    raw_json: &str,
+    accounts: &[GmailAccount],
+) -> Result<Vec<RawInboundMessage>, CliError> {
+    let account = match accounts {
+        [only] => Some(only),
+        _ => None,
     };
-
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(normalize_message_value(item)?);
-    }
-    Ok(out)
+    Ok(parse_gmail_messages(raw_json, account)?)
 }
 
 fn fetch_live_gmail_messages(
-    accounts: &[String],
+    accounts: &[GmailAccount],
     query: &str,
 ) -> Result<Vec<RawInboundMessage>, CliError> {
-    let account_slots: Vec<Option<&str>> = if accounts.is_empty() {
-        vec![None]
-    } else {
-        accounts.iter().map(|s| Some(s.as_str())).collect()
-    };
+    if accounts.is_empty() {
+        return Err(CliError::InvalidArgs(
+            "sync-gmail needs --account to key live messages by account and Gmail message ID"
+                .to_owned(),
+        ));
+    }
 
     let mut all_messages = Vec::new();
-    for account in account_slots {
-        let search_out = run_gmail_cli(account, &["readonly", "search", "--json", query])?;
+    for account in accounts {
+        let account_env = Some(account.as_str());
+        let search_out = run_gmail_cli(account_env, &["readonly", "search", "--json", query])?;
         let search_val: Value = serde_json::from_str(&search_out).map_err(|err| {
             CliError::InvalidArgs(format!("failed to parse gmail search JSON: {err}"))
         })?;
 
         let ids = extract_message_ids(&search_val);
         for id in ids {
-            let get_out = run_gmail_cli(account, &["readonly", "get", "--json", &id])?;
-            let get_val: Value = serde_json::from_str(&get_out).map_err(|err| {
-                CliError::InvalidArgs(format!("failed to parse gmail get JSON for {id}: {err}"))
-            })?;
-            all_messages.push(normalize_message_value(&get_val)?);
+            let get_out = run_gmail_cli(account_env, &["readonly", "get", "--json", &id])?;
+            all_messages.extend(parse_gmail_messages(&get_out, Some(account))?);
         }
     }
     Ok(all_messages)
@@ -239,140 +229,4 @@ fn extract_message_ids(val: &Value) -> Vec<String> {
                 .map(str::to_owned)
         })
         .collect()
-}
-
-fn normalize_message_value(item: &Value) -> Result<RawInboundMessage, CliError> {
-    if item.get("message_id").is_some() && item.get("from_address").is_some() {
-        return serde_json::from_value::<RawInboundMessage>(item.clone()).map_err(|err| {
-            CliError::InvalidArgs(format!("invalid RawInboundMessage JSON: {err}"))
-        });
-    }
-
-    // Raw Gmail API message JSON (`id`, `snippet`, `internalDate`, `payload.headers`, `payload.body`)
-    let mut headers = BTreeMap::new();
-    if let Some(hdr_arr) = item
-        .get("payload")
-        .and_then(|p| p.get("headers"))
-        .and_then(Value::as_array)
-    {
-        for h in hdr_arr {
-            if let (Some(name), Some(value)) = (
-                h.get("name").and_then(Value::as_str),
-                h.get("value").and_then(Value::as_str),
-            ) {
-                headers.insert(name.to_owned(), value.to_owned());
-            }
-        }
-    }
-
-    let message_id = header_ci(&headers, "message-id")
-        .map(str::to_owned)
-        .or_else(|| item.get("id").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_default();
-
-    let from_address = header_ci(&headers, "from")
-        .or_else(|| item.get("from").and_then(Value::as_str))
-        .unwrap_or("")
-        .to_owned();
-    let reply_to = header_ci(&headers, "reply-to")
-        .or_else(|| item.get("reply_to").and_then(Value::as_str))
-        .map(str::to_owned);
-    let subject = header_ci(&headers, "subject")
-        .or_else(|| item.get("subject").and_then(Value::as_str))
-        .unwrap_or("")
-        .to_owned();
-    let snippet = item
-        .get("snippet")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let received_at = header_ci(&headers, "date")
-        .or_else(|| item.get("received_at").and_then(Value::as_str))
-        .unwrap_or("2026-12-15T00:00:00Z")
-        .to_owned();
-
-    let received_at_epoch = item
-        .get("received_at_epoch")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            item.get("internalDate")
-                .and_then(Value::as_str)
-                .and_then(|ms| ms.parse::<u64>().ok())
-                .map(|ms| ms / 1000)
-        })
-        .unwrap_or(0);
-
-    let body_text = item
-        .get("body_text")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| extract_gmail_body(item.get("payload")))
-        .unwrap_or_else(|| snippet.clone());
-
-    Ok(RawInboundMessage {
-        message_id,
-        from_address,
-        reply_to,
-        subject,
-        snippet,
-        body_text,
-        received_at,
-        received_at_epoch,
-        headers,
-    })
-}
-
-fn header_ci<'a>(headers: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| v.as_str())
-}
-
-fn extract_gmail_body(payload: Option<&Value>) -> Option<String> {
-    let payload = payload?;
-    if let Some(data) = payload
-        .get("body")
-        .and_then(|b| b.get("data"))
-        .and_then(Value::as_str)
-    {
-        if let Some(decoded) = decode_base64url_utf8(data) {
-            if !decoded.trim().is_empty() {
-                return Some(decoded);
-            }
-        }
-    }
-    if let Some(parts) = payload.get("parts").and_then(Value::as_array) {
-        for part in parts {
-            if let Some(text) = extract_gmail_body(Some(part)) {
-                return Some(text);
-            }
-        }
-    }
-    None
-}
-
-fn decode_base64url_utf8(encoded: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
-    let mut buf: u32 = 0;
-    let mut bits: u8 = 0;
-    for b in encoded.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            b'=' | b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push((buf >> bits) as u8);
-            buf &= (1_u32 << bits) - 1;
-        }
-    }
-    String::from_utf8(bytes).ok()
 }

@@ -20,6 +20,10 @@ use hunt_store::{campaign_today, SqliteStore, StoreError, TrackerApplicationRow,
 use serde_json::{json, Value};
 use thiserror::Error;
 
+use hunt_comms::{parse_gmail_messages, reconcile_receipts, GmailAccount};
+use hunt_domain::{CalendarDate, CampaignTimeZone};
+use hunt_store::TrackerLedgerFile;
+
 use crate::{RegistryError, ToolRegistry};
 
 const PROTOCOL_VERSION_DEFAULT: &str = "2025-03-26";
@@ -318,6 +322,7 @@ impl McpServer {
             "get_fact_graph" => self.tool_get_fact_graph(),
             "verify_resume_pdf" => self.tool_verify_resume_pdf(args),
             "list_inbox_events" => self.tool_list_inbox_events(args),
+            "reconcile_receipts" => self.tool_reconcile_receipts(args),
             "get_interview_pack" => self.tool_get_interview_pack(args),
             "upsert_opportunity" => self.tool_upsert_opportunity(args),
             "compile_tailored_resume" => self.tool_compile_tailored_resume(args),
@@ -584,6 +589,46 @@ impl McpServer {
             "count": events.len(),
             "events": events
         }))
+    }
+
+    fn tool_reconcile_receipts(&self, args: &Value) -> Result<Value, String> {
+        let account =
+            GmailAccount::parse(required_str(args, "account")?).map_err(|e| e.to_string())?;
+        let gmail_raw = match (args.get("gmail_json_path"), args.get("gmail_json")) {
+            (Some(_), Some(_)) => {
+                return Err("pass gmail_json_path or gmail_json, not both".to_owned());
+            }
+            (Some(_), None) => {
+                let path = required_str(args, "gmail_json_path")?;
+                fs::read_to_string(path).map_err(|e| format!("failed to read {path}: {e}"))?
+            }
+            (None, Some(inline)) => inline.to_string(),
+            (None, None) => return Err("missing gmail_json_path or gmail_json".to_owned()),
+        };
+        let messages =
+            parse_gmail_messages(&gmail_raw, Some(&account)).map_err(|e| e.to_string())?;
+        let opportunities = match args.get("ledger_path") {
+            Some(_) => {
+                let path = required_str(args, "ledger_path")?;
+                let raw =
+                    fs::read_to_string(path).map_err(|e| format!("failed to read {path}: {e}"))?;
+                let ledger: TrackerLedgerFile = serde_json::from_str(&raw)
+                    .map_err(|e| format!("invalid tracker ledger {path}: {e}"))?;
+                ledger
+                    .into_opportunities()
+                    .map_err(|e| format!("invalid tracker ledger {path}: {e}"))?
+            }
+            None => self.store.list_opportunities().map_err(|e| e.to_string())?,
+        };
+        let zone = CampaignTimeZone::AmericaPhoenix;
+        let day = match args.get("day") {
+            Some(_) => {
+                CalendarDate::parse(required_str(args, "day")?).map_err(|e| e.to_string())?
+            }
+            None => zone.date_at(now_unix_secs()),
+        };
+        let report = reconcile_receipts(&opportunities, &messages, &day, zone);
+        serde_json::to_value(report).map_err(|e| e.to_string())
     }
 
     fn tool_get_interview_pack(&self, args: &Value) -> Result<Value, String> {
@@ -883,6 +928,12 @@ fn policy_violation_pause(tool: &'static str, violation: &PolicyViolation) -> Va
         "tool": tool,
         "message": violation.to_string()
     })
+}
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn required_str<'a>(args: &'a Value, field: &'static str) -> Result<&'a str, String> {

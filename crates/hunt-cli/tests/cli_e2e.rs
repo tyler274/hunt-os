@@ -5060,3 +5060,80 @@ fn fundraising_workspace_is_private_deduplicated_suppressible_and_never_sends() 
         }
     }
 }
+
+#[test]
+fn hunt_cli_receipt_report_reads_saved_gmail_json_without_writing() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hunt-comms/tests/fixtures");
+    let ledger = fixtures.join("receipt-ledger.json");
+    let gmail = fixtures.join("receipt-gmail-mcp.json");
+    let before = (
+        fs::read(&ledger).expect("ledger"),
+        fs::read(&gmail).expect("gmail"),
+    );
+
+    let out = hunt_bin()
+        .args(["receipt-report", "--ledger"])
+        .arg(&ledger)
+        .arg("--input-json")
+        .arg(&gmail)
+        .args([
+            "--account",
+            "candidate@example.test",
+            "--day",
+            "2026-12-15",
+            "--json",
+        ])
+        .output()
+        .expect("run hunt receipt-report");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("report json");
+    assert_eq!(report["campaign_day"], "2026-12-15");
+    assert_eq!(report["counts"]["records"], 2);
+    assert_eq!(report["counts"]["matched"], 1);
+    assert_eq!(
+        report["missing_receipt"][0]["opportunity_id"],
+        "globex-2002"
+    );
+    assert_eq!(
+        report["orphan_receipts"][0]["message_id"],
+        "gmail:candidate@example.test:msg-umbrella"
+    );
+    assert_eq!(
+        before,
+        (
+            fs::read(&ledger).expect("ledger"),
+            fs::read(&gmail).expect("gmail")
+        )
+    );
+
+    let text = hunt_bin()
+        .args(["receipt-report", "--ledger"])
+        .arg(&ledger)
+        .arg("--input-json")
+        .arg(&gmail)
+        .args(["--account", "candidate@example.test", "--day", "2026-12-15"])
+        .output()
+        .expect("run text report");
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains("missing_receipt=1 orphan_receipts=1"),
+        "{stdout}"
+    );
+
+    let not_gmail = hunt_bin()
+        .args(["receipt-report", "--ledger"])
+        .arg(&ledger)
+        .arg("--input-json")
+        .arg(fixtures.join("receipt-ledger.json"))
+        .args(["--account", "candidate@example.test"])
+        .output()
+        .expect("run bad input");
+    assert!(
+        !not_gmail.status.success(),
+        "a tracker ledger is not Gmail JSON"
+    );
+}

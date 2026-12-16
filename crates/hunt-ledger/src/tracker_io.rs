@@ -23,6 +23,16 @@ pub struct TrackerLedgerFile {
     pub applications: Vec<TrackerApplicationRow>,
 }
 
+impl TrackerLedgerFile {
+    /// Converts every row into a typed `Opportunity`, failing on the first invalid row.
+    pub fn into_opportunities(self) -> Result<Vec<Opportunity>, DomainError> {
+        self.applications
+            .into_iter()
+            .map(TrackerApplicationRow::into_opportunity)
+            .collect()
+    }
+}
+
 /// One application row in `job-search-tracker/data/applications.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -44,6 +44,7 @@ READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "get_fact_graph",
     "verify_resume_pdf",
     "list_inbox_events",
+    "reconcile_receipts",
     "get_interview_pack",
 )
 

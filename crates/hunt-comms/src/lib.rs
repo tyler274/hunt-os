@@ -1,11 +1,17 @@
 #![forbid(unsafe_code)]
 
 pub mod classifier;
+pub mod gmail;
 pub mod interview_prep;
+pub mod matching;
+#[cfg(feature = "store")]
 pub mod messaging;
+pub mod receipts;
+#[cfg(feature = "store")]
 pub mod reconciler;
 
 use hunt_domain::DomainError;
+#[cfg(feature = "store")]
 use hunt_store::StoreError;
 use thiserror::Error;
 
@@ -13,8 +19,19 @@ pub use classifier::{
     classify_inbound_message, extract_bare_email, is_self_sent_message, ClassifiedMessage,
     RawInboundMessage,
 };
+pub use gmail::{
+    format_utc_timestamp, gmail_dedupe_key, parse_gmail_messages, parse_timestamp_epoch,
+    GmailAccount, GmailParseError,
+};
 pub use interview_prep::{generate_interview_pack, render_interview_pack_markdown};
+pub use matching::{match_opportunity, MatchBasis, OpportunityMatch};
+#[cfg(feature = "store")]
 pub use messaging::{EnvSecretStore, ReplyDispatcher, ReplyRoute, ReplyTransport, SecretStore};
+pub use receipts::{
+    reconcile_receipts, AmbiguousReceipt, CountMatchedGroup, MatchedReceipt, ReceiptLedgerRecord,
+    ReceiptReport, ReceiptReportCounts, ReceiptSummary,
+};
+#[cfg(feature = "store")]
 pub use reconciler::{
     reconcile_inbound_message, reconcile_inbound_message_with_config, IgnoreReason,
     ReconcileConfig, ReconcileOutcome,
@@ -25,6 +42,7 @@ pub use reconciler::{
 pub enum CommsError {
     #[error("domain invariant error: {0}")]
     Domain(#[from] DomainError),
+    #[cfg(feature = "store")]
     #[error("store error: {0}")]
     Store(#[from] StoreError),
     #[error("draft contains ungrounded claims absent from FactGraph: {}", claims.join(", "))]
@@ -38,7 +56,7 @@ pub enum CommsError {
     Transport(String),
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "store"))]
 mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;

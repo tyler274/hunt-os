@@ -1,0 +1,45 @@
+[{
+  "threads": [{
+    "id": "thread-acme",
+    "messages": [{
+      "id": "msg-acme",
+      "threadId": "thread-acme",
+      "sender": "no-reply\u0040ashbyhq.com",
+      "addressDisplayNames": [
+        { "emailAddress": "no-reply\u0040ashbyhq.com", "displayName": "Acme Robotics Hiring Team" }
+      ],
+      "subject": "Thanks for applying to Acme Robotics",
+      "snippet": "We&#39;ve received your application",
+      "plaintextBody": "Thank you for applying to Acme Robotics. We have received your application for Rust Systems Engineer.",
+      "date": "2026-12-15T17:14:00Z"
+    }]
+  }, {
+    "id": "thread-umbrella",
+    "messages": [{
+      "id": "msg-umbrella",
+      "threadId": "thread-umbrella",
+      "sender": "no-reply\u0040ashbyhq.com",
+      "addressDisplayNames": [
+        { "emailAddress": "no-reply\u0040ashbyhq.com", "displayName": "Umbrella Hiring Team" }
+      ],
+      "subject": "Thanks for applying to Umbrella",
+      "snippet": "We have received your application",
+      "plaintextBody": "Thank you for applying to Umbrella. We have received your application.",
+      "date": "2026-12-15T20:00:00Z"
+    }]
+  }, {
+    "id": "thread-globex",
+    "messages": [{
+      "id": "msg-globex-next-day",
+      "threadId": "thread-globex",
+      "sender": "no-reply\u0040us.greenhouse-mail.io",
+      "addressDisplayNames": [
+        { "emailAddress": "no-reply\u0040us.greenhouse-mail.io", "displayName": "Globex" }
+      ],
+      "subject": "Thank you for applying to Globex",
+      "snippet": "We have received your application",
+      "plaintextBody": "Thank you for applying to Globex. We have received your application.",
+      "date": "2026-12-16T08:30:00Z"
+    }]
+  }]
+}]

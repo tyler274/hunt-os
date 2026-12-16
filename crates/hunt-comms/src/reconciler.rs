@@ -8,6 +8,8 @@ use hunt_domain::{
     slugify_company, ApplicationStatus, CompanySlug, EmailEventRecord, FactGraph, MessageDirection,
     Opportunity, OpportunityId, RecruiterMessage, RecruiterThread, ReplyApprovalState,
 };
+
+use crate::matching::{match_opportunity, OpportunityMatch};
 use hunt_store::SqliteStore;
 
 use crate::classifier::{
@@ -62,8 +64,9 @@ pub fn reconcile_inbound_message(
 }
 
 /// Closed-loop reconciliation:
-/// 1. Deduplicates strictly on `raw.message_id` (zero mutations on repeat ingestion).
-/// 2. Classifies the message and matches the owning `Opportunity` by Req ID or company/role.
+/// 1. Deduplicates on `raw.dedupe_aliases()` (zero mutations on repeat ingestion).
+/// 2. Classifies the message and matches the owning `Opportunity` by Req ID or company/role;
+///    a tie between candidates leaves the message unmatched.
 /// 3. Persists `EmailEventRecord` and transitions status while preserving original `applied_date`.
 /// 4. Creates/updates a `RecruiterThread` for recruiter & LinkedIn messages.
 /// 5. Automatically builds and persists a resume-bound `InterviewPack` when entering `Interview`.
@@ -73,7 +76,7 @@ pub fn reconcile_inbound_message_with_config(
     config: &ReconcileConfig,
 ) -> Result<ReconcileOutcome, CommsError> {
     let trimmed_msg_id = raw.message_id.trim();
-    if !trimmed_msg_id.is_empty() && store.has_email_message_id(trimmed_msg_id)? {
+    if store.has_any_email_message_id(&raw.dedupe_aliases())? {
         return Ok(ReconcileOutcome::DuplicateIgnored {
             message_id: trimmed_msg_id.to_owned(),
         });
@@ -95,7 +98,11 @@ pub fn reconcile_inbound_message_with_config(
     }
 
     let opportunities = store.list_opportunities()?;
-    let matched_opp = match_opportunity(&opportunities, &classified, raw);
+    // An ambiguous match records the event against the company but moves no opportunity.
+    let matched_opp = match match_opportunity(&opportunities, &classified, raw) {
+        OpportunityMatch::Unique { opportunity, .. } => Some(opportunity.clone()),
+        OpportunityMatch::Ambiguous { .. } | OpportunityMatch::NoMatch => None,
+    };
 
     let company_slug = match &matched_opp {
         Some(opp) => opp.company_slug.clone(),
@@ -209,74 +216,6 @@ pub fn reconcile_inbound_message_with_config(
         thread_id,
         interview_pack_generated,
     })
-}
-
-fn match_opportunity(
-    opportunities: &[Opportunity],
-    classified: &ClassifiedMessage,
-    raw: &RawInboundMessage,
-) -> Option<Opportunity> {
-    // 1. Exact Req ID match
-    if let Some(req_hint) = classified.req_id_hint.as_deref() {
-        if let Some(found) = opportunities
-            .iter()
-            .find(|opp| !opp.req_id.is_empty() && opp.req_id.eq_ignore_ascii_case(req_hint))
-        {
-            return Some(found.clone());
-        }
-    }
-
-    let combined_lower =
-        format!("{} {} {}", raw.subject, raw.snippet, raw.body_text).to_ascii_lowercase();
-
-    // 2. Company hint match (slug or company name), disambiguated by role tokens
-    let mut company_candidates: Vec<&Opportunity> = Vec::new();
-    if let Some(hint) = classified.company_hint.as_deref() {
-        let hint_slug = slugify_company(hint).ok();
-        let hint_lower = hint.to_ascii_lowercase();
-        for opp in opportunities {
-            let slug_match = hint_slug.as_ref().is_some_and(|s| s == &opp.company_slug);
-            let name_match = opp.company_name.to_ascii_lowercase().contains(&hint_lower)
-                || hint_lower.contains(&opp.company_name.to_ascii_lowercase());
-            if slug_match || name_match {
-                company_candidates.push(opp);
-            }
-        }
-    }
-
-    // 3. Fallback: scan all opportunities whose company name appears in subject/body
-    if company_candidates.is_empty() {
-        for opp in opportunities {
-            let cname = opp.company_name.to_ascii_lowercase();
-            if cname.len() >= 3 && combined_lower.contains(&cname) {
-                company_candidates.push(opp);
-            }
-        }
-    }
-
-    if company_candidates.len() == 1 {
-        return Some(company_candidates[0].clone());
-    }
-
-    if !company_candidates.is_empty() {
-        let mut best: Option<(&Opportunity, usize)> = None;
-        for opp in company_candidates {
-            let score = role_overlap_score(&opp.role, &combined_lower);
-            if best.is_none_or(|(_, best_score)| score > best_score) {
-                best = Some((opp, score));
-            }
-        }
-        return best.map(|(opp, _)| opp.clone());
-    }
-
-    None
-}
-
-fn role_overlap_score(role: &str, text_lower: &str) -> usize {
-    role.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|tok| tok.len() >= 3)
-        .filter(|tok| text_lower.contains(&tok.to_ascii_lowercase()))
-        .count()
 }
 
 fn resolve_company_slug(classified: &ClassifiedMessage) -> Result<CompanySlug, CommsError> {

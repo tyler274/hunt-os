@@ -260,7 +260,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     }));
     assert_eq!(ping["result"], json!({}));
 
-    // 2. tools/list returns all 24 Python-identifier tools
+    // 2. tools/list returns all 25 Python-identifier tools
     let list_resp = mcp.request(&json!({
         "jsonrpc": "2.0",
         "id": 3,
@@ -269,7 +269,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     let names: BTreeSet<&str> = tools
         .iter()
         .map(|t| t["name"].as_str().expect("tool name"))
@@ -291,6 +291,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
         "get_fact_graph",
         "verify_resume_pdf",
         "list_inbox_events",
+        "reconcile_receipts",
         "get_interview_pack",
         "upsert_opportunity",
         "compile_tailored_resume",
@@ -451,6 +452,36 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
 
     let (inbox, _) = mcp.call_tool(17, "list_inbox_events", json!({ "company_slug": "nvidia" }));
     assert_eq!(inbox["count"], json!(1));
+
+    // 8b. reconcile_receipts is read-only over a saved Gmail MCP export + tracker ledger
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hunt-comms/tests/fixtures");
+    let (receipts, receipts_err) = mcp.call_tool(
+        30,
+        "reconcile_receipts",
+        json!({
+            "account": "candidate@example.test",
+            "ledger_path": fixtures.join("receipt-ledger.json"),
+            "gmail_json_path": fixtures.join("receipt-gmail-mcp.json"),
+            "day": "2026-12-15"
+        }),
+    );
+    assert!(!receipts_err, "{receipts}");
+    assert_eq!(receipts["counts"]["matched"], json!(1));
+    assert_eq!(
+        receipts["missing_receipt"][0]["opportunity_id"],
+        json!("globex-2002")
+    );
+    assert_eq!(
+        receipts["orphan_receipts"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let (bad, bad_err) = mcp.call_tool(
+        31,
+        "reconcile_receipts",
+        json!({ "account": "candidate@example.test", "gmail_json": [{ "messages": [{ "id": "m1", "sender": "a@example.test", "subject": "s" }] }] }),
+    );
+    assert!(bad_err, "missing date must be a typed tool error: {bad}");
 
     // 9. send_outbound_message refuses Draft even when human_approved=true, succeeds when Approved
     let mut msg = RecruiterMessage {

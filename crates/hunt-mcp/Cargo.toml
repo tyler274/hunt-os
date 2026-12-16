@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 agent-board = { path = "../agent-board" }
 hunt-ats.workspace = true
+hunt-comms.workspace = true
 hunt-domain.workspace = true
 hunt-store.workspace = true
 serde.workspace = true

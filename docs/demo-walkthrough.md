@@ -76,6 +76,12 @@ cargo run -q -p hunt-cli -- verify-resume /path/to/resume.pdf
 # 3. Closed-loop Gmail & LinkedIn email-reply bridge reconciliation (offline fixture or live CLI)
 cargo run -q -p hunt-cli -- sync-gmail --db /tmp/hunt.db --input-json fixture.json --dry-run
 
+# 3b. Read-only receipt report: which of today's applications have an ATS receipt email
+cargo run -q -p hunt-cli -- receipt-report \
+  --ledger crates/hunt-comms/tests/fixtures/receipt-ledger.json \
+  --input-json crates/hunt-comms/tests/fixtures/receipt-gmail-mcp.json \
+  --account candidate@example.test --day 2026-12-15
+
 # 4. Self-contained static GitHub Pages + WebCrypto encrypted vault export
 cargo run -q -p hunt-cli -- demo --ui-dir apps/ui/static --export-only /tmp/hunt-demo-pages
 ```

@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-15T23:00:00Z",
+  "dailyGoal": 100,
+  "campaignName": "Synthetic Receipt Campaign",
+  "applications": [
+    {
+      "id": "acme-robotics-1001",
+      "company": "Acme Robotics",
+      "role": "Rust Systems Engineer",
+      "reqId": "1001",
+      "ats": "Ashby",
+      "track": "Rust & Systems",
+      "location": "Remote",
+      "remoteEligible": true,
+      "compensation": "",
+      "resume": "resume-rust.pdf",
+      "url": "https://jobs.example.test/acme/1001",
+      "wave": "Synthetic",
+      "status": "submitted",
+      "appliedDate": "2026-12-15",
+      "submittedVia": "agent_auto",
+      "notes": ""
+    },
+    {
+      "id": "globex-2002",
+      "company": "Globex",
+      "role": "Compiler Engineer",
+      "reqId": "2002",
+      "ats": "Greenhouse",
+      "track": "Rust & Systems",
+      "location": "Remote",
+      "remoteEligible": true,
+      "compensation": "",
+      "resume": "resume-rust.pdf",
+      "url": "https://jobs.example.test/globex/2002",
+      "wave": "Synthetic",
+      "status": "submitted",
+      "appliedDate": "2026-12-15",
+      "submittedVia": "agent_auto",
+      "notes": ""
+    },
+    {
+      "id": "initech-3003",
+      "company": "Initech",
+      "role": "Platform Engineer",
+      "reqId": "3003",
+      "ats": "Greenhouse",
+      "track": "Rust & Systems",
+      "location": "Remote",
+      "remoteEligible": true,
+      "compensation": "",
+      "resume": "resume-rust.pdf",
+      "url": "https://jobs.example.test/initech/3003",
+      "wave": "Synthetic",
+      "status": "queued",
+      "appliedDate": null,
+      "submittedVia": "pending",
+      "notes": ""
+    }
+  ]
+}

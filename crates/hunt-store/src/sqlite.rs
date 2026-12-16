@@ -1337,6 +1337,25 @@ impl SqliteStore {
         Ok(exists.is_some())
     }
 
+    /// Returns `true` if an inbound email was already ingested under any of `message_ids`
+    /// (its canonical key or a legacy alias).
+    pub fn has_any_email_message_id(&self, message_ids: &[String]) -> Result<bool, StoreError> {
+        let ids: Vec<&str> = message_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let exists = self.run(
+            email_event::Entity::find()
+                .filter(email_event::Column::MessageId.is_in(ids))
+                .one(&self.db),
+        )?;
+        Ok(exists.is_some())
+    }
+
     /// Persists an inbound email reconciliation event deduplicated by `message_id`.
     /// Returns `Ok(None)` without mutating the database when `message_id` was already ingested.
     pub fn record_email_event_dedup(

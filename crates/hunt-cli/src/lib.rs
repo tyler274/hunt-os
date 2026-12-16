@@ -3,6 +3,7 @@
 mod board;
 pub mod demo;
 mod prep_guide;
+pub mod receipt_report;
 pub mod server;
 pub mod studio;
 pub mod sync_gmail;
@@ -37,6 +38,7 @@ pub use demo::{
     DemoOptions, DemoSeedSummary, DEMO_CAP_COMPANY, DEMO_INTERVIEW_OPP_ID,
     DEMO_RECRUITER_LOCK_COMPANY, DEMO_VAULT_PASSPHRASE,
 };
+pub use receipt_report::{run_receipt_report, ReceiptReportOptions};
 pub use server::{
     serve_blocking, start_local_server, DemoServerInfo, LocalServerConfig, LocalServerHandle,
     DEFAULT_SERVE_PORT,
@@ -66,6 +68,16 @@ pub enum CliError {
         #[source]
         source: std::io::Error,
     },
+    #[error("Gmail JSON: {0}")]
+    Gmail(#[from] hunt_comms::GmailParseError),
+    #[error("invalid tracker ledger {path}: {source}")]
+    ReceiptLedger {
+        path: PathBuf,
+        #[source]
+        source: StoreError,
+    },
+    #[error("failed to encode receipt report JSON: {0}")]
+    EncodeReceiptReport(#[source] serde_json::Error),
     #[error("domain validation error: {0}")]
     Domain(#[from] DomainError),
     #[error("store error: {0}")]
@@ -158,6 +170,7 @@ pub enum Command {
         opportunity: OpportunityId,
     },
     SyncGmail(SyncGmailOptions),
+    ReceiptReport(ReceiptReportOptions),
     Serve(LocalServerConfig),
     Demo(DemoOptions),
     Migrate {
@@ -216,6 +229,7 @@ pub fn usage_text() -> &'static str {
   hunt threads --db <db_path>
   hunt prep --db <db_path> --opportunity <id>
   hunt sync-gmail --db <db_path> [--account <acct>]... [--query <q>] [--dry-run] [--input-json <fixture_path>]
+  hunt receipt-report --ledger <applications.json> --input-json <gmail.json> --account <acct> [--day <YYYY-MM-DD>] [--json]
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
@@ -284,6 +298,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "threads" => parse_threads(rest),
         "prep" => parse_prep(rest),
         "sync-gmail" => parse_sync_gmail(rest),
+        "receipt-report" => receipt_report::parse_receipt_report(rest),
         "serve" => parse_serve(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
@@ -795,7 +810,7 @@ fn parse_prep(args: &[String]) -> Result<Command, CliError> {
 
 fn parse_sync_gmail(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
-    let mut accounts: Vec<String> = Vec::new();
+    let mut accounts = Vec::new();
     let mut query = DEFAULT_GMAIL_QUERY.to_owned();
     let mut dry_run = false;
     let mut input_json: Option<PathBuf> = None;
@@ -806,11 +821,8 @@ fn parse_sync_gmail(args: &[String]) -> Result<Command, CliError> {
             "--db" => db_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--db")?)),
             "--account" => {
                 let raw = next_flag_value(args, &mut i, "--account")?;
-                for acct in raw.split(',') {
-                    let trimmed = acct.trim();
-                    if !trimmed.is_empty() {
-                        accounts.push(trimmed.to_owned());
-                    }
+                for acct in raw.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+                    accounts.push(hunt_comms::GmailAccount::parse(acct)?);
                 }
             }
             "--query" => query = next_flag_value(args, &mut i, "--query")?,
@@ -1373,6 +1385,7 @@ pub fn execute_with_transport(
             let summary = run_sync_gmail(&opts)?;
             Ok(CommandOutcome::Ok(summary.format_line()))
         }
+        Command::ReceiptReport(opts) => Ok(CommandOutcome::Ok(run_receipt_report(&opts)?)),
         Command::Serve(config) => {
             serve_blocking(config)?;
             Ok(CommandOutcome::Ok("HUNT SERVE: stopped".to_owned()))
