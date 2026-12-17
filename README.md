@@ -19,6 +19,7 @@ HuntOS is a local-first, cross-platform operating system for high-velocity techn
 - **Native multi-ATS engine & 1-page PDF gate (`hunt-ats`)**: Typed connectors for public ATS endpoints alongside automated 1-page US Letter resume compilation and clean `pdftotext` verification.
 - **Closed-loop communications (`hunt-comms`)**: Local email receipt/2FA reconciliation and approval-gated recruiter messaging (`ReplyApprovalState`).
 - **Typed MCP tool boundary (`hunt-mcp`)**: Exposes domain, store, comms, and ATS operations over stdio MCP so agent harnesses operate strictly through validated contracts.
+- **Work Style Assessment trainer**: Original forced-choice practice items with polarity-aware scoring, a consistency and transitivity audit, role-fit coaching and a dashboard view, all computed in `hunt-domain` and kept in local storage.
 - **CLI, demo & static publisher (`hunt-cli`)**: Local server, interactive demo mode, GitHub Pages zero-PII publisher, and encrypted vault tooling.
 - **Antigravity SDK orchestrator (`orchestrator/`)**: Python sidecar built on `google-antigravity` supporting hosted Gemini (AI Studio / Vertex AI), on-device LiteRT (`LiteRTAgentConfig`), and local OpenAI-compatible servers (`LocalOpenAIAgentConfig`) with deny-by-default safety policies.
 - **Single cross-platform UI (`apps/ui`, `apps/tauri`)**: Leptos + Tauri v2 frontend targeting Desktop (Linux/macOS/Windows), static WebAssembly (GitHub Pages), and Mobile (iOS/Android).
@@ -109,4 +110,5 @@ hunt resume compile draft.tex draft.pdf
 - [Brand System & Asset Guide](assets/brand/README.md)
 - [Architecture Specification](docs/architecture.md)
 - [Competitive Analysis](docs/competitive-analysis.md)
+- [Work Style Assessment Simulator](docs/work-style-assessment.md)
 - [VC Pitch Deck (Markdown)](docs/vc-pitch/pitch-deck.md) · [Interactive HTML/SVG Deck](docs/vc-pitch/index.html) · [Seed Investment Memo](docs/vc-pitch/memo.md)
