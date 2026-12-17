@@ -24,6 +24,7 @@
     'threads',
     'prep',
     'practice',
+    'workstyle',
     'swarm',
     'fundraising',
     'browser',
@@ -44,6 +45,7 @@
     resumes: 'Candidate Kit / Resumes',
     prep: 'Candidate Kit / Interview Prep',
     practice: 'Candidate Kit / Practice Lab',
+    workstyle: 'Candidate Kit / Work Style Assessment',
     fundraising: 'Workspace / Fundraising',
     browser: 'Workspace / Browser',
     vault: 'Workspace / Vault & Sync',
@@ -6812,6 +6814,7 @@
     const [isLive] = await Promise.all([probeLocalLiveApi(), rustEngineReady]);
     if (isLive) {
       await loadLocalLiveData();
+      if (state.activeTab === 'workstyle') wsaLoadHistory();
       return;
     }
 
@@ -9148,6 +9151,9 @@
     if (nextTab === 'vault' && state.mode === 'local_live') {
       ensureLiveVaultEnvelopeLoaded();
     }
+    if (nextTab === 'workstyle') {
+      wsaActivate();
+    }
     if (nextTab === 'fundraising') {
       if (state.mode === 'local_live') fetchFundraising();
       else renderFundraisingView();
@@ -10874,6 +10880,632 @@
     document.addEventListener('scroll', scheduleBrowserViewport, true);
   }
 
+  // --- Work Style Assessment -----------------------------------------------
+  // Session generation, per-answer coaching, scoring, the consistency audit and role fit all run
+  // in `hunt_domain::assessment` through the hunt-wasm `wsa*Json` exports. This view renders that
+  // JSON and holds only the in-progress answers; `hunt serve` stores finished sessions.
+  const WSA_CHOICES = ['most_like_left', 'more_like_left', 'more_like_right', 'most_like_right'];
+  const WSA_SVG_NS = 'http://www.w3.org/2000/svg';
+  const wsa = {
+    guide: null,
+    session: null, // { plan, items, mode, role, answers: (string|null)[], index }
+    report: null,
+    latestScores: null,
+  };
+
+  function wsaEngine() {
+    const mod = rustEngine.status === 'active' ? rustEngine.module : null;
+    return mod && typeof mod.wsaGuideJson === 'function' ? mod : null;
+  }
+
+  function wsaShowError(message) {
+    const el = $('wsa-error');
+    el.textContent = message || '';
+    el.classList.toggle('hidden', !message);
+  }
+
+  function wsaCall(fn) {
+    try {
+      return fn();
+    } catch (err) {
+      wsaShowError(err?.message || String(err));
+      return null;
+    }
+  }
+
+  function wsaTraitLabel(id) {
+    return wsa.guide?.traits.find((t) => t.id === id)?.label || id;
+  }
+
+  function wsaPrincipleLabel(id) {
+    return wsa.guide?.principles.find((p) => p.id === id)?.label || id;
+  }
+
+  function wsaNewSeed() {
+    return String(Math.floor(Date.now() / 1000));
+  }
+
+  async function wsaActivate() {
+    await rustEngineReady;
+    const mod = wsaEngine();
+    if (!mod) {
+      $('wsa-engine-pill').textContent = 'Rust engine unavailable';
+      $('wsa-start-btn').disabled = true;
+      wsaShowError(
+        `The Work Style Assessment runs in the Rust WASM engine, which is not available (${rustEngine.reason || 'missing wsa exports'}). Rebuild it with scripts/build-wasm.sh.`
+      );
+      return;
+    }
+    $('wsa-engine-pill').textContent = `Rust engine v${rustEngine.version}`;
+    if (!wsa.guide) {
+      const guide = wsaCall(() => JSON.parse(mod.wsaGuideJson()));
+      if (!guide) return;
+      wsa.guide = guide;
+      wsaRenderSetup();
+      wsaRenderGuide();
+    }
+    wsaLoadHistory();
+  }
+
+  function wsaRenderSetup() {
+    const g = wsa.guide;
+    const presetSel = $('wsa-preset');
+    presetSel.replaceChildren(
+      ...g.presets.map((p) => {
+        const opt = createEl('option', '', `${p.label} (${p.items} items)`);
+        opt.value = p.id;
+        return opt;
+      })
+    );
+    const roleSel = $('wsa-role');
+    roleSel.replaceChildren(
+      ...g.roles.map((r) => {
+        const opt = createEl('option', '', r.label);
+        opt.value = r.id;
+        return opt;
+      })
+    );
+    $('wsa-seed').value = wsaNewSeed();
+    const c = g.corpus;
+    $('wsa-corpus-stats').textContent =
+      `${c.items} original items · ${c.statements} statements · ${c.trait_pairs_covered} trait pairs, each repeated with flipped sides`;
+    $('wsa-start-btn').disabled = false;
+    wsaRefreshWeakOption();
+  }
+
+  function wsaRefreshWeakOption() {
+    const opt = [...$('wsa-preset').options].find((o) => o.value === 'weak_trait_focus');
+    const ready = Array.isArray(wsa.latestScores) && wsa.latestScores.length > 0;
+    if (opt) opt.disabled = !ready;
+    if (!ready && $('wsa-preset').value === 'weak_trait_focus') $('wsa-preset').value = 'quick_drill';
+    const hint = $('wsa-weak-hint');
+    hint.textContent = ready
+      ? 'Weak-Trait Focus targets the lowest traits from your most recent completed session.'
+      : 'Weak-Trait Focus unlocks after you complete a session.';
+    hint.classList.remove('hidden');
+  }
+
+  function wsaRenderGuide() {
+    const g = wsa.guide;
+    $('wsa-guide-provenance').textContent = g.provenance.statement;
+    $('wsa-guide-lp-link').href = g.provenance.leadership_principles_url;
+    $('wsa-guide-citation').textContent = g.provenance.methodology_citation;
+    const kinds = $('wsa-guide-kinds');
+    kinds.replaceChildren();
+    for (const k of g.pair_kinds) {
+      kinds.append(createEl('dt', '', k.label), createEl('dd', '', k.explanation));
+    }
+    const traits = $('wsa-guide-traits');
+    traits.replaceChildren();
+    for (const t of g.traits) {
+      const dd = createEl('dd', '', t.description);
+      dd.append(
+        createEl('span', 'wsa-guide-lps', `Leadership Principles: ${t.principles.map(wsaPrincipleLabel).join(', ')}`)
+      );
+      traits.append(createEl('dt', '', t.label), dd);
+    }
+  }
+
+  function wsaOpenGuide() {
+    $('wsa-guide-backdrop').classList.remove('hidden');
+    $('wsa-guide-drawer').classList.remove('hidden');
+    $('wsa-guide-btn').setAttribute('aria-expanded', 'true');
+    $('wsa-guide-close').focus();
+  }
+
+  function wsaCloseGuide() {
+    if ($('wsa-guide-drawer').classList.contains('hidden')) return;
+    $('wsa-guide-backdrop').classList.add('hidden');
+    $('wsa-guide-drawer').classList.add('hidden');
+    $('wsa-guide-btn').setAttribute('aria-expanded', 'false');
+    $('wsa-guide-btn').focus();
+  }
+
+  function wsaShowStage(stage) {
+    $('wsa-setup').classList.toggle('hidden', stage !== 'setup');
+    $('wsa-runner').classList.toggle('hidden', stage !== 'runner');
+    $('wsa-results').classList.toggle('hidden', stage !== 'results');
+  }
+
+  function wsaStart() {
+    const mod = wsaEngine();
+    if (!mod) return;
+    const preset = $('wsa-preset').value;
+    const mode = document.querySelector('input[name="wsa-mode"]:checked')?.value || 'exam_simulation';
+    const prior = preset === 'weak_trait_focus' && wsa.latestScores ? JSON.stringify(wsa.latestScores) : '[]';
+    const started = wsaCall(() =>
+      JSON.parse(mod.wsaStartSessionJson(preset, mode, $('wsa-seed').value.trim(), '[]', prior))
+    );
+    if (!started) return;
+    wsaShowError('');
+    wsa.session = {
+      plan: started.plan,
+      items: started.items,
+      mode,
+      role: $('wsa-role').value,
+      answers: started.items.map(() => null),
+      index: 0,
+    };
+    wsa.report = null;
+    $('wsa-mode-label').textContent = mode === 'training' ? 'Training / Coach' : 'Exam Simulation';
+    wsaShowStage('runner');
+    wsaRenderQuestion();
+    document.querySelector('input[name="wsa-choice"]')?.focus();
+  }
+
+  function wsaResponses(count) {
+    const s = wsa.session;
+    return s.items.slice(0, count).map((item, i) => ({ item_id: item.id, choice: s.answers[i] }));
+  }
+
+  function wsaRenderQuestion() {
+    const s = wsa.session;
+    const item = s.items[s.index];
+    const total = s.items.length;
+    const answered = s.answers.filter(Boolean).length;
+    $('wsa-progress-label').textContent = `Question ${s.index + 1} of ${total}`;
+    const bar = $('wsa-progress-bar');
+    bar.setAttribute('aria-valuemax', String(total));
+    bar.setAttribute('aria-valuenow', String(answered));
+    bar.setAttribute('aria-valuetext', `${answered} of ${total} answered`);
+    $('wsa-progress-fill').style.width = `${(answered / total) * 100}%`;
+    $('wsa-left-text').textContent = item.left.text;
+    $('wsa-right-text').textContent = item.right.text;
+    document.querySelectorAll('input[name="wsa-choice"]').forEach((input) => {
+      input.checked = input.value === s.answers[s.index];
+    });
+    $('wsa-back-btn').disabled = s.index === 0;
+    $('wsa-next-btn').disabled = !s.answers[s.index];
+    $('wsa-next-btn').textContent = s.index === total - 1 ? 'Finish' : 'Next';
+    wsaRenderCoach();
+  }
+
+  function wsaChoose(choice) {
+    const s = wsa.session;
+    if (!s || !WSA_CHOICES.includes(choice)) return;
+    s.answers[s.index] = choice;
+    wsaRenderQuestion();
+  }
+
+  function wsaNext() {
+    const s = wsa.session;
+    if (!s || !s.answers[s.index]) return;
+    if (s.index < s.items.length - 1) {
+      s.index += 1;
+      wsaRenderQuestion();
+    } else {
+      wsaFinish();
+    }
+  }
+
+  function wsaBack() {
+    const s = wsa.session;
+    if (!s || s.index === 0) return;
+    s.index -= 1;
+    wsaRenderQuestion();
+  }
+
+  function wsaRenderCoach() {
+    const s = wsa.session;
+    const box = $('wsa-coach');
+    const body = $('wsa-coach-body');
+    body.replaceChildren();
+    if (s.mode !== 'training' || !s.answers[s.index]) {
+      box.classList.add('hidden');
+      return;
+    }
+    const fb = wsaCall(() =>
+      JSON.parse(wsaEngine().wsaFeedbackJson(JSON.stringify(wsaResponses(s.index + 1)), s.index))
+    );
+    if (!fb) return;
+    body.append(wsaFeedbackView(fb));
+    box.classList.remove('hidden');
+  }
+
+  function wsaSideView(side, which) {
+    const card = createEl('div', `wsa-side${side.chosen ? ' is-chosen' : ''}`);
+    const head = createEl('div', 'wsa-side-head');
+    head.append(
+      createEl('span', 'wsa-side-label', which),
+      createEl('span', `chip wsa-polarity wsa-polarity-${side.polarity}`, side.polarity_label),
+      createEl('span', `wsa-delta tabular${side.delta < 0 ? ' is-neg' : ''}`, `${side.delta > 0 ? '+' : ''}${side.delta}`)
+    );
+    card.append(head, createEl('p', 'wsa-side-text', side.text), createEl('p', 'wsa-side-trait', side.trait_label));
+    return card;
+  }
+
+  function wsaFeedbackView(fb) {
+    const wrap = createEl('div', 'wsa-feedback');
+    const head = createEl('div', 'wsa-feedback-head');
+    head.append(
+      createEl('span', 'chip', `Q${fb.position} · ${fb.pair_kind_label}`),
+      createEl('span', 'wsa-feedback-choice', `You chose: ${fb.choice_label}`)
+    );
+    const sides = createEl('div', 'wsa-sides');
+    sides.append(wsaSideView(fb.left, 'Left'), wsaSideView(fb.right, 'Right'));
+    wrap.append(head, sides);
+
+    const why = createEl('div', 'wsa-feedback-section');
+    why.append(
+      createEl('h4', '', 'More vs Most for this pair'),
+      createEl('p', '', fb.strength_note),
+      createEl('p', 'card-desc', fb.pair_kind_explanation)
+    );
+    wrap.append(why);
+
+    const conflicts = createEl('div', 'wsa-feedback-section');
+    conflicts.append(createEl('h4', '', 'Consistency with earlier answers'));
+    if (fb.conflicts.length === 0) {
+      conflicts.append(createEl('p', 'wsa-ok', 'No conflict with earlier answers on this trait pair.'));
+    } else {
+      for (const c of fb.conflicts) conflicts.append(createEl('p', 'wsa-warn', c.explanation));
+    }
+    if (fb.negative_most_warning) conflicts.append(createEl('p', 'wsa-warn', fb.negative_most_warning));
+    wrap.append(conflicts);
+
+    const rationale = createEl('div', 'wsa-feedback-section');
+    rationale.append(
+      createEl('h4', '', 'Why this pair'),
+      createEl('p', '', fb.rationale),
+      createEl('p', 'wsa-tip', `Tip: ${fb.coaching_tip}`)
+    );
+    wrap.append(rationale);
+
+    const lps = createEl('div', 'wsa-feedback-section');
+    lps.append(createEl('h4', '', 'Related Leadership Principles'));
+    const list = createEl('ul', 'wsa-lp-notes');
+    for (const p of fb.principles) {
+      const li = createEl('li');
+      li.append(createEl('strong', '', p.label), document.createTextNode(` — ${p.summary}`));
+      list.append(li);
+    }
+    lps.append(list);
+    wrap.append(lps);
+    return wrap;
+  }
+
+  function wsaFinish() {
+    const s = wsa.session;
+    const report = wsaCall(() =>
+      JSON.parse(wsaEngine().wsaReportJson(JSON.stringify(wsaResponses(s.items.length)), s.role))
+    );
+    if (!report) return;
+    wsa.report = report;
+    wsa.latestScores = report.traits;
+    wsaShowStage('results');
+    wsaRenderResults();
+    wsaSaveSession();
+    $('wsa-results').scrollIntoView({ block: 'start' });
+  }
+
+  function wsaPositionOf(itemId) {
+    const idx = wsa.session.items.findIndex((it) => it.id === itemId);
+    return idx < 0 ? null : idx;
+  }
+
+  function wsaRenderResults() {
+    const r = wsa.report;
+    $('wsa-kpi-consistency').textContent = `${r.consistency.score}/100`;
+    $('wsa-kpi-fit').textContent = `${r.role_fit.fit}/100`;
+    $('wsa-kpi-answered').textContent = String(r.answered);
+    wsaRenderTraitBars(r);
+    wsaRenderRadar(r);
+
+    const lpList = $('wsa-lp-list');
+    lpList.replaceChildren();
+    for (const lp of [...r.principles].sort((a, b) => b.score - a.score)) {
+      const li = createEl('li', 'wsa-lp-row');
+      const head = createEl('div', 'wsa-lp-head');
+      head.append(createEl('span', 'wsa-lp-name', lp.label), createEl('span', 'tabular', String(lp.score)));
+      const track = createEl('div', 'wsa-mini-track');
+      const fill = createEl('div', 'wsa-mini-fill');
+      fill.style.width = `${lp.score}%`;
+      track.append(fill);
+      li.append(head, track, createEl('p', 'card-desc', lp.summary));
+      lpList.append(li);
+    }
+
+    $('wsa-audit-summary').textContent = r.consistency.summary;
+    const audit = $('wsa-audit-list');
+    audit.replaceChildren();
+    if (r.consistency.findings.length === 0) {
+      audit.append(createEl('li', 'wsa-ok', 'No reversals, cycles or negative "Most like me" answers.'));
+    }
+    for (const f of r.consistency.findings) audit.append(wsaFindingView(f));
+
+    const fit = r.role_fit;
+    $('wsa-role-summary').textContent =
+      `${fit.label}: ${fit.within} of ${fit.measured} measured traits fall inside the target band (fit ${fit.fit}/100).`;
+    const recs = $('wsa-role-recs');
+    recs.replaceChildren();
+    if (fit.recommendations.length === 0) {
+      recs.append(createEl('li', 'wsa-ok', 'Every measured trait is inside the target band.'));
+    }
+    for (const rec of fit.recommendations) {
+      const li = createEl('li', `wsa-rec wsa-rec-${rec.priority}`);
+      const head = createEl('div', 'wsa-rec-head');
+      head.append(createEl('span', 'chip', rec.priority), createEl('strong', '', rec.title));
+      li.append(head, createEl('p', '', rec.detail));
+      recs.append(li);
+    }
+
+    const debrief = $('wsa-debrief-list');
+    debrief.replaceChildren();
+    r.debrief.forEach((fb, i) => {
+      const li = createEl('li');
+      const btn = createEl('button', `wsa-debrief-btn${fb.conflicts.length || fb.negative_most_warning ? ' has-flag' : ''}`);
+      btn.type = 'button';
+      btn.dataset.position = String(i);
+      btn.append(
+        createEl('span', 'tabular', `Q${fb.position}`),
+        createEl('span', 'wsa-debrief-kind', fb.pair_kind_label),
+        createEl('span', 'wsa-debrief-choice', fb.choice_label)
+      );
+      if (fb.conflicts.length || fb.negative_most_warning) btn.append(createEl('span', 'wsa-flag', 'flagged'));
+      li.append(btn);
+      debrief.append(li);
+    });
+    $('wsa-debrief-detail').classList.add('hidden');
+    $('wsa-provenance').textContent = `${r.provenance.statement} Methodology: ${r.provenance.methodology_citation}`;
+  }
+
+  function wsaCiteButton(position) {
+    const btn = createEl('button', 'wsa-cite', `Q${position + 1}`);
+    btn.type = 'button';
+    btn.dataset.position = String(position);
+    return btn;
+  }
+
+  function wsaFindingView(f) {
+    const KIND = {
+      direct_reversal: 'Direct reversal',
+      transitivity_cycle: 'Transitivity cycle',
+      negative_most_like_me: 'Negative "Most like me"',
+    };
+    const li = createEl('li', `wsa-finding wsa-finding-${f.severity || 'major'}`);
+    const head = createEl('div', 'wsa-finding-head');
+    head.append(createEl('strong', '', KIND[f.kind] || f.kind));
+    if (f.severity) head.append(createEl('span', 'chip', f.severity));
+    li.append(head, createEl('p', '', f.explanation));
+    const positions = [];
+    if (f.kind === 'direct_reversal') positions.push(f.earlier.position - 1, f.later.position - 1);
+    else if (f.kind === 'negative_most_like_me') positions.push(f.citation.position - 1);
+    else if (f.kind === 'transitivity_cycle') {
+      for (const edge of f.edges) for (const id of edge.items) positions.push(wsaPositionOf(id));
+    }
+    const unique = [...new Set(positions.filter((p) => p !== null && p >= 0))].sort((a, b) => a - b);
+    if (unique.length) {
+      const cites = createEl('div', 'wsa-cites');
+      cites.append(createEl('span', 'card-desc', 'Review: '), ...unique.map(wsaCiteButton));
+      li.append(cites);
+    }
+    return li;
+  }
+
+  function wsaShowDebrief(index) {
+    const fb = wsa.report?.debrief[index];
+    if (!fb) return;
+    const detail = $('wsa-debrief-detail');
+    detail.replaceChildren(wsaFeedbackView(fb));
+    detail.classList.remove('hidden');
+    document.querySelectorAll('.wsa-debrief-btn').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.position === String(index));
+    });
+    detail.scrollIntoView({ block: 'nearest' });
+  }
+
+  function wsaRenderTraitBars(r) {
+    const bars = $('wsa-trait-bars');
+    bars.replaceChildren();
+    const gaps = new Map(r.role_fit.gaps.map((g) => [g.trait_id, g]));
+    for (const t of r.traits) {
+      const gap = gaps.get(t.trait_id);
+      const row = createEl('div', 'wsa-bar-row');
+      const head = createEl('div', 'wsa-bar-head');
+      head.append(createEl('span', '', t.label), createEl('span', 'tabular', t.appearances ? String(t.score) : '—'));
+      const track = createEl('div', 'wsa-bar-track');
+      if (gap) {
+        const band = createEl('div', 'wsa-bar-band');
+        band.style.left = `${gap.band.min}%`;
+        band.style.width = `${gap.band.max - gap.band.min}%`;
+        band.title = `Target ${gap.band.min}–${gap.band.max}`;
+        track.append(band);
+      }
+      const fill = createEl('div', `wsa-bar-fill wsa-status-${gap ? gap.status : 'unmeasured'}`);
+      fill.style.width = `${t.score}%`;
+      track.append(fill);
+      const meta = gap
+        ? `${gap.status === 'within' ? 'Within' : gap.status === 'below' ? 'Below' : gap.status === 'above' ? 'Above' : 'Not measured'} target ${gap.band.min}–${gap.band.max} · ${t.appearances} items`
+        : `${t.appearances} items`;
+      row.append(head, track, createEl('span', 'wsa-bar-meta card-desc', meta));
+      bars.append(row);
+    }
+  }
+
+  function wsaSvg(tag, attrs) {
+    const node = document.createElementNS(WSA_SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, String(v));
+    return node;
+  }
+
+  function wsaRenderRadar(r) {
+    const size = 320;
+    const c = size / 2;
+    const radius = 110;
+    const n = r.traits.length;
+    const point = (i, value) => {
+      const angle = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      const d = (radius * value) / 100;
+      return [c + d * Math.cos(angle), c + d * Math.sin(angle)];
+    };
+    const svg = wsaSvg('svg', {
+      viewBox: `0 0 ${size} ${size}`,
+      role: 'img',
+      'aria-label': `Trait radar: ${r.traits.map((t) => `${t.label} ${t.score}`).join(', ')}`,
+      class: 'wsa-radar-svg',
+    });
+    for (const ring of [25, 50, 75, 100]) {
+      const pts = r.traits.map((_, i) => point(i, ring).join(',')).join(' ');
+      svg.append(wsaSvg('polygon', { points: pts, class: 'wsa-radar-ring' }));
+    }
+    const gaps = new Map(r.role_fit.gaps.map((g) => [g.trait_id, g]));
+    const bandPts = r.traits.map((t, i) => point(i, gaps.get(t.trait_id)?.band.min ?? 0).join(',')).join(' ');
+    svg.append(wsaSvg('polygon', { points: bandPts, class: 'wsa-radar-band' }));
+    r.traits.forEach((t, i) => {
+      const [x, y] = point(i, 100);
+      svg.append(wsaSvg('line', { x1: c, y1: c, x2: x, y2: y, class: 'wsa-radar-axis' }));
+      const [lx, ly] = point(i, 124);
+      const label = wsaSvg('text', {
+        x: lx,
+        y: ly,
+        'text-anchor': Math.abs(lx - c) < 8 ? 'middle' : lx > c ? 'start' : 'end',
+        'dominant-baseline': 'middle',
+        class: 'wsa-radar-label',
+      });
+      label.textContent = t.label.split(' ')[0];
+      svg.append(label);
+    });
+    const pts = r.traits.map((t, i) => point(i, t.score).join(',')).join(' ');
+    svg.append(wsaSvg('polygon', { points: pts, class: 'wsa-radar-score' }));
+    const legend = createEl('p', 'card-desc', 'Filled shape: your scores. Dashed outline: role band minimum.');
+    $('wsa-radar').replaceChildren(svg, legend);
+  }
+
+  async function wsaSaveSession() {
+    const status = $('wsa-save-status');
+    if (state.mode !== 'local_live') {
+      status.textContent = 'Not saved: start hunt serve to track progress in local SQLite.';
+      return;
+    }
+    const s = wsa.session;
+    status.textContent = 'Saving to local SQLite…';
+    try {
+      const resp = await fetch('/api/work-style/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: s.plan, role: s.role, responses: wsaResponses(s.items.length) }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+      status.textContent = `Saved locally as ${body.session.id}.`;
+      wsaLoadHistory();
+    } catch (err) {
+      status.textContent = `Save failed: ${err.message || err}`;
+    }
+  }
+
+  async function wsaLoadHistory() {
+    const note = $('wsa-history-note');
+    const list = $('wsa-history-list');
+    if (state.mode !== 'local_live') {
+      note.textContent = 'Progress history is stored by hunt serve in local SQLite. In this static view, results stay in this tab.';
+      list.replaceChildren();
+      return;
+    }
+    try {
+      const resp = await fetch('/api/work-style/sessions?limit=10', { cache: 'no-cache' });
+      const body = await resp.json();
+      if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+      if (Array.isArray(body.latest_trait_scores) && body.latest_trait_scores.length) {
+        wsa.latestScores = body.latest_trait_scores;
+      }
+      wsaRefreshWeakOption();
+      note.textContent = body.sessions.length
+        ? 'Most recent sessions, stored only in your local database.'
+        : 'No saved sessions yet. Completed sessions are stored only in your local database.';
+      list.replaceChildren(
+        ...body.sessions.map((s) => {
+          const li = createEl('li', 'wsa-history-row');
+          li.append(
+            createEl('span', 'tabular', (s.completed_at || s.created_at || '').slice(0, 16).replace('T', ' ')),
+            createEl('span', '', `${s.preset.replace(/_/g, ' ')} · ${s.mode === 'training' ? 'training' : 'exam'}`),
+            createEl('span', 'tabular', `${s.answered}/${s.total} answered`),
+            createEl('span', 'tabular', s.consistency_score == null ? 'in progress' : `consistency ${s.consistency_score}`),
+            createEl('span', 'tabular', s.role_fit_score == null ? '' : `fit ${s.role_fit_score}`)
+          );
+          return li;
+        })
+      );
+    } catch (err) {
+      note.textContent = `Could not load saved sessions: ${err.message || err}`;
+    }
+  }
+
+  function wsaKeydown(e) {
+    if (e.key === 'Escape' && !$('wsa-guide-drawer').classList.contains('hidden')) {
+      wsaCloseGuide();
+      return;
+    }
+    if (state.activeTab !== 'workstyle' || !wsa.session || $('wsa-runner').classList.contains('hidden')) return;
+    if (!$('wsa-guide-drawer').classList.contains('hidden')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const target = e.target;
+    const tag = target?.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && target.type !== 'radio') || target?.isContentEditable) return;
+    if (e.key >= '1' && e.key <= '4') {
+      e.preventDefault();
+      wsaChoose(WSA_CHOICES[Number(e.key) - 1]);
+      document.querySelector(`input[name="wsa-choice"][value="${WSA_CHOICES[Number(e.key) - 1]}"]`)?.focus();
+    } else if (e.key === 'Enter' && tag !== 'BUTTON' && tag !== 'SUMMARY' && tag !== 'A') {
+      e.preventDefault();
+      wsaNext();
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      wsaBack();
+    }
+  }
+
+  function bindWorkStyleEvents() {
+    $('wsa-start-btn').addEventListener('click', wsaStart);
+    $('wsa-next-btn').addEventListener('click', wsaNext);
+    $('wsa-back-btn').addEventListener('click', wsaBack);
+    $('wsa-quit-btn').addEventListener('click', () => {
+      wsa.session = null;
+      wsaShowStage('setup');
+    });
+    $('wsa-restart-btn').addEventListener('click', () => {
+      $('wsa-seed').value = wsaNewSeed();
+      wsaShowStage('setup');
+      wsaLoadHistory();
+    });
+    document.querySelectorAll('input[name="wsa-choice"]').forEach((input) => {
+      input.addEventListener('change', () => wsaChoose(input.value));
+    });
+    $('wsa-guide-btn').addEventListener('click', wsaOpenGuide);
+    $('wsa-guide-close').addEventListener('click', wsaCloseGuide);
+    $('wsa-guide-backdrop').addEventListener('click', wsaCloseGuide);
+    $('wsa-debrief-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.wsa-debrief-btn');
+      if (btn) wsaShowDebrief(Number(btn.dataset.position));
+    });
+    $('wsa-audit-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.wsa-cite');
+      if (btn) wsaShowDebrief(Number(btn.dataset.position));
+    });
+    document.addEventListener('keydown', wsaKeydown);
+  }
+
+  bindWorkStyleEvents();
   bindWatchlistEvents();
   bindEvents();
   restoreUiState();

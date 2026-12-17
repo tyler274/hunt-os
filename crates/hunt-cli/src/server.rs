@@ -493,6 +493,34 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
         }
     }
 
+    if raw_path == "/api/work-style/sessions" && req.method == "GET" {
+        let params = parse_query_params(query.unwrap_or(""));
+        let res = crate::work_style::handle_list(
+            &config.db_path,
+            params.get("limit").map(String::as_str),
+        );
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if raw_path == "/api/work-style/sessions" && req.method == "POST" {
+        let res = crate::work_style::handle_save(&config.db_path, &req.body);
+        return HttpResponse::json(res.status, res.reason, &res.body);
+    }
+
+    if let Some(rest) = raw_path.strip_prefix("/api/work-style/sessions/") {
+        if let Some(id_segment) = rest.strip_suffix("/report") {
+            if req.method == "GET" && !id_segment.is_empty() && !id_segment.contains('/') {
+                let params = parse_query_params(query.unwrap_or(""));
+                let res = crate::work_style::handle_report(
+                    &config.db_path,
+                    &percent_decode(id_segment),
+                    params.get("role").map(String::as_str),
+                );
+                return HttpResponse::json(res.status, res.reason, &res.body);
+            }
+        }
+    }
+
     if raw_path == "/api/prep/citations" && req.method == "GET" {
         let params = parse_query_params(query.unwrap_or(""));
         let res = crate::prep_guide::handle_list_prep_citations(

@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
 
 //! Browser bindings for the HuntOS dashboard. Every export is a thin JSON adapter over a pure
-//! Rust function in `hunt-ledger` or `hunt-domain`; no logic lives here.
+//! Rust function in `hunt-ledger` or `hunt-domain` (including the Work Style Assessment engine);
+//! no logic lives here.
 //!
 //! This module never touches secrets, Gmail, SQLite, browser automation, or network ATS calls.
 //! It receives data the page already fetched and returns derived views.
+
+pub mod assessment;
 
 use hunt_domain::CalendarDate;
 use hunt_ledger::Ledger;
 use wasm_bindgen::prelude::*;
 
 /// Capabilities this build exports, so the dashboard can feature-detect new ones.
-pub const CAPABILITIES: [&str; 2] = ["pipeline_stats", "opportunity_search"];
+pub const CAPABILITIES: [&str; 3] = [
+    "pipeline_stats",
+    "opportunity_search",
+    "work_style_assessment",
+];
 
 /// Reports the crate version and exported capabilities as JSON.
 #[wasm_bindgen(js_name = engineInfo)]

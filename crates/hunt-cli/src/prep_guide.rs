@@ -24,7 +24,7 @@ pub(crate) struct JsonEndpointResult {
 }
 
 impl JsonEndpointResult {
-    fn ok(body: Value) -> Self {
+    pub(crate) fn ok(body: Value) -> Self {
         Self {
             status: 200,
             reason: "OK",
@@ -32,7 +32,7 @@ impl JsonEndpointResult {
         }
     }
 
-    fn created(body: Value) -> Self {
+    pub(crate) fn created(body: Value) -> Self {
         Self {
             status: 201,
             reason: "Created",
@@ -40,7 +40,7 @@ impl JsonEndpointResult {
         }
     }
 
-    fn error(status: u16, reason: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn error(status: u16, reason: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             reason,
