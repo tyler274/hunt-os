@@ -55,6 +55,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
     ./target/debug/hunt serve --db ~/.hunt-os/hunt.db --ui-dir ./apps/ui/static --port 8789
   ```
   Use port `8789` if another IDE/proxy service holds `8787`.
+- **Restart `hunt serve` after every rebuild or migration of the live DB.** Every store open compares `seaql_migrations` with the binary's compiled migrations (`hunt_store::check_schema_compatibility`). A ledger migrated by a newer build is refused with `SchemaNewerThanBinary`: `hunt serve` exits non-zero at startup, data routes return 500, and `GET /api/health` returns `503` with `{"ok": false, "schema": {"status": "newer_than_binary", "unknown": [...]}}`. A healthy server answers `200` with `schema.status` of `current` or `pending_migrations`. Check `curl -s localhost:8789/api/health` after a swap.
 
 ## Active Roadmap & Linear Tracking
 

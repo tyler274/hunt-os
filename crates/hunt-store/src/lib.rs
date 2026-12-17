@@ -8,6 +8,7 @@ pub mod migration;
 pub mod pii;
 pub mod prep_studio;
 pub mod reports;
+pub mod schema;
 pub mod sqlite;
 pub mod watchlist;
 pub mod work_style;
@@ -43,6 +44,7 @@ pub use prep_studio::{
     PrepStudyModule, PrepTrack,
 };
 pub use reports::{ExportReport, ImportReport, UpsertOutcome};
+pub use schema::{check_schema_compatibility, known_migrations, SchemaReport};
 pub use sqlite::{
     campaign_today, today_iso_utc, AnswerCategory, AnswerStatus, AnswerSummary, ApplyItemStatus,
     ApplyItemUpdate, ApplyMode, ApplyRun, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems,
@@ -148,6 +150,12 @@ pub enum StoreError {
     Crypto(String),
     #[error("store backend error: {0}")]
     Backend(String),
+    #[error(
+        "database schema is newer than this hunt binary (unknown migrations: {}); \
+         rebuild and restart hunt serve",
+        unknown.join(", ")
+    )]
+    SchemaNewerThanBinary { unknown: Vec<String> },
 }
 
 /// Typed persistence boundary implemented by lightweight in-memory stores.

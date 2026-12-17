@@ -654,6 +654,101 @@ fn hunt_cli_publish_pages_bundles_ui_and_decryptable_encrypted_vault() {
     assert!(!tmp.path.join("should-not-write").exists());
 }
 
+const FUTURE_MIGRATION: &str = "m29991231_000001_future_feature";
+
+/// Records a migration this binary does not know, as a newer `hunt` build would.
+fn record_future_migration(db_path: &std::path::Path) {
+    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, Set};
+    use sea_orm_migration::seaql_migrations;
+
+    let path = db_path.to_path_buf();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime")
+        .block_on(async move {
+            let mut opts = ConnectOptions::new("sqlite://future.db");
+            opts.max_connections(1)
+                .sqlx_logging(false)
+                .map_sqlx_sqlite_opts(move |s| s.filename(&path));
+            let db = Database::connect(opts).await.expect("connect");
+            seaql_migrations::ActiveModel {
+                version: Set(FUTURE_MIGRATION.to_owned()),
+                applied_at: Set(0),
+            }
+            .insert(&db)
+            .await
+            .expect("record future migration");
+        });
+}
+
+#[test]
+fn hunt_serve_health_reports_schema_and_refuses_a_newer_ledger() {
+    let tmp = TempDirGuard::new("hunt-serve-schema");
+    let db_path = tmp.path.join("hunt.db");
+    let handle = start_local_server(LocalServerConfig::new(db_path.clone(), None, 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    let (status, body) =
+        tcp_http_request(addr, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(status, 200);
+    let health: serde_json::Value = serde_json::from_str(&body).expect("health json");
+    assert_eq!(health["ok"], serde_json::json!(true));
+    assert_eq!(health["mode"], serde_json::json!("local_live"));
+    assert_eq!(health["schema"]["status"], serde_json::json!("current"));
+    assert_eq!(health["schema"]["pending"], serde_json::json!([]));
+
+    // A newer binary migrates the live ledger while this server keeps running.
+    record_future_migration(&db_path);
+
+    let (status, body) =
+        tcp_http_request(addr, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(status, 503);
+    let health: serde_json::Value = serde_json::from_str(&body).expect("health json");
+    assert_eq!(health["ok"], serde_json::json!(false));
+    assert_eq!(health["mode"], serde_json::json!("local_live"));
+    assert_eq!(
+        health["schema"]["status"],
+        serde_json::json!("newer_than_binary")
+    );
+    assert_eq!(
+        health["schema"]["unknown"],
+        serde_json::json!([FUTURE_MIGRATION])
+    );
+    let error = health["error"].as_str().expect("error text");
+    assert!(error.contains("database schema is newer than this hunt binary"));
+    assert!(error.contains("rebuild and restart hunt serve"));
+
+    let (status, body) = tcp_http_request(
+        addr,
+        "GET /api/applications HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(status, 500);
+    assert!(body.contains("database schema is newer than this hunt binary"));
+    handle.shutdown();
+
+    // A fresh `hunt serve` refuses to start against the newer ledger.
+    let out = hunt_bin()
+        .args([
+            "serve",
+            "--db",
+            db_path.to_str().expect("utf8 db"),
+            "--port",
+            "0",
+        ])
+        .output()
+        .expect("run hunt serve");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("database schema is newer than this hunt binary")
+            && stderr.contains(FUTURE_MIGRATION)
+            && stderr.contains("rebuild and restart hunt serve"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
 fn tcp_http_request_raw(
     addr: SocketAddr,
     request: &str,
