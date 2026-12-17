@@ -7,6 +7,7 @@ pub mod receipt_report;
 pub mod server;
 pub mod studio;
 pub mod sync_gmail;
+mod work_style;
 
 use std::collections::BTreeSet;
 use std::env;
