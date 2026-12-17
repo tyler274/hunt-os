@@ -3843,7 +3843,7 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
         "up_stdout: {up_stdout}"
     );
     assert!(
-        up_stdout.contains("schema_version=2 applied=5/5"),
+        up_stdout.contains("schema_version=2 applied=6/6"),
         "up_stdout: {up_stdout}"
     );
     assert!(
@@ -3864,6 +3864,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         up_stdout.contains("m20261215_000005_fundraising_workspace: Applied"),
+        "up_stdout: {up_stdout}"
+    );
+    assert!(
+        up_stdout.contains("m20261215_000006_work_style_assessment: Applied"),
         "up_stdout: {up_stdout}"
     );
 
@@ -3904,6 +3908,10 @@ fn hunt_cli_migrate_up_and_status_reports_seaorm_migrations() {
     );
     assert!(
         status_stdout.contains("m20261215_000005_fundraising_workspace: Applied"),
+        "status_stdout: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("m20261215_000006_work_style_assessment: Applied"),
         "status_stdout: {status_stdout}"
     );
 }
