@@ -17,6 +17,12 @@ use super::scoring::TraitScore;
 use super::traits::WorkTrait;
 use super::AssessmentError;
 
+token_newtype!(
+    /// Validated practice-session identifier (`[A-Za-z0-9_-]+`).
+    SessionId,
+    "session id"
+);
+
 /// Whether coaching is shown while answering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

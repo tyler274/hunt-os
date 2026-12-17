@@ -83,7 +83,9 @@ pub use scoring::{
     contribution, score_principles, score_traits, ChoiceStrength, ItemContribution, ItemResponse,
     LpScore, Preference, ResponseSet, Side, TraitScore,
 };
-pub use session::{generate_session, weakest_traits, SessionMode, SessionPlan, SessionPreset};
+pub use session::{
+    generate_session, weakest_traits, SessionId, SessionMode, SessionPlan, SessionPreset,
+};
 pub use traits::{LeadershipPrinciple, WorkTrait};
 
 /// Public page listing Amazon's Leadership Principles, cited for every trait mapping.

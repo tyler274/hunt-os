@@ -25,3 +25,6 @@ pub mod schema_migration;
 pub mod self_improvement_proposal;
 pub mod swarm_message;
 pub mod watched_company;
+pub mod work_style_response;
+pub mod work_style_score_snapshot;
+pub mod work_style_session;
