@@ -25,6 +25,9 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 hunt-mcp.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -14,9 +14,10 @@ use crate::entities::{
     recruiter_lock, recruiter_message, recruiter_thread, schema_migration,
     self_improvement_proposal, swarm_message,
 };
-use crate::migration::{Migrator, MigratorTrait};
+use crate::migration::{Migrator, MigratorTrait, SchemaManager};
 use crate::pii::{validate_public_opportunity, validate_public_text};
 use crate::reports::{ExportReport, ImportReport, UpsertOutcome};
+use crate::schema::{check_schema_compatibility, SchemaReport};
 use crate::StoreError;
 use hunt_domain::{
     ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug, EmailEvent,
@@ -30,10 +31,12 @@ use hunt_ledger::{
 };
 use local_sqlite::{file_options, immediate, StoreRuntime};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
+use sea_orm::EntityName;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
     NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
+use sea_orm_migration::seaql_migrations;
 use serde::{Deserialize, Serialize};
 
 pub const BUILTIN_BROWSER_SCRIPT_ID: &str = "builtin-keep-visible";
@@ -959,6 +962,27 @@ pub struct SqliteStore {
     rt: StoreRuntime,
 }
 
+/// Reads applied migration versions from `seaql_migrations` without creating the table.
+async fn applied_migrations<'c, C>(conn: &'c C) -> Result<Vec<String>, StoreError>
+where
+    C: sea_orm::ConnectionTrait,
+    &'c C: crate::migration::IntoSchemaManagerConnection<'c>,
+{
+    if !SchemaManager::new(conn)
+        .has_table(seaql_migrations::Entity.table_name())
+        .await?
+    {
+        return Ok(Vec::new());
+    }
+    Ok(seaql_migrations::Entity::find()
+        .order_by_asc(seaql_migrations::Column::Version)
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|row| row.version)
+        .collect())
+}
+
 impl SqliteStore {
     /// Opens or creates a SQLite database at `path` and applies idempotent SeaORM migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
@@ -998,14 +1022,12 @@ impl SqliteStore {
         let db = rt.run(async {
             let db = Database::connect(opts).await?;
             let tx = immediate(&db).await?;
-            if crate::migration::SchemaManager::new(&tx)
-                .has_table("board_agent")
-                .await?
-            {
+            if SchemaManager::new(&tx).has_table("board_agent").await? {
                 return Err(StoreError::Backend(
                     "cannot open a board as a ledger".into(),
                 ));
             }
+            check_schema_compatibility(applied_migrations(&tx).await?)?;
             Migrator::up(&tx, None).await?;
             tx.commit().await?;
             Ok::<_, StoreError>(db)
@@ -1034,6 +1056,18 @@ impl SqliteStore {
             .into_iter()
             .map(|m| (m.name().to_owned(), m.status().to_string()))
             .collect())
+    }
+
+    /// Checks this ledger's applied migrations against the migrations compiled into this binary.
+    pub fn schema_report(&self) -> Result<SchemaReport, StoreError> {
+        check_schema_compatibility(self.run(applied_migrations(&self.db))?)
+    }
+
+    /// Checks the ledger at `path` without creating it, migrating it or writing to it.
+    ///
+    /// Returns [`StoreError::SchemaNewerThanBinary`] when a newer `hunt` build migrated it.
+    pub fn check_schema_at(path: impl AsRef<Path>) -> Result<SchemaReport, StoreError> {
+        Self::open_read_only(path)?.schema_report()
     }
 
     /// Returns the highest applied migration version.

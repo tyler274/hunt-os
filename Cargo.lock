@@ -2062,9 +2062,12 @@ dependencies = [
  "hunt-mcp",
  "hunt-search",
  "hunt-store",
+ "sea-orm",
+ "sea-orm-migration",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

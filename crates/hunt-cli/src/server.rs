@@ -184,6 +184,8 @@ pub fn start_local_server(config: LocalServerConfig) -> Result<LocalServerHandle
 
 /// Runs the loopback `127.0.0.1:<port>` server on the current thread (used by `hunt serve`).
 pub fn serve_blocking(config: LocalServerConfig) -> Result<(), CliError> {
+    // `SqliteStore::open` refuses a ledger migrated by a newer binary with
+    // `StoreError::SchemaNewerThanBinary`, so a stale build exits here instead of serving 500s.
     let mut store = SqliteStore::open(&config.db_path)?;
     let _ = store.seed_default_candidate_answers_if_empty()?;
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], config.port));
@@ -403,7 +405,7 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
     }
 
     if raw_path == "/api/health" && req.method == "GET" {
-        return HttpResponse::json_ok(&json!({ "ok": true, "mode": "local_live" }));
+        return api_health(config);
     }
 
     if raw_path == "/api/demo/info" && req.method == "GET" {
@@ -863,6 +865,41 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
     }
 
     HttpResponse::json_error(405, "Method Not Allowed", "method not allowed")
+}
+
+/// Reports liveness together with ledger schema compatibility, so a server built before the
+/// ledger's latest migration answers 503 instead of claiming health while data routes fail.
+fn api_health(config: &LocalServerConfig) -> HttpResponse {
+    match SqliteStore::check_schema_at(&config.db_path) {
+        Ok(report) => HttpResponse::json_ok(&json!({
+            "ok": true,
+            "mode": "local_live",
+            "schema": {
+                "status": if report.is_current() { "current" } else { "pending_migrations" },
+                "applied": report.applied.len(),
+                "pending": report.pending,
+            }
+        })),
+        Err(err) => {
+            let schema = match &err {
+                StoreError::SchemaNewerThanBinary { unknown } => json!({
+                    "status": "newer_than_binary",
+                    "unknown": unknown,
+                }),
+                _ => json!({ "status": "unavailable" }),
+            };
+            HttpResponse::json(
+                503,
+                "Service Unavailable",
+                &json!({
+                    "ok": false,
+                    "mode": "local_live",
+                    "schema": schema,
+                    "error": err.to_string(),
+                }),
+            )
+        }
+    }
 }
 
 fn api_list_browser_scripts(config: &LocalServerConfig) -> HttpResponse {
