@@ -440,7 +440,7 @@ class HuntMcpStdioClientTests(unittest.TestCase):
                 self.assertEqual(client.ping(), {})
                 tools = client.list_tools()
                 tool_names = [t.name for t in tools]
-                self.assertEqual(len(tool_names), 25)
+                self.assertEqual(len(tool_names), len(ALL_DECLARED_MCP_TOOLS))
                 self.assertCountEqual(tool_names, ALL_DECLARED_MCP_TOOLS)
                 self.assertTrue(all(name.isidentifier() for name in tool_names))
 

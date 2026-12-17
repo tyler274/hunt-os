@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod assessment;
 mod board;
 pub mod server;
 
@@ -18,6 +19,8 @@ pub use server::{McpServer, McpServerError};
 pub enum ToolCapability {
     ReadOnlyQuery,
     AgentCoordination,
+    /// Private local practice state (Work Style Assessment sessions); never outbound or exported.
+    LocalPracticeSession,
     LocalLedgerMutation,
     ArtifactVerification,
     HumanGatedDraft,
@@ -81,11 +84,15 @@ impl ToolRegistry {
         self.tools.values().collect()
     }
 
-    /// Constructs the canonical 24-tool HuntOS MCP registry matching
+    /// Constructs the canonical 29-tool HuntOS MCP registry matching
     /// `orchestrator/hunt_orchestrator/config.py`.
     pub fn default_hunt_tools() -> Result<Self, RegistryError> {
         let mut registry = Self::new();
-        for spec in canonical_tool_specs().into_iter().chain(board::specs()) {
+        for spec in canonical_tool_specs()
+            .into_iter()
+            .chain(board::specs())
+            .chain(assessment::specs())
+        {
             registry.register(spec)?;
         }
         Ok(registry)
@@ -456,9 +463,20 @@ mod tests {
     ];
 
     #[test]
-    fn default_registry_contains_all_25_python_identifier_tools_with_exact_gates() {
+    fn default_registry_contains_all_29_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 25);
+        assert_eq!(registry.list().len(), 29);
+
+        for name in [
+            "assessment_start_session",
+            "assessment_submit_response",
+            "assessment_get_report",
+            "assessment_list_history",
+        ] {
+            let spec = registry.get(name).expect("practice tool registered");
+            assert_eq!(spec.capability, ToolCapability::LocalPracticeSession);
+            assert!(!spec.requires_human_approval);
+        }
 
         for name in [
             "board_join",

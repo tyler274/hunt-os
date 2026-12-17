@@ -331,6 +331,10 @@ impl McpServer {
             "reconcile_email_event" => self.tool_reconcile_email_event(args),
             "save_interview_pack" => self.tool_save_interview_pack(args),
             "send_outbound_message" => self.tool_send_outbound_message(args),
+            crate::assessment::START => crate::assessment::start(&mut self.store, args),
+            crate::assessment::SUBMIT => crate::assessment::submit(&mut self.store, args),
+            crate::assessment::REPORT => crate::assessment::report(&self.store, args),
+            crate::assessment::HISTORY => crate::assessment::history(&self.store, args),
             other => Err(format!("unhandled tool: {other}")),
         }
     }
