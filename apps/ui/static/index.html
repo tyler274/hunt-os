@@ -130,6 +130,9 @@
             <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⌘</span><span class="nav-label">Practice Lab</span></span>
             <span id="practice-count-pill" class="tab-count tabular hidden">0</span>
           </button>
+          <button id="tab-workstyle" type="button" role="tab" class="nav-tab" data-tab="workstyle" aria-selected="false" title="Work Style Assessment">
+            <span class="nav-tab-left"><span class="nav-glyph" aria-hidden="true">⇄</span><span class="nav-label">Work Style</span></span>
+          </button>
         </div>
 
         <div class="nav-group">
@@ -1561,6 +1564,148 @@
       </div>
     </section>
 
+    <!-- Work Style Assessment: forced-choice simulator and trainer (scoring runs in Rust WASM) -->
+    <section id="panel-workstyle" class="tab-panel hidden" aria-labelledby="wsa-title">
+      <div class="card wsa-shell">
+        <div class="card-head">
+          <div>
+            <h2 id="wsa-title">Work Style Assessment</h2>
+            <p class="card-desc">Original forced-choice practice items in the format of Amazon's Work Style Assessment. Scoring, consistency audit and role fit run locally in the Rust engine.</p>
+          </div>
+          <div class="wsa-head-controls">
+            <span id="wsa-engine-pill" class="pill tabular">Engine loading…</span>
+            <button id="wsa-guide-btn" class="btn btn-sm" type="button" aria-controls="wsa-guide-drawer" aria-expanded="false">Candidate Guide &amp; Methodology</button>
+          </div>
+        </div>
+
+        <p id="wsa-error" class="wsa-error hidden" role="alert"></p>
+
+        <!-- Setup -->
+        <section id="wsa-setup" class="wsa-setup" aria-label="Start a practice session">
+          <fieldset class="wsa-fieldset">
+            <legend>Mode</legend>
+            <div class="wsa-mode-row">
+              <label class="wsa-mode-option">
+                <input type="radio" name="wsa-mode" value="exam_simulation" checked>
+                <span><strong>Exam Simulation</strong><small>No hints. Full dashboard and per-question debrief at the end.</small></span>
+              </label>
+              <label class="wsa-mode-option">
+                <input type="radio" name="wsa-mode" value="training">
+                <span><strong>Training / Coach</strong><small>After each answer: traits, polarity, More vs Most, conflicts and LPs.</small></span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="wsa-setup-grid">
+            <div class="discover-field">
+              <label class="field-label" for="wsa-preset">Session</label>
+              <select id="wsa-preset" class="search-input"></select>
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="wsa-role">Target role profile</label>
+              <select id="wsa-role" class="search-input"></select>
+            </div>
+            <div class="discover-field">
+              <label class="field-label" for="wsa-seed">Seed</label>
+              <input id="wsa-seed" class="search-input tabular" type="text" inputmode="numeric" autocomplete="off" aria-describedby="wsa-seed-hint">
+              <small id="wsa-seed-hint" class="card-desc">The same seed, session and mode always produce the same items.</small>
+            </div>
+          </div>
+          <p id="wsa-weak-hint" class="card-desc hidden"></p>
+          <div class="wsa-setup-actions">
+            <button id="wsa-start-btn" class="btn btn-primary" type="button" disabled>Start session</button>
+            <span id="wsa-corpus-stats" class="card-desc tabular"></span>
+          </div>
+          <section class="wsa-history" aria-labelledby="wsa-history-title">
+            <h3 id="wsa-history-title">Saved progress</h3>
+            <p id="wsa-history-note" class="card-desc"></p>
+            <ol id="wsa-history-list" class="wsa-history-list"></ol>
+          </section>
+        </section>
+
+        <!-- Question card -->
+        <section id="wsa-runner" class="wsa-runner hidden" aria-label="Assessment question">
+          <div class="wsa-progress-row">
+            <span id="wsa-progress-label" class="tabular">Question 1 of 15</span>
+            <span id="wsa-mode-label" class="chip"></span>
+          </div>
+          <div class="wsa-progress-track" role="progressbar" id="wsa-progress-bar" aria-label="Session progress" aria-valuemin="0" aria-valuemax="15" aria-valuenow="0">
+            <div id="wsa-progress-fill" class="wsa-progress-fill"></div>
+          </div>
+          <article class="wsa-card">
+            <div class="wsa-statements">
+              <p id="wsa-left-text" class="wsa-statement wsa-statement-left"></p>
+              <p id="wsa-right-text" class="wsa-statement wsa-statement-right"></p>
+            </div>
+            <div id="wsa-choice-group" class="wsa-choices" role="radiogroup" aria-labelledby="wsa-choice-legend">
+              <span id="wsa-choice-legend" class="visually-hidden">Which statement is more like you?</span>
+              <label class="wsa-pill"><input type="radio" name="wsa-choice" value="most_like_left"><span>Most like me</span><kbd>1</kbd></label>
+              <label class="wsa-pill"><input type="radio" name="wsa-choice" value="more_like_left"><span>More like me</span><kbd>2</kbd></label>
+              <span class="wsa-or" aria-hidden="true">&lt; or &gt;</span>
+              <label class="wsa-pill"><input type="radio" name="wsa-choice" value="more_like_right"><span>More like me</span><kbd>3</kbd></label>
+              <label class="wsa-pill"><input type="radio" name="wsa-choice" value="most_like_right"><span>Most like me</span><kbd>4</kbd></label>
+            </div>
+            <div class="wsa-nav-row">
+              <button id="wsa-back-btn" class="btn" type="button">&larr; Back</button>
+              <span class="card-desc wsa-shortcuts">Keys: 1–4 choose · Enter next · Backspace back</span>
+              <button id="wsa-next-btn" class="btn btn-primary" type="button" disabled>Next</button>
+            </div>
+          </article>
+          <details id="wsa-coach" class="wsa-coach hidden" open>
+            <summary>Coach breakdown</summary>
+            <div id="wsa-coach-body" class="wsa-coach-body" aria-live="polite"></div>
+          </details>
+          <button id="wsa-quit-btn" class="btn btn-sm btn-ghost" type="button">Abandon session</button>
+        </section>
+
+        <!-- Results dashboard -->
+        <section id="wsa-results" class="wsa-results hidden" aria-label="Assessment results">
+          <div class="wsa-results-head">
+            <div class="wsa-kpis">
+              <div class="wsa-kpi"><span class="wsa-kpi-label">Consistency</span><span id="wsa-kpi-consistency" class="wsa-kpi-value tabular"></span></div>
+              <div class="wsa-kpi"><span class="wsa-kpi-label">Role fit</span><span id="wsa-kpi-fit" class="wsa-kpi-value tabular"></span></div>
+              <div class="wsa-kpi"><span class="wsa-kpi-label">Answered</span><span id="wsa-kpi-answered" class="wsa-kpi-value tabular"></span></div>
+            </div>
+            <div class="wsa-results-actions">
+              <span id="wsa-save-status" class="card-desc" role="status"></span>
+              <button id="wsa-restart-btn" class="btn btn-primary btn-sm" type="button">New session</button>
+            </div>
+          </div>
+          <div class="wsa-results-grid">
+            <section class="wsa-panel" aria-labelledby="wsa-traits-title">
+              <h3 id="wsa-traits-title">Trait profile</h3>
+              <p class="card-desc">Bars are your normalized 0–100 scores; the shaded band is the selected role's target.</p>
+              <div id="wsa-trait-bars" class="wsa-trait-bars"></div>
+            </section>
+            <section class="wsa-panel" aria-labelledby="wsa-radar-title">
+              <h3 id="wsa-radar-title">Radar</h3>
+              <div id="wsa-radar" class="wsa-radar"></div>
+            </section>
+            <section class="wsa-panel" aria-labelledby="wsa-lp-title">
+              <h3 id="wsa-lp-title">Leadership Principle alignment</h3>
+              <ol id="wsa-lp-list" class="wsa-lp-list"></ol>
+            </section>
+            <section class="wsa-panel" aria-labelledby="wsa-audit-title">
+              <h3 id="wsa-audit-title">Consistency &amp; transitivity audit</h3>
+              <p id="wsa-audit-summary" class="card-desc"></p>
+              <ul id="wsa-audit-list" class="wsa-audit-list"></ul>
+            </section>
+            <section class="wsa-panel wsa-panel-wide" aria-labelledby="wsa-role-title">
+              <h3 id="wsa-role-title">Role fit &amp; coaching</h3>
+              <p id="wsa-role-summary" class="card-desc"></p>
+              <ul id="wsa-role-recs" class="wsa-role-recs"></ul>
+            </section>
+            <section class="wsa-panel wsa-panel-wide" aria-labelledby="wsa-debrief-title">
+              <h3 id="wsa-debrief-title">Per-question debrief</h3>
+              <p class="card-desc">Select a question to see how it was scored and why.</p>
+              <ol id="wsa-debrief-list" class="wsa-debrief-list"></ol>
+              <div id="wsa-debrief-detail" class="wsa-coach-body wsa-debrief-detail hidden" aria-live="polite"></div>
+            </section>
+          </div>
+          <p id="wsa-provenance" class="card-desc wsa-provenance"></p>
+        </section>
+      </div>
+    </section>
+
     <!-- Tab 5c: Antigravity Gemini Swarm & Chat Hub -->
     <section id="panel-swarm" class="tab-panel hidden">
       <div class="card swarm-card">
@@ -1864,6 +2009,58 @@
         <button id="guide-chat-send" class="btn btn-primary btn-sm" type="submit">Ask</button>
       </div>
     </form>
+  </aside>
+
+  <div id="wsa-guide-backdrop" class="guide-drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="wsa-guide-drawer" class="guide-drawer wsa-guide-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="wsa-guide-title">
+    <div class="guide-drawer-head">
+      <div>
+        <h2 id="wsa-guide-title">Candidate Guide &amp; Methodology</h2>
+        <p class="card-desc">How this simulator works and how to answer authentically and consistently</p>
+      </div>
+      <button id="wsa-guide-close" class="btn btn-sm btn-ghost" type="button" aria-label="Close Candidate Guide">&times;</button>
+    </div>
+    <div class="wsa-guide-body">
+      <section aria-labelledby="wsa-g-prov">
+        <h3 id="wsa-g-prov">Provenance</h3>
+        <p id="wsa-guide-provenance"></p>
+        <p class="card-desc">Sources: <a id="wsa-guide-lp-link" href="https://www.amazon.jobs/content/en/our-workplace/leadership-principles" target="_blank" rel="noopener noreferrer">Amazon Leadership Principles</a> · <span id="wsa-guide-citation"></span></p>
+      </section>
+      <section aria-labelledby="wsa-g-format">
+        <h3 id="wsa-g-format">The format</h3>
+        <p>Each question shows two statements. Pick the side that describes you better, and how strongly: <strong>Most like me</strong> is a clear preference, <strong>More like me</strong> is a close call. There is no neutral option, so every answer is a trade-off between the two traits.</p>
+      </section>
+      <section aria-labelledby="wsa-g-kinds">
+        <h3 id="wsa-g-kinds">The four pair archetypes</h3>
+        <dl id="wsa-guide-kinds" class="wsa-guide-kinds"></dl>
+      </section>
+      <section aria-labelledby="wsa-g-ipsative">
+        <h3 id="wsa-g-ipsative">Ipsative trade-offs</h3>
+        <p>Forced-choice scores are relative: raising one trait always lowers another, so the result is your priority order, not an absolute level. A side earns +2 for Most or +1 for More, scaled by its polarity (positive ×2, hedged ×1, negative ×−2); the other side gets the opposite. Each trait's raw total is normalized to 0–100 against the largest swing its items allowed.</p>
+      </section>
+      <section aria-labelledby="wsa-g-traps">
+        <h3 id="wsa-g-traps">Consistency and transitivity traps</h3>
+        <ul>
+          <li><strong>Reversals:</strong> every trait pair appears more than once with reworded statements and swapped sides. Favoring A over B once and B over A later reads as inconsistency, especially with two "Most" answers.</li>
+          <li><strong>Cycles:</strong> if you rank A above B, B above C and C above A, no stable priority order exists.</li>
+          <li><strong>Negative "Most like me":</strong> the strongest possible admission of a weakness. Fine when true, but make sure it reflects a persistent pattern.</li>
+        </ul>
+      </section>
+      <section aria-labelledby="wsa-g-prep">
+        <h3 id="wsa-g-prep">Building an authentic, consistent profile</h3>
+        <ol>
+          <li>Anchor each trait in a real story before the test. Answer from what you did, not what you wish you did.</li>
+          <li>Decide your genuine priority order between strengths that compete (for example speed versus thoroughness).</li>
+          <li>Reserve "Most like me" for stable preferences; use "More like me" for close calls.</li>
+          <li>Use Training mode to see where your answers contradict each other, then reflect on which answer is actually true.</li>
+          <li>Do not try to game the test. Coaching here is about self-understanding and consistency; the real assessment uses different items.</li>
+        </ol>
+      </section>
+      <section aria-labelledby="wsa-g-traits">
+        <h3 id="wsa-g-traits">Traits and Leadership Principles</h3>
+        <dl id="wsa-guide-traits" class="wsa-guide-traits"></dl>
+      </section>
+    </div>
   </aside>
 
   <!-- Accessible Inline Citation Popover -->
