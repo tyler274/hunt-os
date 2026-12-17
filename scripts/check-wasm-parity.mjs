@@ -22,18 +22,32 @@ glue.initSync({ module: fs.readFileSync(path.join(wasmDir, 'hunt_wasm_bg.wasm'))
 
 const ledgerJson = fs.readFileSync(path.join(fixtureDir, 'demo-ledger.json'), 'utf8');
 const goldenDoc = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'demo-expected.json'), 'utf8'));
+const viewCases = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'view-queries.json'), 'utf8'));
 
 const engine = new glue.LedgerEngine(ledgerJson);
 const search = {};
 for (const query of goldenDoc.queries) {
   search[query] = JSON.parse(engine.searchJson(query, goldenDoc.limit));
 }
+// Invalid queries must throw the same typed error natively and in WASM, never a partial view.
+const viewResult = (raw) => {
+  try {
+    return { ok: JSON.parse(engine.viewJson(raw)) };
+  } catch (err) {
+    return { error: err.message };
+  }
+};
+const views = {};
+for (const { name, query } of viewCases.valid) views[name] = viewResult(JSON.stringify(query));
+for (const { name, raw } of viewCases.invalid) views[name] = viewResult(raw);
 const actual = {
   queries: goldenDoc.queries,
   limit: goldenDoc.limit,
   today: goldenDoc.today,
   stats: JSON.parse(engine.statsJson(goldenDoc.today)),
   dashboardStats: JSON.parse(engine.dashboardStatsJson(goldenDoc.today)),
+  charts: JSON.parse(engine.chartsJson(goldenDoc.today)),
+  views,
   search,
 };
 
@@ -51,6 +65,13 @@ const actualText = JSON.stringify(canonical(actual), null, 2);
 const goldenText = JSON.stringify(canonical(goldenDoc), null, 2);
 
 let failed = false;
+const required = ['pipeline_stats', 'opportunity_search', 'ledger_view', 'dashboard_charts'];
+const info = JSON.parse(glue.engineInfo());
+const missing = required.filter((cap) => !info.capabilities.includes(cap));
+if (missing.length) {
+  console.error(`FAIL: engineInfo() is missing capabilities: ${missing.join(', ')}`);
+  failed = true;
+}
 if (actualText !== goldenText) {
   const a = actualText.split('\n');
   const g = goldenText.split('\n');
@@ -61,7 +82,6 @@ if (actualText !== goldenText) {
   failed = true;
 }
 
-const info = JSON.parse(glue.engineInfo());
 console.log(`hunt-wasm ${info.version} capabilities=${info.capabilities.join(',')}`);
 
 if (process.argv.includes('--bench')) {
@@ -76,11 +96,14 @@ if (process.argv.includes('--bench')) {
   time('statsJson', () => engine.statsJson(goldenDoc.today));
   time('dashboardStatsJson', () => engine.dashboardStatsJson(goldenDoc.today));
   time("searchJson('gpu compiler')", () => engine.searchJson('gpu compiler', 20));
+  time('chartsJson', () => engine.chartsJson(goldenDoc.today));
+  const defaultView = JSON.stringify(viewCases.valid[0].query);
+  time('viewJson(default)', () => engine.viewJson(defaultView));
 }
 
 engine.free();
 
 if (failed) process.exit(1);
 console.log(
-  `OK: WASM stats, dashboard stats, and ${goldenDoc.queries.length} search queries match the native golden exactly`
+  `OK: WASM stats, dashboard stats, charts, ${Object.keys(views).length} ledger views, and ${goldenDoc.queries.length} search queries match the native golden exactly`
 );

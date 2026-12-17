@@ -2,7 +2,8 @@
 
 //! Browser bindings for the HuntOS dashboard. Every export is a thin JSON adapter over a pure
 //! Rust function in `hunt-ledger` or `hunt-domain` (including the Work Style Assessment engine);
-//! no logic lives here.
+//! no logic lives here. The typed Rust APIs are the product: the Leptos UI calls them directly,
+//! and this adapter goes away with `app.js`.
 //!
 //! This module never touches secrets, Gmail, SQLite, browser automation, or network ATS calls.
 //! It receives data the page already fetched and returns derived views.
@@ -10,13 +11,15 @@
 pub mod assessment;
 
 use hunt_domain::CalendarDate;
-use hunt_ledger::Ledger;
+use hunt_ledger::{Ledger, LedgerQuery};
 use wasm_bindgen::prelude::*;
 
 /// Capabilities this build exports, so the dashboard can feature-detect new ones.
-pub const CAPABILITIES: [&str; 3] = [
+pub const CAPABILITIES: [&str; 5] = [
     "pipeline_stats",
     "opportunity_search",
+    "ledger_view",
+    "dashboard_charts",
     "work_style_assessment",
 ];
 
@@ -77,5 +80,23 @@ impl LedgerEngine {
     #[wasm_bindgen(js_name = searchJson)]
     pub fn search_json(&self, query: &str, limit: usize) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.ledger.search(query, limit)?)?)
+    }
+
+    /// KPI and chart values (`DashboardCharts`) for the overview tab on campaign day `today`.
+    #[wasm_bindgen(js_name = chartsJson)]
+    pub fn charts_json(&self, today: &str) -> Result<String, JsError> {
+        let today = CalendarDate::parse(today)?;
+        Ok(serde_json::to_string(
+            &self.ledger.dashboard_charts(&today),
+        )?)
+    }
+
+    /// Filters, sorts and paginates the ledger table. Takes a `LedgerQuery` and returns a
+    /// `LedgerView` whose `rows` index the application array this engine was built from.
+    /// Throws on an unknown status, track, ATS or sort key instead of ignoring it.
+    #[wasm_bindgen(js_name = viewJson)]
+    pub fn view_json(&self, query_json: &str) -> Result<String, JsError> {
+        let query: LedgerQuery = serde_json::from_str(query_json)?;
+        Ok(serde_json::to_string(&self.ledger.view(&query))?)
     }
 }

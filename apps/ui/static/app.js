@@ -88,6 +88,10 @@
     'withdrawn',
   ];
 
+  // Ledger filter and sort values `LedgerQuery` accepts; anything else restored from storage resets.
+  const LEDGER_STATUS_FILTERS = new Set(['all', 'action_group', ...STATUS_ORDER.filter((k) => k !== 'offer' && k !== 'withdrawn')]);
+  const LEDGER_SORT_KEYS = new Set(['appliedDate', 'company', 'role', 'track', 'ats', 'location', 'resume', 'status']);
+
   const state = {
     mode: 'static', // 'static' | 'local_live'
     demoInfo: null,
@@ -207,6 +211,7 @@
     saveStateDebounceTimer: null,
     swarmStatus: null,
     stats: null,
+    charts: null,
     vaultEnvelope: null,
     vaultUnlockedData: null,
     filters: {
@@ -362,14 +367,14 @@
     if (saved && typeof saved === 'object') {
       if (saved.filters && typeof saved.filters === 'object') {
         state.filters.search = typeof saved.filters.search === 'string' ? saved.filters.search : '';
-        state.filters.status = typeof saved.filters.status === 'string' ? saved.filters.status : 'all';
+        state.filters.status = LEDGER_STATUS_FILTERS.has(saved.filters.status) ? saved.filters.status : 'all';
         state.filters.track = typeof saved.filters.track === 'string' ? saved.filters.track : '';
         state.filters.ats = typeof saved.filters.ats === 'string' ? saved.filters.ats : '';
         state.filters.company = typeof saved.filters.company === 'string' ? saved.filters.company : '';
         const searchEl = $('search-input');
         if (searchEl) searchEl.value = state.filters.search;
       }
-      if (typeof saved.sortCol === 'string' && saved.sortCol) state.sort.key = saved.sortCol;
+      if (LEDGER_SORT_KEYS.has(saved.sortCol)) state.sort.key = saved.sortCol;
       if (saved.sortDir === 'asc' || saved.sortDir === 'desc') state.sort.dir = saved.sortDir;
       if (typeof saved.practiceProblemId === 'string') state.selectedPracticeId = saved.practiceProblemId;
       if (['all', 'easy', 'medium', 'hard', 'custom'].includes(saved.practiceFilter)) {
@@ -814,6 +819,7 @@
         };
         state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
         state.stats = computeDashboardStats(state.applications, state.meta, preStats);
+        state.charts = computeDashboardCharts(state.stats);
       }
       if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
         state.liveContracts = contractsRes.value;
@@ -851,7 +857,6 @@
       }
 
       // Non-destructive updates: never switch tabs, never clobber active inputs/textareas/editor drafts.
-      populateDropdowns();
       populatePrepOpportunitySelect();
     renderPrepStudio();
       renderHeaderAndKpis();
@@ -968,17 +973,59 @@
     return computeStats(apps, meta, pre);
   }
 
+  // KPI and chart values from Rust (`DashboardCharts`), or the same shape from the JS fallback.
+  function computeDashboardCharts(stats) {
+    const ledger = rustLedgerFor(state.applications, state.meta);
+    if (ledger) {
+      try {
+        return JSON.parse(ledger.chartsJson(stats?.totals?.todayDate || campaignToday()));
+      } catch (err) {
+        setRustEngineFallback(`charts failed: ${err?.message || err}`);
+      }
+    }
+    return computeChartsFallback(stats);
+  }
+
+  function currentLedgerQuery() {
+    const f = state.filters;
+    return {
+      search: f.search,
+      status: f.status,
+      track: f.track || null,
+      ats: f.ats || null,
+      company: f.company || null,
+      sort: { key: state.sort.key, dir: state.sort.dir },
+      page: state.page,
+      pageSize: PAGE_SIZE,
+      showAll: state.showAll,
+    };
+  }
+
+  // Filtered, sorted and paginated ledger rows from Rust (`LedgerView`), or the JS fallback.
+  function computeLedgerView() {
+    const ledger = rustLedgerFor(state.applications, state.meta);
+    if (ledger) {
+      try {
+        const view = JSON.parse(ledger.viewJson(JSON.stringify(currentLedgerQuery())));
+        return { ...view, rows: view.rows.map((i) => state.applications[i]) };
+      } catch (err) {
+        setRustEngineFallback(`ledger view failed: ${err?.message || err}`);
+      }
+    }
+    return ledgerViewFallback();
+  }
+
   function renderEngineBadge() {
     const badge = $('engine-badge');
     if (!badge) return;
     badge.classList.remove('engine-badge-active', 'engine-badge-fallback');
     if (rustEngine.status === 'active') {
-      badge.textContent = `Rust WASM · stats + search`;
-      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats and offline search run in Rust`;
+      badge.textContent = `Rust WASM · stats, charts, filters + search`;
+      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats, KPI and chart math, ledger filters and offline search run in Rust`;
       badge.classList.add('engine-badge-active');
     } else if (rustEngine.status === 'fallback') {
       badge.textContent = 'JS fallback · Rust WASM unavailable';
-      badge.title = `Stats and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
+      badge.title = `Stats, charts, ledger filters and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
       badge.classList.add('engine-badge-fallback');
     } else {
       badge.textContent = 'Rust WASM loading…';
@@ -5978,6 +6025,71 @@
     return { totals, byKind, byDate, byCompany, byTrack, byAts, statusCounts };
   }
 
+  // JS fallback for `DashboardCharts` (used only when the Rust WASM engine is unavailable).
+  function computeChartsFallback(stats) {
+    const t = stats.totals;
+    const k = stats.byKind;
+    const dailyGoal = Math.max(1, Number(t.dailyGoal || 100));
+    const submitted = Number(t.submittedCampaign ?? t.submitted ?? 0);
+    const readyToSubmit = Number(t.readyToSubmit || 0);
+    const actionNeeded = Number(t.actionNeeded || 0);
+    const pct = (part, whole) => Math.round((part / Math.max(1, whole)) * 100);
+    const days = stats.byDate || [];
+    const maxDaily = Math.max(dailyGoal, ...days.map((d) => d.submitted));
+    const maxCumulative = Math.max(1, ...days.map((d) => d.cumulative));
+    const funnelValues = [
+      ['queued', Number(t.queued || 0)],
+      ['ready', readyToSubmit + actionNeeded],
+      ['submitted', Number(t.submitted || 0)],
+      ['interview', Number(t.interviews || 0)],
+      ['offer', Number(t.offers || 0)],
+    ];
+    const funnelMax = Math.max(1, ...funnelValues.map(([, v]) => v));
+    const stacked = (rows) => {
+      const scale = Math.max(1, ...rows.map((r) => r.total));
+      return rows.map((r) => ({
+        label: r.label,
+        total: r.total,
+        segments: r.values.map((value) => ({ value, fraction: value / scale })),
+      }));
+    };
+    return {
+      kpis: {
+        submitted,
+        pipelinePct: pct(submitted, t.all - (t.declined || 0)),
+        uniqueCompaniesSubmitted: Number(t.uniqueCompaniesSubmitted || 0),
+        uniqueCompaniesTotal: Number(t.uniqueCompaniesTotal || 0),
+        interviews: Number(t.interviews || 0),
+        todayDate: t.todayDate || '',
+        submittedToday: Number(t.submittedToday || 0),
+        dailyGoal,
+        goalPct: Math.min(100, pct(Number(t.submittedToday || 0), dailyGoal)),
+        goalRemaining: Math.max(0, dailyGoal - Number(t.submittedToday || 0)),
+        readyToSubmit,
+        actionNeeded,
+        fullTime: Number(k.fullTimeTotal ?? t.all),
+        contractB2b: Number(k.contractB2bTotal ?? 0),
+        queued: Number(t.queued || 0),
+      },
+      velocity: {
+        goalFraction: dailyGoal / maxDaily,
+        days: days.map((d) => ({
+          ...d,
+          barFraction: d.submitted / maxDaily,
+          cumulativeFraction: d.cumulative / maxCumulative,
+        })),
+      },
+      funnel: funnelValues.map(([stage, value]) => ({ stage, value, fraction: value / funnelMax })),
+      tracks: stacked(stats.byTrack.map((r) => ({ label: r.track, total: r.total, values: [r.submitted, Math.max(0, r.total - r.submitted)] }))),
+      ats: stacked(stats.byAts.map((r) => ({ label: r.ats, total: r.total, values: [r.autoSubmitted, r.oneClickUser, r.manualQueued] }))),
+      companies: stacked(stats.byCompany.slice(0, 15).map((r) => ({
+        label: r.company,
+        total: r.total,
+        values: [r.interview, r.submitted, r.prior, r.readyAction, r.queued],
+      }))),
+    };
+  }
+
   // --- Data & Vault Loading ------------------------------------------------
   async function probeLocalLiveApi() {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -6425,12 +6537,11 @@
       };
       state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
       state.stats = computeDashboardStats(state.applications, state.meta, preStats);
+      state.charts = computeDashboardCharts(state.stats);
     }
     if (contractsRes.status === 'fulfilled' && Array.isArray(contractsRes.value)) {
       state.liveContracts = contractsRes.value;
     }
-
-    populateDropdowns();
     populatePrepOpportunitySelect();
     renderPrepStudio();
     renderHeaderAndKpis();
@@ -6794,13 +6905,13 @@
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
     state.stats = computeDashboardStats(state.applications, state.meta, preStats);
+    state.charts = computeDashboardCharts(state.stats);
     const [prepPacks] = await Promise.all([fetchLivePrepPacks(state.applications), fetchApplyQueue()]);
     state.livePrepPacks = prepPacks;
 
     renderDemoBar();
     updateVaultAvailabilityUi();
     updateLiveSyncUi();
-    populateDropdowns();
     renderAll();
     applyPendingScrollRestore();
     startLiveAutoSync();
@@ -6874,9 +6985,9 @@
     };
     state.applications = Array.isArray(ledger.applications) ? ledger.applications : [];
     state.stats = computeDashboardStats(state.applications, state.meta, preStats);
+    state.charts = computeDashboardCharts(state.stats);
 
     updateLiveSyncUi();
-    populateDropdowns();
     renderAll();
     applyPendingScrollRestore();
   }
@@ -8483,130 +8594,104 @@
     }
 
     const t = state.stats.totals;
-    const k = state.stats.byKind;
     $('footer-meta').textContent = `${t.all} records · ${t.uniqueCompaniesTotal} companies`;
 
-    const sub = t.submittedCampaign ?? t.submitted ?? 0;
-    const pctPipeline = Math.round((sub / Math.max(1, t.all - (t.declined || 0))) * 100);
-    $('kpi-submitted').textContent = String(sub);
-    $('kpi-submitted-pct').textContent = `${pctPipeline}% of pipeline`;
-    $('kpi-submitted-sub').textContent = `${t.uniqueCompaniesSubmitted} unique companies (${t.uniqueCompaniesTotal} total)`;
+    const k = state.charts.kpis;
+    $('kpi-submitted').textContent = String(k.submitted);
+    $('kpi-submitted-pct').textContent = `${k.pipelinePct}% of pipeline`;
+    $('kpi-submitted-sub').textContent = `${k.uniqueCompaniesSubmitted} unique companies (${k.uniqueCompaniesTotal} total)`;
     const topbarPill = $('topbar-campaign-pill');
     if (topbarPill) {
-      topbarPill.textContent = `${sub} submitted`;
+      topbarPill.textContent = `${k.submitted} submitted`;
       topbarPill.classList.remove('hidden');
     }
 
-    const interviews = Number(t.interviews || 0);
     const ivPill = $('kpi-interview-pill');
-    ivPill.textContent = `★ Interviews: ${interviews}`;
-    ivPill.classList.toggle('hidden', interviews <= 0);
+    ivPill.textContent = `★ Interviews: ${k.interviews}`;
+    ivPill.classList.toggle('hidden', k.interviews <= 0);
 
-    const progress = dailyGoalProgress();
-    $('kpi-goal-date').textContent = progress.date || '—';
-    $('kpi-today').textContent = String(progress.confirmed);
-    $('kpi-goal-denom').textContent = `/ ${progress.goal}`;
-    $('kpi-goal-bar').style.width = `${progress.pct}%`;
-    $('kpi-goal-sub').textContent = `${progress.pct}% of daily target · ${progress.remaining} remaining`;
+    $('kpi-goal-date').textContent = k.todayDate || '—';
+    $('kpi-today').textContent = String(k.submittedToday);
+    $('kpi-goal-denom').textContent = `/ ${k.dailyGoal}`;
+    $('kpi-goal-bar').style.width = `${k.goalPct}%`;
+    $('kpi-goal-sub').textContent = `${k.goalPct}% of daily target · ${k.goalRemaining} remaining`;
 
     const r = 20;
     const circ = 2 * Math.PI * r;
-    const off = circ * (1 - progress.pct / 100);
+    const off = circ * (1 - k.goalPct / 100);
     $('kpi-goal-ring').innerHTML = `
       <svg viewBox="0 0 50 50" width="50" height="50">
         <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--surface-alt)" stroke-width="5"/>
         <circle cx="25" cy="25" r="${r}" fill="none" stroke="var(--c-cyan)" stroke-width="5"
           stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"
           transform="rotate(-90 25 25)"/>
-        <text x="25" y="28.5" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">${progress.pct}%</text>
+        <text x="25" y="28.5" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">${k.goalPct}%</text>
       </svg>`;
 
-    const ready = Number(t.readyToSubmit || 0);
-    const action = Number(t.actionNeeded || 0);
-    $('kpi-action').textContent = String(ready + action);
-    $('kpi-action-sub').textContent = `${ready} ready · ${action} action needed`;
+    $('kpi-action').textContent = String(k.readyToSubmit + k.actionNeeded);
+    $('kpi-action-sub').textContent = `${k.readyToSubmit} ready · ${k.actionNeeded} action needed`;
+    $('kpi-kind-split').textContent = `${k.fullTime} / ${k.contractB2b}`;
+    $('kpi-kind-sub').textContent = `${k.fullTime} W-2 Full-Time · ${k.contractB2b} B2B Contracts`;
+    $('kpi-queued').textContent = String(k.queued);
+  }
 
-    const w2 = Number(k.fullTimeTotal ?? k.full_time_total ?? t.all);
-    const b2b = Number(k.contractB2bTotal ?? k.contract_b2b_total ?? 0);
-    $('kpi-kind-split').textContent = `${w2} / ${b2b}`;
-    $('kpi-kind-sub').textContent = `${w2} W-2 Full-Time · ${b2b} B2B Contracts`;
-
-    $('kpi-queued').textContent = String(t.queued || 0);
+  function selectChartFilter(key, val) {
+    state.filters[key] = state.filters[key] === val ? '' : val;
+    state.page = 1;
+    switchTab('ledger');
+    renderAll();
   }
 
   function renderCharts() {
-    renderVelocityChart();
-    renderFunnelChart();
+    const charts = state.charts;
+    renderVelocityChart(charts.velocity, charts.kpis.dailyGoal);
+    renderFunnelChart(charts.funnel);
     renderStackedBarChart({
       container: $('chart-tracks'),
       legendEl: $('legend-tracks'),
-      rows: state.stats.byTrack.map((r) => ({ label: r.track, submitted: r.submitted, remaining: Math.max(0, r.total - r.submitted), total: r.total })),
+      rows: charts.tracks,
       segments: [
-        { key: 'submitted', label: 'Submitted', color: 'var(--c-submitted)' },
-        { key: 'remaining', label: 'Queued / Active', color: 'var(--c-queued)' },
+        { label: 'Submitted', color: 'var(--c-submitted)' },
+        { label: 'Queued / Active', color: 'var(--c-queued)' },
       ],
       labelWidth: 162,
       selected: state.filters.track,
-      onSelect: (val) => {
-        state.filters.track = state.filters.track === val ? '' : val;
-        state.page = 1;
-        switchTab('ledger');
-        renderAll();
-      },
+      onSelect: (val) => selectChartFilter('track', val),
     });
     renderStackedBarChart({
       container: $('chart-ats'),
       legendEl: $('legend-ats'),
-      rows: state.stats.byAts.map((r) => ({ label: r.ats, auto: r.autoSubmitted, oneClick: r.oneClickUser, manual: r.manualQueued, total: r.total })),
+      rows: charts.ats,
       segments: [
-        { key: 'auto', label: 'Auto-Submitted', color: 'var(--c-submitted)' },
-        { key: 'oneClick', label: '1-Click / User', color: 'var(--c-ready)' },
-        { key: 'manual', label: 'Manual / Queued', color: 'var(--c-queued)' },
+        { label: 'Auto-Submitted', color: 'var(--c-submitted)' },
+        { label: '1-Click / User', color: 'var(--c-ready)' },
+        { label: 'Manual / Queued', color: 'var(--c-queued)' },
       ],
       labelWidth: 118,
       mono: true,
       selected: state.filters.ats,
-      onSelect: (val) => {
-        state.filters.ats = state.filters.ats === val ? '' : val;
-        state.page = 1;
-        switchTab('ledger');
-        renderAll();
-      },
+      onSelect: (val) => selectChartFilter('ats', val),
     });
     renderStackedBarChart({
       container: $('chart-companies'),
       legendEl: $('legend-companies'),
-      rows: state.stats.byCompany.slice(0, 15).map((r) => ({
-        label: r.company,
-        interview: r.interview,
-        submitted: r.submitted,
-        prior: r.prior,
-        readyAction: r.readyAction,
-        queued: r.queued,
-        total: r.total,
-      })),
+      rows: charts.companies,
       segments: [
-        { key: 'interview', label: 'Interview', color: 'var(--c-interview)' },
-        { key: 'submitted', label: 'Submitted', color: 'var(--c-submitted)' },
-        { key: 'prior', label: 'Prior', color: 'var(--c-prior)' },
-        { key: 'readyAction', label: 'Ready/Action', color: 'var(--c-ready)' },
-        { key: 'queued', label: 'Queued', color: 'var(--c-queued)' },
+        { label: 'Interview', color: 'var(--c-interview)' },
+        { label: 'Submitted', color: 'var(--c-submitted)' },
+        { label: 'Prior', color: 'var(--c-prior)' },
+        { label: 'Ready/Action', color: 'var(--c-ready)' },
+        { label: 'Queued', color: 'var(--c-queued)' },
       ],
       labelWidth: 150,
       selected: state.filters.company,
-      onSelect: (val) => {
-        state.filters.company = state.filters.company === val ? '' : val;
-        state.page = 1;
-        switchTab('ledger');
-        renderAll();
-      },
+      onSelect: (val) => selectChartFilter('company', val),
     });
   }
 
-  function renderVelocityChart() {
+  function renderVelocityChart(velocity, goal) {
     const box = $('chart-velocity');
-    const data = state.stats.byDate || [];
-    const goal = Number(state.stats.totals.dailyGoal || 100);
+    const data = velocity.days;
     $('legend-velocity').innerHTML = `
       <span class="legend-item"><span class="legend-swatch" style="background:var(--c-submitted)"></span>Daily</span>
       <span class="legend-item"><span class="legend-swatch" style="background:var(--c-cyan)"></span>Cumulative</span>
@@ -8622,19 +8707,17 @@
     const pad = { top: 24, right: 48, bottom: 32, left: 40 };
     const plotW = W - pad.left - pad.right;
     const plotH = H - pad.top - pad.bottom;
-    const maxD = Math.max(goal, ...data.map((d) => d.submitted), 1);
-    const maxC = Math.max(...data.map((d) => d.cumulative), 1);
     const step = plotW / data.length;
     const barW = Math.min(48, Math.max(16, step * 0.45));
-    const goalY = pad.top + plotH - (goal / maxD) * plotH;
+    const goalY = pad.top + plotH - velocity.goalFraction * plotH;
 
     let bars = '';
     const pts = [];
     data.forEach((d, i) => {
       const cx = pad.left + step * i + step / 2;
-      const bh = Math.max(3, (d.submitted / maxD) * plotH);
+      const bh = Math.max(3, d.barFraction * plotH);
       const by = pad.top + plotH - bh;
-      const cy = pad.top + plotH - (d.cumulative / maxC) * plotH;
+      const cy = pad.top + plotH - d.cumulativeFraction * plotH;
       pts.push([cx, cy]);
       bars += `
         <g class="vel-col" data-idx="${i}">
@@ -8660,32 +8743,32 @@
     });
   }
 
-  function renderFunnelChart() {
-    const t = state.stats.totals;
-    const stages = [
-      { label: 'Queued', val: t.queued || 0, color: 'var(--c-queued)' },
-      { label: 'Ready', val: (t.readyToSubmit || 0) + (t.actionNeeded || 0), color: 'var(--c-ready)' },
-      { label: 'Submitted', val: t.submitted || 0, color: 'var(--c-submitted)' },
-      { label: 'Interview', val: t.interviews || 0, color: 'var(--c-interview)' },
-      { label: 'Offer', val: t.offers || 0, color: 'var(--c-cyan)' },
-    ];
-    const maxVal = Math.max(1, ...stages.map((s) => s.val));
+  const FUNNEL_STAGE_META = {
+    queued: { label: 'Queued', color: 'var(--c-queued)' },
+    ready: { label: 'Ready', color: 'var(--c-ready)' },
+    submitted: { label: 'Submitted', color: 'var(--c-submitted)' },
+    interview: { label: 'Interview', color: 'var(--c-interview)' },
+    offer: { label: 'Offer', color: 'var(--c-cyan)' },
+  };
+
+  function renderFunnelChart(funnel) {
     const W = 480;
     const rowH = 34;
-    const H = 16 + rowH * stages.length;
+    const H = 16 + rowH * funnel.length;
     const barX = 96;
     const plotW = W - barX - 54;
 
-    const svgRows = stages
+    const svgRows = funnel
       .map((s, idx) => {
+        const meta = FUNNEL_STAGE_META[s.stage];
         const y = 10 + idx * rowH;
-        const w = s.val > 0 ? Math.max(6, (s.val / maxVal) * plotW) : 0;
+        const w = s.value > 0 ? Math.max(6, s.fraction * plotW) : 0;
         return `
           <g>
-            <text x="${barX - 10}" y="${y + 15}" text-anchor="end" class="svg-label">${esc(s.label)}</text>
+            <text x="${barX - 10}" y="${y + 15}" text-anchor="end" class="svg-label">${esc(meta.label)}</text>
             <rect x="${barX}" y="${y + 2}" width="${plotW}" height="18" rx="4" fill="var(--surface-alt)"/>
-            ${w > 0 ? `<rect x="${barX}" y="${y + 2}" width="${w.toFixed(1)}" height="18" rx="4" fill="${s.color}"/>` : ''}
-            <text x="${barX + plotW + 8}" y="${y + 15}" class="svg-val">${s.val}</text>
+            ${w > 0 ? `<rect x="${barX}" y="${y + 2}" width="${w.toFixed(1)}" height="18" rx="4" fill="${meta.color}"/>` : ''}
+            <text x="${barX + plotW + 8}" y="${y + 15}" class="svg-val">${s.value}</text>
           </g>`;
       })
       .join('');
@@ -8693,6 +8776,7 @@
     $('chart-funnel').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Conversion funnel">${svgRows}</svg>`;
   }
 
+  // `rows` are `StackedRow`s: segment i of every row is drawn with `segments[i]`.
   function renderStackedBarChart({ container, legendEl, rows, segments, labelWidth, mono, selected, onSelect }) {
     if (legendEl) {
       legendEl.innerHTML = segments
@@ -8708,20 +8792,18 @@
     const rowH = 26;
     const H = 12 + rows.length * rowH;
     const plotW = W - labelWidth - 52;
-    const maxT = Math.max(1, ...rows.map((r) => r.total));
 
     const body = rows
       .map((row, idx) => {
         const y = 6 + idx * rowH;
         let cx = labelWidth;
         let segs = '';
-        for (const s of segments) {
-          const val = Number(row[s.key] || 0);
-          if (val <= 0) continue;
-          const w = Math.max(2, (val / maxT) * plotW);
-          segs += `<rect x="${cx.toFixed(1)}" y="${y + 6}" width="${w.toFixed(1)}" height="13" rx="2.5" fill="${s.color}"/>`;
+        row.segments.forEach((seg, i) => {
+          if (seg.value <= 0) return;
+          const w = Math.max(2, seg.fraction * plotW);
+          segs += `<rect x="${cx.toFixed(1)}" y="${y + 6}" width="${w.toFixed(1)}" height="13" rx="2.5" fill="${segments[i].color}"/>`;
           cx += w + 1;
-        }
+        });
         const isSel = selected && selected === row.label;
         return `
           <g class="svg-row ${isSel ? 'is-selected' : ''}" data-idx="${idx}">
@@ -8739,9 +8821,9 @@
       const row = rows[Number(g.getAttribute('data-idx'))];
       if (!row) return;
       bindTooltip(g, () => {
-        const lines = segments
-          .filter((s) => Number(row[s.key] || 0) > 0)
-          .map((s) => `${esc(s.label)}: ${row[s.key]}`);
+        const lines = row.segments
+          .map((seg, i) => (seg.value > 0 ? `${esc(segments[i].label)}: ${seg.value}` : ''))
+          .filter(Boolean);
         return `<strong>${esc(row.label)} (${row.total})</strong><br>${lines.join('<br>')}`;
       });
       g.addEventListener('click', () => onSelect(row.label));
@@ -8749,7 +8831,7 @@
   }
 
   // --- Ledger & Contracts --------------------------------------------------
-  function populateDropdowns() {
+  function populateDropdowns(options) {
     const fill = (id, label, items) => {
       const sel = $(id);
       if (!sel) return;
@@ -8770,20 +8852,16 @@
       }
       if (desired.includes(prevVal)) sel.value = prevVal;
     };
-    fill('filter-track', 'All Tracks', Array.from(new Set(state.applications.map((a) => a.track).filter(Boolean))).sort());
-    fill('filter-ats', 'All ATS', Array.from(new Set(state.applications.map((a) => a.ats).filter(Boolean))).sort());
-    fill('filter-company', 'All Companies', Array.from(new Set(state.applications.map((a) => a.company).filter(Boolean))).sort());
+    fill('filter-track', 'All Tracks', options.tracks);
+    fill('filter-ats', 'All ATS', options.ats);
+    fill('filter-company', 'All Companies', options.companies);
   }
 
-  function hasFilters() {
-    const f = state.filters;
-    return Boolean(f.search || f.status !== 'all' || f.track || f.ats || f.company);
-  }
-
-  function filteredApps() {
+  // --- JS fallback for `LedgerView` (used only when the Rust WASM engine is unavailable) ---
+  function ledgerViewFallback() {
     const f = state.filters;
     const q = f.search.trim().toLowerCase();
-    return state.applications.filter((a) => {
+    const rows = state.applications.filter((a) => {
       if (f.status === 'action_group') {
         if (a.status !== 'ready_to_submit' && a.status !== 'action_needed') return false;
       } else if (f.status !== 'all' && a.status !== f.status) {
@@ -8798,15 +8876,11 @@
       }
       return true;
     });
-  }
-
-  function sortedApps(rows) {
     const { key, dir } = state.sort;
     const mult = dir === 'asc' ? 1 : -1;
-    return rows.slice().sort((a, b) => {
-      if (key === 'status') {
-        return ((STATUS_META[a.status]?.order ?? 99) - (STATUS_META[b.status]?.order ?? 99)) * mult;
-      }
+    const rank = (app) => STATUS_META[app.status]?.order ?? 99;
+    rows.sort((a, b) => {
+      if (key === 'status') return (rank(a) - rank(b)) * mult;
       if (key === 'appliedDate') {
         const da = a.appliedDate || '';
         const db = b.appliedDate || '';
@@ -8815,10 +8889,25 @@
           if (!db) return -1;
           return da.localeCompare(db) * mult;
         }
-        return (STATUS_META[a.status]?.order ?? 99) - (STATUS_META[b.status]?.order ?? 99);
+        return rank(a) - rank(b);
       }
       return String(a[key] ?? '').toLowerCase().localeCompare(String(b[key] ?? '').toLowerCase()) * mult;
     });
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const page = Math.min(Math.max(1, state.page), totalPages);
+    const start = state.showAll ? 0 : (page - 1) * PAGE_SIZE;
+    const end = state.showAll ? rows.length : Math.min(rows.length, start + PAGE_SIZE);
+    const distinct = (field) => Array.from(new Set(state.applications.map((a) => a[field]).filter(Boolean))).sort();
+    return {
+      rows,
+      total: state.applications.length,
+      page,
+      totalPages,
+      start,
+      end,
+      hasFilters: Boolean(q || f.status !== 'all' || f.track || f.ats || f.company),
+      options: { tracks: distinct('track'), ats: distinct('ats'), companies: distinct('company') },
+    };
   }
 
   function renderLedger() {
@@ -8849,6 +8938,8 @@
       pillsEl.appendChild(btn);
     }
 
+    const view = computeLedgerView();
+    populateDropdowns(view.options);
     $('filter-track').value = state.filters.track;
     $('filter-ats').value = state.filters.ats;
     $('filter-company').value = state.filters.company;
@@ -8861,8 +8952,9 @@
       if (editorPanel) editorPanel.classList.add('hidden');
     }
 
-    const rows = sortedApps(filteredApps());
-    const active = hasFilters();
+    const { rows, start, end } = view;
+    state.page = view.page;
+    const active = view.hasFilters;
     $('clear-filters-btn').classList.toggle('hidden', !active);
     $('active-filter-chip').classList.toggle('hidden', !active);
     if (active) $('active-filter-label').textContent = `Filtered (${rows.length})`;
@@ -8876,10 +8968,7 @@
       if (ind) ind.textContent = on ? (state.sort.dir === 'asc' ? '▲' : '▼') : '';
     });
 
-    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-    if (state.page > totalPages) state.page = totalPages;
-    const start = state.showAll ? 0 : (state.page - 1) * PAGE_SIZE;
-    const end = state.showAll ? rows.length : Math.min(rows.length, start + PAGE_SIZE);
+    const totalPages = view.totalPages;
     const slice = rows.slice(start, end);
 
     const tbody = $('ledger-tbody');
@@ -9065,7 +9154,7 @@
   }
 
   function exportCsv() {
-    const rows = sortedApps(filteredApps());
+    const { rows } = computeLedgerView();
     const cols = ['appliedDate', 'company', 'role', 'reqId', 'track', 'ats', 'location', 'remoteEligible', 'compensation', 'resume', 'status', 'url', 'notes'];
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(','))].join('\n') + '\n';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -9080,7 +9169,7 @@
   }
 
   function exportJson() {
-    const rows = sortedApps(filteredApps());
+    const { rows } = computeLedgerView();
     const payload = {
       exportedAt: new Date().toISOString(),
       mode: state.mode,

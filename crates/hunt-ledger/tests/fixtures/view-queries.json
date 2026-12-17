@@ -1,0 +1,52 @@
+{
+  "valid": [
+    {
+      "name": "default",
+      "query": { "status": "all", "sort": { "key": "appliedDate", "dir": "desc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "page-2-of-5",
+      "query": { "status": "all", "sort": { "key": "appliedDate", "dir": "asc" }, "page": 2, "pageSize": 5, "showAll": false }
+    },
+    {
+      "name": "page-clamped",
+      "query": { "status": "all", "sort": { "key": "company", "dir": "asc" }, "page": 99, "pageSize": 5, "showAll": false }
+    },
+    {
+      "name": "show-all-by-status",
+      "query": { "status": "all", "sort": { "key": "status", "dir": "asc" }, "page": 3, "pageSize": 5, "showAll": true }
+    },
+    {
+      "name": "action-group",
+      "query": { "status": "action_group", "sort": { "key": "role", "dir": "desc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "submitted-greenhouse",
+      "query": { "status": "submitted", "ats": "Greenhouse", "sort": { "key": "location", "dir": "asc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "b2b-track-by-resume",
+      "query": { "status": "all", "track": "B2B Consulting", "sort": { "key": "resume", "dir": "desc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "company-nimbus-by-track",
+      "query": { "status": "all", "company": "Nimbus Cloud", "sort": { "key": "track", "dir": "asc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "search-rust-by-ats",
+      "query": { "search": "  RUST ", "status": "all", "sort": { "key": "ats", "dir": "asc" }, "page": 1, "pageSize": 30, "showAll": false }
+    },
+    {
+      "name": "no-match",
+      "query": { "search": "zzzz-nomatch", "status": "declined", "sort": { "key": "appliedDate", "dir": "desc" }, "page": 1, "pageSize": 30, "showAll": false }
+    }
+  ],
+  "invalid": [
+    { "name": "malformed-json", "raw": "{\"status\": \"all\"," },
+    { "name": "unknown-status", "raw": "{\"status\": \"offer\", \"sort\": {\"key\": \"appliedDate\", \"dir\": \"desc\"}, \"page\": 1, \"pageSize\": 30, \"showAll\": false}" },
+    { "name": "unknown-track", "raw": "{\"status\": \"all\", \"track\": \"Basket Weaving\", \"sort\": {\"key\": \"appliedDate\", \"dir\": \"desc\"}, \"page\": 1, \"pageSize\": 30, \"showAll\": false}" },
+    { "name": "unknown-sort-key", "raw": "{\"status\": \"all\", \"sort\": {\"key\": \"salary\", \"dir\": \"desc\"}, \"page\": 1, \"pageSize\": 30, \"showAll\": false}" },
+    { "name": "zero-page-size", "raw": "{\"status\": \"all\", \"sort\": {\"key\": \"appliedDate\", \"dir\": \"desc\"}, \"page\": 1, \"pageSize\": 0, \"showAll\": false}" },
+    { "name": "unknown-field", "raw": "{\"status\": \"all\", \"sort\": {\"key\": \"appliedDate\", \"dir\": \"desc\"}, \"page\": 1, \"pageSize\": 30, \"showAll\": false, \"limit\": 5}" }
+  ]
+}
