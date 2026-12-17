@@ -15,6 +15,7 @@ agent-board = { path = "../agent-board" }
 hunt-ats = { workspace = true }
 hunt-desktop = { workspace = true }
 hunt-comms = { workspace = true }
+hunt-credentials = { workspace = true }
 hunt-domain = { workspace = true }
 hunt-ledger = { workspace = true }
 hunt-search = { workspace = true }

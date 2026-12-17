@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod credential_audit;
 pub mod crypto;
 pub mod entities;
 pub mod fundraising;
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use hunt_domain::{ApplicationStatus, CompanySlug, DomainError, OpportunityId, PolicyViolation};
 use thiserror::Error;
 
+pub use credential_audit::CredentialAuditEntry;
 pub use crypto::{
     decrypt_vault_json, derive_aes256_key, encrypt_vault_json, encrypt_vault_with_params,
     EncryptedVaultEnvelope, VAULT_CIPHER_ID, VAULT_ENVELOPE_VERSION, VAULT_IV_LEN, VAULT_KDF_ID,
@@ -132,6 +134,8 @@ pub enum StoreError {
     WorkStyleSessionNotFound(String),
     #[error("invalid work style session: {0}")]
     InvalidWorkStyleSession(String),
+    #[error("invalid credential audit row: {0}")]
+    InvalidCredentialAudit(String),
     #[error("work style assessment error: {0}")]
     Assessment(#[from] hunt_domain::assessment::AssessmentError),
     #[error("public store write rejected: {0}")]
@@ -1630,7 +1634,7 @@ mod tests {
             assert!(store.has_email_message_id("msg-seaorm-1").expect("has msg"));
 
             let statuses = store.migration_status().expect("migration status");
-            assert_eq!(statuses.len(), 6);
+            assert_eq!(statuses.len(), 7);
             assert_eq!(statuses[0].0, "m20261215_000001_initial_schema");
             assert_eq!(statuses[0].1, "Applied");
             assert_eq!(statuses[1].0, "m20261215_000002_apply_orchestration");
@@ -1643,6 +1647,8 @@ mod tests {
             assert_eq!(statuses[4].1, "Applied");
             assert_eq!(statuses[5].0, "m20261215_000006_work_style_assessment");
             assert_eq!(statuses[5].1, "Applied");
+            assert_eq!(statuses[6].0, "m20261215_000007_credential_audit");
+            assert_eq!(statuses[6].1, "Applied");
             store.migrate_up().expect("idempotent migrate_up");
         });
 
@@ -1662,14 +1668,14 @@ mod tests {
             let applied = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after up");
-            assert_eq!(applied.len(), 6);
+            assert_eq!(applied.len(), 7);
             assert!(applied.iter().all(|m| m.status().to_string() == "Applied"));
 
             Migrator::down(&db, None).await.expect("migrator down");
             let pending = Migrator::get_migration_with_status(&db)
                 .await
                 .expect("status after down");
-            assert_eq!(pending.len(), 6);
+            assert_eq!(pending.len(), 7);
             assert!(pending.iter().all(|m| m.status().to_string() == "Pending"));
 
             Migrator::up(&db, None).await.expect("migrator re-up");

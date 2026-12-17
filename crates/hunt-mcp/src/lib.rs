@@ -2,6 +2,7 @@
 
 mod assessment;
 mod board;
+mod credentials;
 pub mod server;
 
 use std::collections::BTreeMap;
@@ -25,6 +26,18 @@ pub enum ToolCapability {
     ArtifactVerification,
     HumanGatedDraft,
     OutboundDispatch,
+    /// Reads a stored career-site login from the operator-unlocked vault. Sensitive: the password
+    /// is returned only on explicit `reveal=true`, and every call is audited.
+    SensitiveCredentialRead,
+    /// Creates a career-site login in the vault; always gated on explicit operator approval.
+    CredentialCreation,
+}
+
+impl ToolCapability {
+    /// True for tools whose results can contain a secret; callers must not log their payloads.
+    pub fn is_sensitive(self) -> bool {
+        matches!(self, Self::SensitiveCredentialRead)
+    }
 }
 
 /// Typed descriptor for one HuntOS MCP tool matching the Python-identifier contract.
@@ -84,7 +97,7 @@ impl ToolRegistry {
         self.tools.values().collect()
     }
 
-    /// Constructs the canonical 29-tool HuntOS MCP registry matching
+    /// Constructs the canonical 32-tool HuntOS MCP registry matching
     /// `orchestrator/hunt_orchestrator/config.py`.
     pub fn default_hunt_tools() -> Result<Self, RegistryError> {
         let mut registry = Self::new();
@@ -92,6 +105,7 @@ impl ToolRegistry {
             .into_iter()
             .chain(board::specs())
             .chain(assessment::specs())
+            .chain(credentials::specs())
         {
             registry.register(spec)?;
         }
@@ -463,9 +477,32 @@ mod tests {
     ];
 
     #[test]
-    fn default_registry_contains_all_29_python_identifier_tools_with_exact_gates() {
+    fn default_registry_contains_all_32_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 29);
+        assert_eq!(registry.list().len(), 32);
+
+        let status = registry
+            .get("credential_status")
+            .expect("credential status");
+        assert_eq!(status.capability, ToolCapability::ReadOnlyQuery);
+        assert!(!status.requires_human_approval);
+        let get = registry.get("credential_get").expect("credential get");
+        assert!(get.capability.is_sensitive(), "credential_get is sensitive");
+        assert!(!get.requires_human_approval);
+        assert_eq!(get.input_schema["properties"]["reveal"]["default"], false);
+        let create = registry
+            .get("credential_create")
+            .expect("credential create");
+        assert_eq!(create.capability, ToolCapability::CredentialCreation);
+        assert!(create.requires_human_approval);
+        assert!(create.input_schema["required"]
+            .as_array()
+            .expect("required")
+            .contains(&Value::from("human_approved")));
+        for spec in [status, get, create] {
+            assert_eq!(spec.input_schema["additionalProperties"], false);
+            assert!(spec.input_schema["properties"].get("password").is_none());
+        }
 
         for name in [
             "assessment_start_session",

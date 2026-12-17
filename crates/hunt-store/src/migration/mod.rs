@@ -8,6 +8,7 @@ mod m20261215_000003_company_watchlist;
 mod m20261215_000004_prep_citations_and_guide;
 mod m20261215_000005_fundraising_workspace;
 mod m20261215_000006_work_style_assessment;
+mod m20261215_000007_credential_audit;
 
 /// Official SeaORM migrator managing HuntOS's typed SQLite schema and `seaql_migrations` table.
 #[derive(Debug)]
@@ -23,6 +24,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261215_000004_prep_citations_and_guide::Migration),
             Box::new(m20261215_000005_fundraising_workspace::Migration),
             Box::new(m20261215_000006_work_style_assessment::Migration),
+            Box::new(m20261215_000007_credential_audit::Migration),
         ]
     }
 }

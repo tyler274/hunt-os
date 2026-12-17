@@ -9,6 +9,7 @@ members = [
     "crates/hunt-ledger",
     "crates/hunt-wasm",
     "crates/hunt-store",
+    "crates/hunt-credentials",
     "crates/hunt-ats",
     "crates/hunt-comms",
     "crates/hunt-mcp",
@@ -32,6 +33,7 @@ hunt-domain = { path = "crates/hunt-domain" }
 hunt-search = { path = "crates/hunt-search" }
 hunt-ledger = { path = "crates/hunt-ledger" }
 hunt-store = { path = "crates/hunt-store" }
+hunt-credentials = { path = "crates/hunt-credentials" }
 hunt-ats = { path = "crates/hunt-ats" }
 hunt-comms = { path = "crates/hunt-comms" }
 hunt-desktop = { path = "apps/tauri/src-tauri" }

@@ -2056,6 +2056,7 @@ dependencies = [
  "agent-board-cli",
  "hunt-ats",
  "hunt-comms",
+ "hunt-credentials",
  "hunt-desktop",
  "hunt-domain",
  "hunt-ledger",
@@ -2080,6 +2081,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hunt-credentials"
+version = "0.1.0"
+dependencies = [
+ "hunt-domain",
+ "hunt-store",
+ "rustix",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -2131,10 +2147,12 @@ dependencies = [
  "agent-board",
  "hunt-ats",
  "hunt-comms",
+ "hunt-credentials",
  "hunt-domain",
  "hunt-store",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -4419,6 +4437,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "secrecy"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "selectors"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6625,6 +6652,9 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "zerotrie"

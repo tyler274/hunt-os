@@ -14,6 +14,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 - `crates/hunt-ats` — Multi-ATS discovery & public board scanning (Greenhouse, Ashby, Lever, Workday CXS), `WatchlistScanner`, and 1-page ATS gate helpers.
 - `crates/hunt-comms` — Closed-loop email + LinkedIn comms classifier (LinkedIn reply/InMail senders, no-reply receipt filtering, and approval-gated reply staging).
 - `crates/hunt-search` — Standalone `#![forbid(unsafe_code)]`, `wasm32`-compatible Hybrid BM25 + L2-validated `DenseVector` + `RRF-60` search crate powering `GET /api/search` and the Global `⌘K` palette.
+- `crates/hunt-credentials` — Native-only career-site credential provider: the `CredentialProvider` trait, a Bitwarden backend driving the `bw` CLI, and `AuditedCredentials`, which writes a secret-free `credential_audit` row for every lookup, reveal and create. Its I/O-free vocabulary (`SiteDomain`, `AgentId`, `CredentialAction`, `CredentialOutcome`) lives in `hunt-domain`.
 - `crates/hunt-mcp` — Typed MCP tool server integrating HuntOS state into the Google Antigravity SDK and external agent harnesses.
 - `crates/hunt-cli` — Binary entrypoint (`hunt`), Axum HTTP server (`src/server.rs`), `--demo` synthetic seed (`src/demo.rs`), Prep Studio / Career Guide harness (`src/prep_guide.rs`), and end-to-end integration tests (`tests/cli_e2e.rs`).
 - `crates/hunt-cli/src/studio.rs` — Resume Studio keyword ranking and sandboxed Tectonic compilation. Verify the one-page gate, private output directory and same-origin preview together.
@@ -35,6 +36,24 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
    - Credential vaults (`bw`, `op`) and external email/calendar sends remain approval-gated and fail-closed on CAPTCHA, bot checks, and verification codes.
    - Public GitHub Pages exports and repository fixtures/tests must remain strictly **zero-PII**.
    - Never stage or commit local IDE directories such as `.vscode/`.
+
+## Career-Site Credentials (Bitwarden)
+
+Agents sign in to career-site accounts with logins stored in the operator's Bitwarden vault. Only the operator unlocks the vault; HuntOS never prompts for, accepts or stores the master password.
+
+- **Operator unlock:** run `umask 077; bw unlock --raw > ~/.config/bw-session` (or export `BW_SESSION` in the agent's environment). HuntOS reads the session from `BW_SESSION`, else from the session file (`HUNT_BW_SESSION_FILE`, default `~/.config/bw-session`). It refuses a session file that grants group or other access, is not a regular file, or is owned by another user. Lock again with `bw lock` and delete the file.
+- **Agent use (CLI):**
+  ```sh
+  hunt cred status                                  # locked / unlocked, session source; never a secret
+  hunt cred get --site nvidia.wd5.myworkdayjobs.com # username + whether a password exists
+  hunt cred get --site nvidia.wd5.myworkdayjobs.com --reveal  # password alone on stdout
+  hunt cred create --site <domain> --username <email> --operator-approved
+  hunt cred audit [--site <domain>] [--limit 50]
+  ```
+  Every action accepts `--db <path>` (default `~/.hunt-os/hunt.db`) and `--agent <id>` (default `HUNT_AGENT_ID`, else `hunt-cli`). `--site` takes a host or URL; a login matches when one of its URIs is that host or a subdomain of it, and more than one match is an `Ambiguous` error listing item ids only.
+- **Agent use (MCP):** `credential_status` is read-only. `credential_get` is sensitive: it returns the password only with `reveal=true`, and the orchestrator asks the operator before every call. `credential_create` pauses until `human_approved=true`. No default orchestrator role enables `credential_get` or `credential_create`.
+- **Account creation** needs explicit operator approval for that site (`--operator-approved` / `human_approved=true`). The provider refuses a site that already has a login, generates the password with `bw generate` (32 characters, all classes; at least 24 enforced), creates the item via `bw encode | bw create item` over stdin, and reads it back from the vault before reporting success. The password is never printed on create.
+- **Safety rules:** the session token reaches `bw` only through the child's `BW_SESSION` environment, never argv; passwords travel over stdin, never argv. Passwords and session tokens are never logged, written to `hunt.db`, exported or included in errors (`bw` stderr is scrubbed and truncated). `--reveal` writes to stdout only. The `credential_audit` table records site, action, agent, outcome and UTC timestamp, never usernames or secrets, and no public snapshot or encrypted vault export reads it. Typing credentials into a login page from a native browser session is not part of this provider.
 
 ## CI, Local Verification & Server Sync
 
@@ -62,5 +81,5 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 - The HuntOS Linear project tracks milestones **`M1`–`M5`**. Publish status updates or create issues only with operator authorization for that action. If the issue quota blocks creation, retain a draft and report the blocker. Permission to create a ticket does not authorize a project update.
 - Next queued feature milestones (develop in isolated git worktrees/branches off `main` and merge via green PRs):
   1. **Multi-Provider LLM Hub + Orca & Hermes Orchestration (`Migration 000005`)** — Antigravity SDK / Gemini + BYOK/OAuth/CLI for DeepSeek, GLM, OpenRouter, GPT/Codex, Claude/Claude Code, Local, plus `hunt integrate orca|hermes` MCP/skill manifests (zero plaintext secrets in SQLite).
-  2. **Unified 1Password (`op`) + Bitwarden (`bw`) Vaults & Direct Email/Calendar Control Plane (`Migration 000006`)** — `OnePasswordVault` + `BitwardenVault`, `calendar_event` conflict detection, RFC 5545 `GET /api/calendar/export.ics`, approval-gated `gcalendar`/`gmail` sync.
+  2. **1Password (`op`) Vault & Direct Email/Calendar Control Plane** — a `OnePasswordVault` backend for `CredentialProvider`, `calendar_event` conflict detection, RFC 5545 `GET /api/calendar/export.ics`, approval-gated `gcalendar`/`gmail` sync.
   3. **Indeed Integration** — URL/RSS/JSON/email-alert parser, search URL builder, `POST /api/integrations/indeed/import`, and fail-closed `IndeedAdapter` (never bypasses Cloudflare/CAPTCHA).

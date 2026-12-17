@@ -11,6 +11,7 @@ use hunt_ats::{
     compile_and_verify_resume, discover_opportunities, inspect_pdf_file, verify_one_page_resume,
     DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeCompiler, TailoredClaims, UreqTransport,
 };
+use hunt_credentials::{BitwardenProvider, CredentialProvider};
 use hunt_domain::{
     validate_iso_date, ApplicationStatus, CompanySlug, DomainError, EmailEventRecord, FactGraph,
     InterviewPack, Opportunity, OpportunityId, PolicyViolation, RecruiterLock, RecruiterMessage,
@@ -62,6 +63,7 @@ pub struct McpServer {
     store: SqliteStore,
     fact_graph: FactGraph,
     transport: Box<dyn HttpTransport>,
+    credentials: Box<dyn CredentialProvider>,
 }
 
 impl fmt::Debug for McpServer {
@@ -115,7 +117,14 @@ impl McpServer {
             store,
             fact_graph,
             transport,
+            credentials: Box::new(BitwardenProvider::from_env()),
         })
+    }
+
+    /// Replaces the credential provider (tests inject a fake `bw`; nothing touches a real vault).
+    pub fn with_credential_provider(mut self, provider: Box<dyn CredentialProvider>) -> Self {
+        self.credentials = provider;
+        self
     }
 
     /// Runs the newline-delimited JSON-RPC 2.0 stdio loop until EOF.
@@ -278,6 +287,8 @@ impl McpServer {
 
         let result = if spec.capability == crate::ToolCapability::AgentCoordination {
             crate::board::command(&spec, args).and_then(|command| self.execute_board(command))
+        } else if spec.name.starts_with("credential_") {
+            crate::credentials::call(&spec, self.credentials.as_ref(), &self.store, &args)
         } else {
             self.dispatch_tool(spec.name, &args)
         };
