@@ -57,6 +57,14 @@ COORDINATION_MCP_TOOLS: tuple[str, ...] = (
     "board_status",
 )
 
+# Local Work Style Assessment practice sessions: private local state, never outbound or exported.
+PRACTICE_MCP_TOOLS: tuple[str, ...] = (
+    "assessment_start_session",
+    "assessment_submit_response",
+    "assessment_get_report",
+    "assessment_list_history",
+)
+
 CONFIRMATION_REQUIRED_MCP_TOOLS: tuple[str, ...] = (
     "upsert_opportunity",
     "compile_tailored_resume",
@@ -75,7 +83,10 @@ DEFAULT_DENIED_TOOLS: tuple[str, ...] = (
 )
 
 ALL_DECLARED_MCP_TOOLS: frozenset[str] = frozenset(
-    READ_ONLY_MCP_TOOLS + CONFIRMATION_REQUIRED_MCP_TOOLS + COORDINATION_MCP_TOOLS
+    READ_ONLY_MCP_TOOLS
+    + CONFIRMATION_REQUIRED_MCP_TOOLS
+    + COORDINATION_MCP_TOOLS
+    + PRACTICE_MCP_TOOLS
 )
 
 ApprovalHandler = Callable[[Any], Awaitable[bool]]
@@ -272,6 +283,7 @@ class SafetyPolicySpec:
     confirmation_required_mcp_tools: tuple[str, ...] = CONFIRMATION_REQUIRED_MCP_TOOLS
     denied_tools: tuple[str, ...] = DEFAULT_DENIED_TOOLS
     coordination_mcp_tools: tuple[str, ...] = COORDINATION_MCP_TOOLS
+    practice_mcp_tools: tuple[str, ...] = PRACTICE_MCP_TOOLS
 
     def __post_init__(self) -> None:
         if not self.deny_by_default:
@@ -309,6 +321,11 @@ class SafetyPolicySpec:
             raise ConfigValidationError("Only declared board tools can be coordination tools")
         if not read_set.issubset(READ_ONLY_MCP_TOOLS):
             raise ConfigValidationError("Only declared read-only tools can run as read-only")
+        practice = set(self.practice_mcp_tools)
+        if not practice.issubset(PRACTICE_MCP_TOOLS):
+            raise ConfigValidationError("Only declared assessment tools can be practice tools")
+        if practice & (confirm_set | denied_set):
+            raise ConfigValidationError("Practice tools cannot also require approval or be denied")
         if coordination & (confirm_set | denied_set):
             raise ConfigValidationError("Coordination tools cannot also require approval or be denied")
         if read_set & confirm_set:
@@ -350,7 +367,7 @@ class SafetyPolicySpec:
         rules: list[Any] = [policy.deny_all()]
         for tool_name in self.denied_tools:
             rules.append(policy.deny(tool_name))
-        allowed = self.read_only_mcp_tools + self.coordination_mcp_tools
+        allowed = self.read_only_mcp_tools + self.coordination_mcp_tools + self.practice_mcp_tools
         if allowed:
             rules.append(policy.allow(sdk_mcp_server, list(allowed)))
         if self.confirmation_required_mcp_tools:

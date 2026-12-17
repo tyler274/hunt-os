@@ -10,6 +10,7 @@ from hunt_orchestrator import (
     CONFIRMATION_REQUIRED_MCP_TOOLS,
     COORDINATION_MCP_TOOLS,
     McpClientError,
+    PRACTICE_MCP_TOOLS,
     DEFAULT_ROLE_SPECS,
     READ_ONLY_MCP_TOOLS,
     AgentRole,
@@ -34,7 +35,9 @@ class BoardPolicyTests(unittest.TestCase):
         server = object()
         with patch.dict("sys.modules", {"google.antigravity.hooks": hooks}):
             SafetyPolicySpec().to_sdk_policies(server)
-        hooks.policy.allow.assert_called_once_with(server, list(READ_ONLY_MCP_TOOLS + COORDINATION_MCP_TOOLS))
+        hooks.policy.allow.assert_called_once_with(
+            server, list(READ_ONLY_MCP_TOOLS + COORDINATION_MCP_TOOLS + PRACTICE_MCP_TOOLS)
+        )
         self.assertEqual(hooks.policy.ask_user.call_args.args, (server, list(CONFIRMATION_REQUIRED_MCP_TOOLS)))
 
     def test_coordination_is_exact_and_does_not_expand_discovery_permissions(self) -> None:
@@ -55,6 +58,32 @@ class BoardPolicyTests(unittest.TestCase):
                     SafetyPolicySpec(coordination_mcp_tools=(name,))
                 with self.assertRaisesRegex(McpClientError, "not enabled"):
                     client.call_tool(name, {"human_approved": True})
+
+
+class PracticePolicyTests(unittest.TestCase):
+    def test_assessment_tools_are_local_practice_and_cannot_be_reclassified(self) -> None:
+        self.assertEqual(
+            PRACTICE_MCP_TOOLS,
+            (
+                "assessment_start_session",
+                "assessment_submit_response",
+                "assessment_get_report",
+                "assessment_list_history",
+            ),
+        )
+        prep = DEFAULT_ROLE_SPECS[AgentRole.INTERVIEW_PREP]
+        self.assertTrue(set(PRACTICE_MCP_TOOLS).issubset(prep.enabled_mcp_tools))
+        for name in ("send_outbound_message", "board_post"):
+            with self.subTest(name=name):
+                with self.assertRaises(ConfigValidationError):
+                    SafetyPolicySpec(practice_mcp_tools=(name,))
+        with self.assertRaises(ConfigValidationError):
+            SafetyPolicySpec(
+                confirmation_required_mcp_tools=(
+                    *CONFIRMATION_REQUIRED_MCP_TOOLS,
+                    "assessment_submit_response",
+                )
+            )
 
 
 class BackendConfigTests(unittest.TestCase):
