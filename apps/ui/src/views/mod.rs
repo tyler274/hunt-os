@@ -7,3 +7,4 @@ pub mod apply;
 pub mod ledger;
 pub mod swarm;
 pub mod today;
+pub mod watchlist;

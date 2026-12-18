@@ -16,6 +16,7 @@ pub mod error;
 pub mod ipc;
 pub mod ledger;
 pub mod routes;
+pub mod watchlist;
 
 pub use answers::{
     AnswerCategory, AnswerFilter, AnswerListResponse, AnswerResponse, AnswerStatus, AnswerSummary,
@@ -49,4 +50,10 @@ pub use ledger::{
     ApiErrorBody, ApplicationStatusResponse, ApplicationStatusUpdate, DemoInfo,
     EncryptedVaultEnvelope, HealthResponse, PipelineStats, PolicyCheckResponse, SchemaHealth,
     SearchHitView, SearchResponse, TrackerApplicationRow, TrackerLedgerFile,
+};
+pub use watchlist::{
+    DeleteWatchedCompanyResponse, DiscoveredPosting, NewWatchedCompany, PostingActionResponse,
+    ScanCompanyResponse, ScanResultItem, ScanWatchlistRequest, ScanWatchlistResponse,
+    WatchedCompany, WatchedCompanyPatch, WatchedCompanyResponse, WatchlistIngestReport,
+    WatchlistResponse, WatchlistSummary, WatchlistSyncReport, WatchlistSyncResponse,
 };
