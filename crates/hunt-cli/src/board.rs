@@ -25,6 +25,9 @@ pub(super) fn parse(args: &[String]) -> Result<Command, CliError> {
             "wait, batch, spawn, worktree kill, and mcp run through agent-board, not hunt board"
                 .into(),
         )),
+        Action::Setup | Action::Doctor => Err(CliError::InvalidArgs(
+            "setup and doctor run through `agent-board`, not `hunt board`".to_owned(),
+        )),
     }
 }
 
