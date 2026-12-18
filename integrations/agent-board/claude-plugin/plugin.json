@@ -1,0 +1,10 @@
+{
+  "name": "agent-board",
+  "description": "Local agent coordination board for inbox, claims, and posts.",
+  "mcpServers": {
+    "agent_board": {
+      "command": "agent-board",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -16,6 +16,10 @@ use agent_board::{
 pub use runtime::{HarnessKind, SpawnRequest};
 pub use wait::{WaitFilter, WaitRequest};
 
+pub mod doctor;
+pub mod integrations;
+pub mod setup;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error("{0}")]
@@ -29,6 +33,8 @@ pub enum CliError {
 #[derive(Debug)]
 pub enum Action {
     Help,
+    Setup,
+    Doctor,
     Board {
         db_path: Option<PathBuf>,
         command: Box<BoardCommand>,
@@ -84,6 +90,23 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
     let action = action.as_str();
     if matches!(action, "help" | "-h" | "--help") {
         return Ok(Action::Help);
+    }
+    if action == "setup" {
+        // Flag shape is checked here so library callers stay free of a home directory.
+        // The binary resolves project and home and parses again before applying.
+        setup::parse_setup(args, PathBuf::new(), PathBuf::new())
+            .map(|_| Action::Setup)
+            .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+        return Ok(Action::Setup);
+    }
+    if action == "doctor" {
+        if args.iter().any(|flag| flag == "-h" || flag == "--help") {
+            return Ok(Action::Help);
+        }
+        if !args.is_empty() {
+            return Err(CliError::InvalidArgs("usage: agent-board doctor".into()));
+        }
+        return Ok(Action::Doctor);
     }
     let mut flags = BTreeMap::new();
     let mut resources = Vec::new();

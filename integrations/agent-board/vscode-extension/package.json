@@ -1,0 +1,40 @@
+{
+  "name": "agent-board",
+  "displayName": "agent-board",
+  "description": "Status for the local agent-board coordination server.",
+  "version": "0.1.0",
+  "publisher": "hunt-os",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "views": {
+      "agent-board": [
+        {
+          "id": "agentBoard.status",
+          "name": "Board status",
+          "type": "webview"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agent-board",
+          "title": "agent-board",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "agentBoard.refresh",
+        "title": "agent-board: Refresh status"
+      }
+    ]
+  }
+}

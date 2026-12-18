@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use agent_board::{BoardReply, BoardStore};
-use agent_board_cli::{mcp, parse, runtime, wait, Action};
+use agent_board_cli::{doctor, mcp, parse, runtime, setup, wait, Action};
 use std::{
     env,
     error::Error,
@@ -11,6 +11,8 @@ use std::{
 };
 
 const HELP: &str = "agent-board init [--no-add]  Set up the current Cargo package
+agent-board setup [--all | --target NAME ...] [--scope project|user] [--dry-run] [--yes]
+agent-board doctor  Check the binary, the board, and IDE registrations
 agent-board join --agent ID --harness NAME --role ROLE [--state active|waiting]
 agent-board brief --agent ID (--worker ID | --tasks ID,ID | --worker NAME --n K) --role ROLE --body TEXT
 agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY]
@@ -156,6 +158,32 @@ fn run() -> Result<ExitCode> {
         None => println!("{HELP}"),
         _ => match parse(&args)? {
             Action::Help => println!("{HELP}"),
+            Action::Setup => {
+                let project = env::current_dir()?;
+                let home = env::var_os("HOME")
+                    .or_else(|| env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let request = setup::parse_setup(&args[1..], project, home)
+                    .map_err(|error| -> Box<dyn Error> { error.to_string().into() })?;
+                let report = setup::run(&request)?;
+                for line in &report.lines {
+                    println!("{line}");
+                }
+            }
+            Action::Doctor => {
+                let project = env::current_dir()?;
+                let home = env::var_os("HOME")
+                    .or_else(|| env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let binary = env::current_exe()?;
+                let report = doctor::run(&binary, &project, &home);
+                println!("{}", report.render());
+                if !report.ok() {
+                    return Ok(ExitCode::from(1));
+                }
+            }
             Action::Board { db_path, command } => {
                 return finish(execute(&resolve(db_path)?, *command)?);
             }
