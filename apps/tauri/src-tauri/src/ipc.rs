@@ -7,6 +7,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use hunt_api::{
+    DraftReplyPayload, InterviewPackPayload, IpcErrorBody, IpcRequest, IpcResponse,
+    OpportunityFilter, PolicyCheckPayload, PublishPagesParams, PublishPagesPayload,
+    ResumeGatePayload, UpdateApplicationStatusPayload,
+};
 use hunt_ats::{
     inspect_pdf_file, verify_one_page_resume, ResumeArtifactReport, ResumeGateError,
     ResumeVerificationError, MIN_RESUME_EXTRACTED_CHARS,
@@ -15,15 +20,15 @@ use hunt_comms::{
     generate_interview_pack, render_interview_pack_markdown, CommsError, ReplyDispatcher,
 };
 use hunt_domain::{
-    ApplicationStatus, CompanySlug, DomainError, FactGraph, InterviewPack, MessageDirection,
-    Opportunity, OpportunityId, PolicyViolation, RecruiterMessage, RecruiterThread,
-    ReplyApprovalState, RoleTrack,
+    ApplicationStatus, CompanySlug, DomainError, FactGraph, MessageDirection, Opportunity,
+    OpportunityId, PolicyViolation, RecruiterMessage, RecruiterThread, ReplyApprovalState,
+    RoleTrack,
 };
 use hunt_store::{
     campaign_today, BrowserScript, BrowserScriptFilter, NewBrowserScript, PipelineStats,
     SqliteStore, StoreError,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -84,215 +89,11 @@ impl IpcError {
             Self::Json(_) => "JSON_ERROR",
         }
     }
-}
 
-/// Structured IPC error payload matching Tauri v2 command error serialization.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IpcErrorBody {
-    pub code: String,
-    pub message: String,
-}
-
-/// Standard typed envelope returned by every `HuntDesktopHost` IPC command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IpcResponse<T> {
-    pub ok: bool,
-    pub data: Option<T>,
-    pub error: Option<IpcErrorBody>,
-}
-
-impl<T> IpcResponse<T> {
-    pub fn ok(data: T) -> Self {
-        Self {
-            ok: true,
-            data: Some(data),
-            error: None,
-        }
+    /// Wraps this error in the shared IPC envelope.
+    pub fn into_response<T>(&self) -> IpcResponse<T> {
+        IpcResponse::error(self.code(), self.to_string())
     }
-
-    pub fn from_error(err: &IpcError) -> Self {
-        Self {
-            ok: false,
-            data: None,
-            error: Some(IpcErrorBody {
-                code: err.code().to_owned(),
-                message: err.to_string(),
-            }),
-        }
-    }
-}
-
-/// Filter parameters for `list_opportunities`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpportunityFilter {
-    #[serde(default)]
-    pub company_slug: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub track: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-/// Interview pack response bundling typed metadata and rendered Markdown preview.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewPackPayload {
-    pub pack: InterviewPack,
-    pub markdown: String,
-}
-
-/// Policy evaluation result returned by `check_policy`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyCheckPayload {
-    pub allowed: bool,
-    pub company_slug: CompanySlug,
-    pub opportunity_id: OpportunityId,
-    pub pause_reason: Option<String>,
-    pub violation: Option<String>,
-}
-
-/// Result returned by `publish_pages`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishPagesPayload {
-    pub records_exported: usize,
-    pub data_dir: PathBuf,
-    pub ui_assets_copied: usize,
-    pub encrypted_vault_path: Option<PathBuf>,
-}
-
-/// Parameters for `publish_pages` (never accepts a raw passphrase; uses env var name only).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishPagesParams {
-    pub out_dir: PathBuf,
-    #[serde(default)]
-    pub ui_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub encrypt_passphrase_env: Option<String>,
-    #[serde(default)]
-    pub daily_goal: Option<u16>,
-    #[serde(default)]
-    pub campaign_name: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-}
-
-/// Result returned by `update_application_status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdateApplicationStatusPayload {
-    pub updated: bool,
-    pub application: Opportunity,
-}
-
-/// Result returned by `verify_resume_gate`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResumeGatePayload {
-    pub filename: String,
-    pub page_count: u16,
-    pub page_size: String,
-    pub sha256: String,
-    pub status: String,
-    pub defects: Vec<String>,
-    pub grounded_claims_only: bool,
-}
-
-/// Result returned by `draft_thread_reply` (strictly locked to `ReplyApprovalState::Draft`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DraftReplyPayload {
-    pub thread_id: String,
-    pub message_id: String,
-    pub approval_state: String,
-    pub requires_explicit_human_approval: bool,
-    pub auto_send_blocked: bool,
-    pub message: RecruiterMessage,
-}
-
-/// Tagged IPC request enum matching Tauri v2 `invoke(command, payload)` semantics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "command", content = "payload", rename_all = "snake_case")]
-pub enum IpcRequest {
-    GetStats {
-        #[serde(default)]
-        daily_goal: Option<u16>,
-        #[serde(default)]
-        campaign_name: Option<String>,
-        #[serde(default)]
-        updated_at: Option<String>,
-    },
-    ListOpportunities(#[serde(default)] OpportunityFilter),
-    ListContracts,
-    ListThreads,
-    GetInterviewPack {
-        opportunity_id: String,
-    },
-    GenerateInterviewPack {
-        opportunity_id: String,
-        #[serde(default)]
-        resume_sha256: Option<String>,
-        #[serde(default)]
-        jd_summary: Option<String>,
-    },
-    UpdateApplicationStatus {
-        opportunity_id: String,
-        status: String,
-        #[serde(default)]
-        notes: Option<String>,
-        #[serde(default)]
-        applied_date: Option<String>,
-    },
-    VerifyResumeGate {
-        pdf_path: PathBuf,
-    },
-    CheckPolicy {
-        company_slug: String,
-        opportunity_id: String,
-    },
-    DraftThreadReply {
-        thread_id: String,
-        body: String,
-        #[serde(default)]
-        subject: Option<String>,
-        #[serde(default)]
-        created_at: Option<String>,
-    },
-    ApproveReply {
-        thread_id: String,
-        #[serde(default)]
-        message_id: Option<String>,
-        approved_at: String,
-    },
-    PublishPages(PublishPagesParams),
-    SidecarStatus,
-    StartSidecar {
-        spec: SidecarLaunchSpec,
-    },
-    StopSidecar,
-    ListBrowserScripts,
-    UpsertBrowserScript {
-        #[serde(default)]
-        id: Option<String>,
-        name: String,
-        language: String,
-        source: String,
-        #[serde(default = "default_script_enabled")]
-        enabled: bool,
-        #[serde(default = "default_match_pattern")]
-        match_pattern: String,
-    },
-    DeleteBrowserScript {
-        id: String,
-    },
-    NavigateBrowser {
-        url: String,
-    },
-}
-
-fn default_script_enabled() -> bool {
-    true
-}
-
-fn default_match_pattern() -> String {
-    "*".to_owned()
 }
 
 /// Catalog returned by `list_browser_scripts`.
@@ -885,9 +686,7 @@ impl HuntDesktopHost {
             } => {
                 let language = match hunt_store::BrowserScriptLanguage::parse(&language) {
                     Ok(language) => language,
-                    Err(err) => {
-                        return IpcResponse::from_error(&IpcError::InvalidArgument(err.to_string()))
-                    }
+                    Err(err) => return IpcError::InvalidArgument(err.to_string()).into_response(),
                 };
                 self.upsert_browser_script(NewBrowserScript {
                     id,
@@ -909,7 +708,7 @@ impl HuntDesktopHost {
 
         match res {
             Ok(data) => IpcResponse::ok(data),
-            Err(err) => IpcResponse::from_error(&err),
+            Err(err) => err.into_response(),
         }
     }
 
@@ -936,7 +735,7 @@ impl HuntDesktopHost {
 
             let response = match serde_json::from_str::<IpcRequest>(trimmed) {
                 Ok(req) => self.handle_request(req),
-                Err(err) => IpcResponse::from_error(&IpcError::Json(err)),
+                Err(err) => IpcError::Json(err).into_response(),
             };
             let encoded = serde_json::to_string(&response)?;
             writeln!(writer, "{encoded}").map_err(|source| IpcError::Io {

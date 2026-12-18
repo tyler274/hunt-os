@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -30,26 +30,7 @@ const FORBIDDEN_SHELLS: &[&str] = &[
     "pwsh",
 ];
 
-/// Allowlisted local sidecar roles supervised by `HuntDesktopHost`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SidecarKind {
-    HuntMcp,
-    AntigravityOrchestrator,
-}
-
-/// Validated launch specification for a supervised local sidecar process.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SidecarLaunchSpec {
-    pub kind: SidecarKind,
-    pub executable: PathBuf,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub working_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
+pub use hunt_api::{SidecarKind, SidecarLaunchSpec};
 
 /// Origin stream of a captured sidecar output line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

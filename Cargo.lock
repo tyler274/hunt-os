@@ -2038,6 +2038,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "hunt-api"
+version = "0.1.0"
+dependencies = [
+ "hunt-domain",
+ "hunt-ledger",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hunt-ats"
 version = "0.1.0"
 dependencies = [
@@ -2102,6 +2113,7 @@ dependencies = [
 name = "hunt-desktop"
 version = "0.1.0"
 dependencies = [
+ "hunt-api",
  "hunt-ats",
  "hunt-comms",
  "hunt-domain",
@@ -2174,6 +2186,7 @@ dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
  "hmac 0.12.1",
+ "hunt-api",
  "hunt-domain",
  "hunt-ledger",
  "pbkdf2",
@@ -2190,7 +2203,9 @@ dependencies = [
 name = "hunt-ui"
 version = "0.1.0"
 dependencies = [
+ "hunt-api",
  "hunt-domain",
+ "serde_json",
 ]
 
 [[package]]
