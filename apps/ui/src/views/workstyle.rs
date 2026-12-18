@@ -10,7 +10,7 @@
 use hunt_api::routes::{ListWorkStyleSessions, SaveWorkStyleSession};
 use hunt_api::{HuntApiError, HuntClient, TransportKind};
 use hunt_domain::assessment::{ChoiceStrength, RolePreset, SessionMode};
-use leptos::ev::SubmitEvent;
+use leptos::ev::{self, SubmitEvent};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
@@ -470,7 +470,10 @@ fn SetupStage(
                 <h3 id="wsa-history-title">"Saved progress"</h3>
                 <p class="card-desc">{move || history_note.get()}</p>
                 <ol class="wsa-history-list">
-                    {move || history.get().map(|loaded| history_rows(loaded.rows)).unwrap_or_default()}
+                    {move || match history.get() {
+                        Some(loaded) => history_rows(loaded.rows).into_any(),
+                        None => ().into_any(),
+                    }}
                 </ol>
             </section>
         </form>
@@ -529,9 +532,9 @@ fn RunnerStage<C, B, N, A>(
 ) -> impl IntoView
 where
     C: Fn(ChoiceStrength) + Copy + Send + Sync + 'static,
-    B: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
-    N: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
-    A: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
+    B: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
+    N: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
+    A: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
 {
     view! {
         <section class="wsa-runner" aria-label="Assessment question">
@@ -561,8 +564,8 @@ where
 fn prompt_view<C, B, N>(prompt: PromptCard, on_choose: C, on_back: B, on_next: N) -> impl IntoView
 where
     C: Fn(ChoiceStrength) + Copy + Send + Sync + 'static,
-    B: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
-    N: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
+    B: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
+    N: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
 {
     let answered = prompt.answered;
     let total = prompt.total.max(1);
@@ -746,7 +749,7 @@ fn ResultsStage<R>(
     on_restart: R,
 ) -> impl IntoView
 where
-    R: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
+    R: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
 {
     view! {
         <section class="wsa-results" aria-label="Assessment results">
@@ -763,10 +766,11 @@ fn results_body<R>(
     on_restart: R,
 ) -> impl IntoView
 where
-    R: Fn(leptos::ev::MouseEvent) + Copy + Send + Sync + 'static,
+    R: Fn(ev::MouseEvent) + Copy + Send + Sync + 'static,
 {
     let radar = view.radar.clone();
-    let clean = view.findings.is_empty();
+    let findings = view.findings.clone();
+    let clean = findings.is_empty();
     let covered = view.recommendations.is_empty();
     view! {
         <div class="wsa-results-head">
@@ -903,45 +907,9 @@ where
                             "No reversals, cycles or negative \"Most like me\" answers."
                         </li>
                     </Show>
-                    {view
-                        .findings
-                        .iter()
-                        .map(|finding| {
-                            let class_name = format!("wsa-finding {}", finding.severity_class);
-                            let severity = finding.severity.clone();
-                            view! {
-                                <li class=class_name>
-                                    <div class="wsa-finding-head">
-                                        <strong>{finding.title}</strong>
-                                        <Show when=move || !severity.is_empty() fallback=|| ()>
-                                            <span class="chip">{severity.clone()}</span>
-                                        </Show>
-                                    </div>
-                                    <p>{finding.explanation.clone()}</p>
-                                    <Show when=move || !finding.citations.is_empty() fallback=|| ()>
-                                        <div class="wsa-cites">
-                                            <span class="card-desc">"Review: "</span>
-                                            {finding
-                                                .citations
-                                                .iter()
-                                                .map(|position| {
-                                                    let position = *position;
-                                                    view! {
-                                                        <button
-                                                            class="wsa-cite"
-                                                            type="button"
-                                                            on:click=move |_| debrief.set(Some(position))
-                                                        >
-                                                            {format!("Q{}", position + 1)}
-                                                        </button>
-                                                    }
-                                                })
-                                                .collect_view()}
-                                        </div>
-                                    </Show>
-                                </li>
-                            }
-                        })
+                    {findings
+                        .into_iter()
+                        .map(|finding| finding_item(finding, debrief))
                         .collect_view()}
                 </ul>
             </section>
@@ -1129,6 +1097,49 @@ fn GuideDrawer(open: RwSignal<bool>, content: GuideContent) -> impl IntoView {
     }
 }
 
+fn finding_item(
+    finding: crate::workstyle::FindingRow,
+    debrief: RwSignal<Option<usize>>,
+) -> impl IntoView {
+    let class_name = format!("wsa-finding {}", finding.severity_class);
+    let severity = (!finding.severity.is_empty()).then(|| {
+        let severity = finding.severity;
+        view! { <span class="chip">{severity}</span> }
+    });
+    let citations = (!finding.citations.is_empty()).then(|| {
+        let citations = finding.citations;
+        view! {
+            <div class="wsa-cites">
+                <span class="card-desc">"Review: "</span>
+                {citations
+                    .into_iter()
+                    .map(|position| {
+                        view! {
+                            <button
+                                class="wsa-cite"
+                                type="button"
+                                on:click=move |_| debrief.set(Some(position))
+                            >
+                                {format!("Q{}", position + 1)}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        }
+    });
+    view! {
+        <li class=class_name>
+            <div class="wsa-finding-head">
+                <strong>{finding.title}</strong>
+                {severity}
+            </div>
+            <p>{finding.explanation}</p>
+            {citations}
+        </li>
+    }
+}
+
 fn trait_bar_svg(bar: &crate::workstyle::TraitBar) -> impl IntoView {
     let fill_class = format!("wsa-bar-fill {}", bar.status_class);
     let band = bar.show_band.then(|| {
@@ -1147,7 +1158,7 @@ fn trait_bar_svg(bar: &crate::workstyle::TraitBar) -> impl IntoView {
     }
 }
 
-fn event_value(event: &leptos::ev::Event) -> String {
+fn event_value(event: &ev::Event) -> String {
     let Some(target) = event.target() else {
         return String::new();
     };
