@@ -21,6 +21,8 @@ pub(super) mod agent {
         pub spawned_by: Option<String>,
         pub fork_from: Option<String>,
         pub parked_on: Option<i64>,
+        /// Highest sequence a read returned to this member. Distinct from `cursor`.
+        pub last_read_seq: Option<i64>,
         pub last_post_seq: Option<i64>,
         pub last_post_time: Option<i64>,
     }

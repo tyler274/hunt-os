@@ -16,6 +16,7 @@ impl MigratorTrait for Migrator {
             Box::new(BoardMentions),
             Box::new(BoardAgentState),
             Box::new(SwarmParity),
+            Box::new(BoardAgentLastReadSeq),
         ]
     }
 }
@@ -295,10 +296,59 @@ impl MigrationTrait for SwarmParity {
     }
 }
 
+/// Highest sequence a read returned, distinct from the inbox cursor.
+///
+/// Boards created by the swarm-parity migration already recorded that step,
+/// so this column cannot be added there. Fresh databases already have it from
+/// the entity definition, and this step skips when the column exists.
+#[derive(Debug)]
+struct BoardAgentLastReadSeq;
+
+impl MigrationName for BoardAgentLastReadSeq {
+    fn name(&self) -> &str {
+        "m20261218_000005_board_agent_last_read_seq"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for BoardAgentLastReadSeq {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if manager.has_column("board_agent", "last_read_seq").await? {
+            return Ok(());
+        }
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(agent::Entity)
+                    .add_column(
+                        ColumnDef::new(agent::Column::LastReadSeq)
+                            .big_integer()
+                            .null(),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if !manager.has_column("board_agent", "last_read_seq").await? {
+            return Ok(());
+        }
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(agent::Entity)
+                    .drop_column(agent::Column::LastReadSeq)
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sea_orm::{Database, EntityTrait, NotSet, Set};
+    use sea_orm::{ConnectionTrait, Database, EntityTrait, NotSet, Set};
 
     /// A board created before agent state existed gains the column, and its
     /// agents read back as active.
@@ -326,6 +376,7 @@ mod tests {
                 spawned_by: NotSet,
                 fork_from: NotSet,
                 parked_on: NotSet,
+                last_read_seq: NotSet,
                 last_post_seq: NotSet,
                 last_post_time: NotSet,
             })
@@ -339,6 +390,48 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(row.state, "active");
+        });
+    }
+
+    /// A board that already recorded swarm parity still gains `last_read_seq`,
+    /// and the stored inbox cursor is left alone.
+    ///
+    /// `Migrator::up(..., Some(4))` cannot reproduce that schema: the initial
+    /// migration creates `board_agent` from the current entity, which already
+    /// includes the column. Drop it, then re-apply the last step.
+    #[test]
+    fn swarm_parity_board_gains_last_read_seq_without_moving_cursor() {
+        let rt = local_sqlite::StoreRuntime::new().unwrap();
+        rt.run(async {
+            let db = Database::connect("sqlite::memory:").await.unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            db.execute_unprepared("ALTER TABLE board_agent DROP COLUMN last_read_seq")
+                .await
+                .unwrap();
+            // The recorded step is gone, so the next up runs it again.
+            db.execute_unprepared(
+                "DELETE FROM seaql_migrations WHERE version = 'm20261218_000005_board_agent_last_read_seq'",
+            )
+            .await
+            .unwrap();
+            let manager = SchemaManager::new(&db);
+            assert!(!manager
+                .has_column("board_agent", "last_read_seq")
+                .await
+                .unwrap());
+            db.execute_unprepared(
+                "INSERT INTO board_agent (id, harness, role, state, last_seen, cursor, workspace_mode) VALUES ('reader', 'shell', 'worker', 'active', 1, 7, 'inherit')",
+            )
+            .await
+            .unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            let row = agent::Entity::find_by_id("reader")
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.cursor, Some(7));
+            assert_eq!(row.last_read_seq, None);
         });
     }
 }

@@ -612,6 +612,110 @@ fn cursor_reads_page_without_moving_the_stored_cursor() {
         [third, first]
     );
     assert_eq!(head, Some(third));
+    let reader = agents(&store, 112)
+        .into_iter()
+        .find(|agent| agent.agent.as_str() == "reader")
+        .expect("reader");
+    assert_eq!(reader.last_read_seq, Some(third));
+    // Random access records the highest returned sequence, not the inbox cursor.
+    assert_eq!(inbox(&store, read(None, None))[0].seq, first);
+}
+
+#[test]
+fn a_failed_read_writes_neither_cursor_nor_last_read_seq() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "writer");
+    join(&store, "reader");
+    let first = send(&store, post("writer", None, "work", "one", None));
+    let missing = Seq::try_from(first.get() + 1).unwrap();
+    assert!(matches!(
+        store.apply(
+            BoardCommand::Read {
+                agent: id("reader"),
+                ack_through: Some(missing),
+                topic: None,
+                since: None,
+                seqs: Vec::new(),
+                mentions_only: false,
+                limit: 50,
+            },
+            110,
+        ),
+        Err(StoreError::Board(BoardError::Invalid("ack_through")))
+    ));
+    let reader = agents(&store, 111)
+        .into_iter()
+        .find(|agent| agent.agent.as_str() == "reader")
+        .expect("reader");
+    assert_eq!(reader.last_read_seq, None);
+    assert_eq!(inbox(&store, read(None, None))[0].seq, first);
+}
+
+#[test]
+fn seqs_honors_limit_and_mentions_only() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    for name in ["writer", "reader"] {
+        join(&store, name);
+    }
+    let quiet = send(&store, post("writer", None, "work", "quiet", None));
+    let named = send(&store, post("writer", None, "work", "@reader look", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("reader"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![quiet, named],
+                mentions_only: true,
+                limit: 1,
+            },
+            110,
+        )
+        .unwrap()
+    else {
+        panic!("expected filtered random access")
+    };
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
+        [named]
+    );
+}
+
+#[test]
+fn stopped_reader_wakes_when_an_unacknowledged_mention_is_still_unread() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "lead");
+    join_as(&store, "worker", AgentState::Stopped, 100);
+    send(&store, post("lead", None, "work", "@worker go", None));
+    assert_eq!(agents(&store, 101)[1].state, AgentState::Active);
+    join_as(&store, "worker", AgentState::Stopped, 102);
+    assert_eq!(agents(&store, 102)[1].state, AgentState::Stopped);
+    let BoardReply::Messages { mentioned, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: Vec::new(),
+                mentions_only: false,
+                limit: 50,
+            },
+            103,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(mentioned);
+    assert_eq!(agents(&store, 103)[1].state, AgentState::Active);
 }
 
 #[test]
