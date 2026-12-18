@@ -24,6 +24,11 @@ allow = [
     "MPL-2.0",
 ]
 confidence-threshold = 0.93
+# Leptos's `server_fn` hashes server-function names with xxhash-rust, which is
+# Boost-licensed (BSL-1.0, OSI-approved and permissive). Allowed for that crate only.
+exceptions = [
+    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
+]
 
 [bans]
 multiple-versions = "warn"

@@ -37,6 +37,7 @@
             cargo-deny
             wasm-bindgen-cli
             binaryen
+            cargo-leptos
             nodejs_22
             poppler-utils
             tectonic
