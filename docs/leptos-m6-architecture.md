@@ -53,10 +53,12 @@ pkg/hunt_ui.css       apps/ui/static/styles.css
 assets/brand/...      logo and hero image
 ```
 
-The script then runs `scripts/check-ui-csp.sh`, which fails when `script-src` or `style-src`
-allows `'unsafe-inline'` or `'unsafe-eval'`, or when `index.html` carries an inline script body,
-a `<style>` block, a `style=` attribute or an `on*=` handler, and prints the raw and gzipped wasm
-size. `scripts/dev-check.sh --tier full` and the CI `wasm-bundle` job both run it.
+The script then runs `hunt check-ui-csp` on the built `index.html`. The command fails when
+`script-src` or `style-src` allows `'unsafe-inline'` or `'unsafe-eval'`, or when `index.html`
+carries an inline script body, a `<style>` block, a `style=` attribute or an `on*=` handler.
+`'wasm-unsafe-eval'` is allowed. The script then prints the raw and gzipped wasm size.
+`scripts/dev-check.sh --tier full` and the CI `wasm-bundle` job both run it. The same rules are
+unit-tested in `hunt-cli`.
 
 Serve the build with `hunt serve --ui-dir target/hunt-ui-dist`. Views are addressed by the same
 `#tab=<slug>` fragments as the static dashboard, and theme, display mode and sidebar state persist

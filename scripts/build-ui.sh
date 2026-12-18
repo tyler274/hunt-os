@@ -41,7 +41,14 @@ for f in index.html boot.js pkg/hunt_ui.js pkg/hunt_ui.css "pkg/hunt_ui.wasm"; d
   [ -s "$out/$f" ] || { echo "build-ui.sh: missing $f in $out" >&2; exit 1; }
 done
 
-"$root/scripts/check-ui-csp.sh" "$out/index.html"
+# Prefer a built `hunt` so the CSP gate does not rebuild the CLI on every UI build.
+if [ -x "$target_dir/debug/hunt" ]; then
+  "$target_dir/debug/hunt" check-ui-csp "$out/index.html"
+elif command -v hunt >/dev/null 2>&1; then
+  hunt check-ui-csp "$out/index.html"
+else
+  cargo run -q -p hunt-cli -- check-ui-csp "$out/index.html"
+fi
 
 raw=$(wc -c <"$wasm")
 gz=$(gzip -9 -c "$wasm" | wc -c)

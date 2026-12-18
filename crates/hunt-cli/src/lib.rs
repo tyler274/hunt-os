@@ -2,6 +2,7 @@
 
 mod board;
 pub mod cred;
+pub mod csp;
 pub mod demo;
 mod prep_guide;
 pub mod receipt_report;
@@ -58,6 +59,9 @@ pub(crate) const DEFAULT_UPDATED_AT: &str = "2026-12-14T23:59:00Z";
 pub enum CliError {
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
+    /// `check-ui-csp` already wrote each violation. `main` prints `message` as-is.
+    #[error("{message}")]
+    Csp { message: String },
     #[error("board argument error: {0}")]
     Board(#[from] agent_board::BoardError),
     #[error(transparent)]
@@ -198,6 +202,10 @@ pub enum Command {
     SyncGmail(SyncGmailOptions),
     ReceiptReport(ReceiptReportOptions),
     Serve(LocalServerConfig),
+    /// Checks one built dashboard HTML file against the Leptos shell CSP.
+    CheckUiCsp {
+        html_path: PathBuf,
+    },
     Demo(DemoOptions),
     Migrate {
         db_path: PathBuf,
@@ -262,6 +270,7 @@ pub fn usage_text() -> &'static str {
   hunt sync-gmail --db <db_path> [--account <acct>]... [--query <q>] [--dry-run] [--input-json <fixture_path>]
   hunt receipt-report --ledger <applications.json> --input-json <gmail.json> --account <acct> [--day <YYYY-MM-DD>] [--json]
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
+  hunt check-ui-csp <index.html>
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
@@ -348,6 +357,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "sync-gmail" => parse_sync_gmail(rest),
         "receipt-report" => receipt_report::parse_receipt_report(rest),
         "serve" => parse_serve(rest),
+        "check-ui-csp" => parse_check_ui_csp(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
         "watchlist" => parse_watchlist(rest),
@@ -975,6 +985,31 @@ fn parse_sync_gmail(args: &[String]) -> Result<Command, CliError> {
     }))
 }
 
+fn parse_check_ui_csp(args: &[String]) -> Result<Command, CliError> {
+    let mut html_path: Option<PathBuf> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for check-ui-csp: {flag}"
+                )));
+            }
+            positional => {
+                if html_path.is_some() {
+                    return Err(CliError::InvalidArgs(format!(
+                        "unexpected extra positional argument: {positional}"
+                    )));
+                }
+                html_path = Some(PathBuf::from(positional));
+            }
+        }
+    }
+    let html_path = html_path
+        .ok_or_else(|| CliError::InvalidArgs("usage: check-ui-csp <index.html>".to_owned()))?;
+    Ok(Command::CheckUiCsp { html_path })
+}
+
 fn parse_serve(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut ui_dir: Option<PathBuf> = None;
@@ -1541,6 +1576,18 @@ pub fn execute_with_transport(
             serve_blocking(config)?;
             Ok(CommandOutcome::Ok("HUNT SERVE: stopped".to_owned()))
         }
+        Command::CheckUiCsp { html_path } => match csp::run_check_ui_csp(&html_path) {
+            Ok(report) => Ok(CommandOutcome::Ok(format!(
+                "check-ui-csp: OK ({})",
+                report.policy
+            ))),
+            Err(csp::CspCheckError::Violations) => Err(CliError::Csp {
+                message: String::new(),
+            }),
+            Err(err) => Err(CliError::Csp {
+                message: err.to_string(),
+            }),
+        },
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
         Command::Migrate { db_path, action } => {
             let store = SqliteStore::open(&db_path)?;
@@ -1829,6 +1876,57 @@ mod tests {
         fn head_status(&self, _url: &str) -> Result<u16, AtsError> {
             Ok(200)
         }
+    }
+
+    #[test]
+    fn check_ui_csp_parses_one_html_path() {
+        let args = ["check-ui-csp", "apps/ui/index.html"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let cmd = parse_args(&args).expect("parse");
+        assert_eq!(
+            cmd,
+            Command::CheckUiCsp {
+                html_path: PathBuf::from("apps/ui/index.html")
+            }
+        );
+        let err = parse_args(&["check-ui-csp".to_owned()]).expect_err("missing path");
+        assert!(err.to_string().contains("usage: check-ui-csp"));
+    }
+
+    #[test]
+    fn check_ui_csp_command_reports_the_declared_policy() {
+        let dir = env::temp_dir().join(format!(
+            "hunt-cli-csp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&dir).expect("tmpdir");
+        let html_path = dir.join("index.html");
+        fs::write(
+            &html_path,
+            r#"<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; style-src 'self'">
+<script type="module" src="./boot.js"></script>"#,
+        )
+        .expect("write html");
+
+        let outcome = execute(Command::CheckUiCsp {
+            html_path: html_path.clone(),
+        })
+        .expect("clean html passes");
+        let CommandOutcome::Ok(output) = outcome else {
+            panic!("expected Ok");
+        };
+        assert!(output.starts_with("check-ui-csp: OK ("));
+        assert!(output.contains("script-src 'self' 'wasm-unsafe-eval'"));
+
+        fs::write(&html_path, "<html><body style=\"color:red\"></body></html>").expect("rewrite");
+        let err = execute(Command::CheckUiCsp { html_path }).expect_err("unsafe html fails");
+        assert!(matches!(err, CliError::Csp { .. }));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
