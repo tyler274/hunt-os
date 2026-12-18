@@ -21,7 +21,7 @@ fn spec(
     }
 }
 
-pub(super) fn specs() -> [McpToolSpec; 7] {
+pub(super) fn specs() -> [McpToolSpec; 8] {
     let agent =
         json!({"type":"string", "pattern":"^[A-Za-z0-9._-]+$", "minLength":1, "maxLength":64});
     let topic =
@@ -92,8 +92,16 @@ pub(super) fn specs() -> [McpToolSpec; 7] {
             }),
         ),
         spec(
+            "board_reap",
+            "Delete the listed claims whose lease has expired. Live claims are never deleted.",
+            &["agent", "resources"],
+            json!({
+                "agent":agent, "resources":resources
+            }),
+        ),
+        spec(
             "board_status",
-            "List registered agents and active claims.",
+            "List registered agents, active claims, and expired stale_claims.",
             &[],
             json!({}),
         ),

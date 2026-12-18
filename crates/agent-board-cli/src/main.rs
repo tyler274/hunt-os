@@ -16,6 +16,7 @@ agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|reque
 agent-board read --agent ID [--topic NAME | --ack-through SEQ] [--limit N]
 agent-board claim --agent ID --resource KEY ... [--ttl-secs N] [--note TEXT]
 agent-board release --agent ID --resource KEY ...
+agent-board reap --agent ID --resource KEY ...
 agent-board status
 agent-board graph
 

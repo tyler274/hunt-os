@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use agent_board::{
-    AgentId, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, MessageKind,
-    ResourceKey, Seq, Topic,
+    AgentId, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply,
+    MessageKind, ResourceKey, Seq, Topic,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -285,4 +285,112 @@ fn denied_batch_leaves_free_keys_unclaimed_and_renewal_extends_expiry() {
             BoardReply::Released { count }
         );
     }
+}
+
+fn status(store: &BoardStore, now: i64) -> (Vec<BoardClaim>, Vec<BoardClaim>) {
+    let BoardReply::Status {
+        claims,
+        stale_claims,
+        ..
+    } = store.apply(BoardCommand::Status, now).unwrap()
+    else {
+        panic!("expected status")
+    };
+    (claims, stale_claims)
+}
+
+fn reap(store: &BoardStore, name: &str, resources: &[&str], now: i64) -> Vec<BoardClaim> {
+    let cmd = BoardCommand::Reap {
+        agent: id(name),
+        resources: keys(resources),
+    };
+    let BoardReply::Reaped { claims } = store.apply(cmd, now).unwrap() else {
+        panic!("expected reaped claims")
+    };
+    claims
+}
+
+#[test]
+fn expired_claims_are_stale_until_reclaimed_or_reaped() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "holder");
+    join(&store, "next");
+    let key = "apply:example";
+    let short = BoardCommand::Claim {
+        agent: id("holder"),
+        resources: keys(&[key, "tracker"]),
+        ttl_secs: 1,
+        note: "apply run".into(),
+    };
+    assert!(matches!(
+        store.apply(short, 100).unwrap(),
+        BoardReply::Claimed { .. }
+    ));
+
+    let (live, stale) = status(&store, 100);
+    assert_eq!(live.len(), 2);
+    assert!(stale.is_empty());
+    let (live, stale) = status(&store, 101);
+    assert!(live.is_empty());
+    assert_eq!(
+        stale
+            .iter()
+            .map(|row| (row.resource.as_str(), row.agent.as_str(), row.expires_at))
+            .collect::<Vec<_>>(),
+        [(key, "holder", 101), ("tracker", "holder", 101)]
+    );
+
+    // Expiry frees the key without a manual delete.
+    assert!(
+        matches!(store.apply(claim("next", &[key]), 102).unwrap(), BoardReply::Claimed { claims } if claims[0].agent == id("next"))
+    );
+    let (live, stale) = status(&store, 102);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].agent, id("next"));
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0].resource.as_str(), "tracker");
+
+    // Reaping deletes only the expired row it names, once.
+    let reaped = reap(&store, "next", &[key, "tracker"], 103);
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].resource.as_str(), "tracker");
+    assert_eq!(reaped[0].agent, id("holder"));
+    assert!(reap(&store, "next", &[key, "tracker"], 103).is_empty());
+    let (live, stale) = status(&store, 103);
+    assert_eq!(live.len(), 1);
+    assert!(stale.is_empty());
+}
+
+#[test]
+fn reap_never_deletes_a_live_claim() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "holder");
+    join(&store, "other");
+    let key = "db:hunt.db";
+    let BoardReply::Claimed { claims } = store.apply(claim("holder", &[key]), 100).unwrap() else {
+        panic!("expected claim")
+    };
+    // The holder was seen at 100 and its lease runs to 160.
+    for (name, now) in [("other", 101), ("holder", 130), ("other", 159)] {
+        assert!(reap(&store, name, &[key], now).is_empty());
+    }
+    let (live, stale) = status(&store, 159);
+    assert_eq!(live, claims);
+    assert!(stale.is_empty());
+    assert!(
+        matches!(store.apply(claim("other", &[key]), 159).unwrap(), BoardReply::ClaimDenied { held } if held == claims)
+    );
+    assert!(matches!(
+        store.apply(
+            BoardCommand::Reap {
+                agent: id("ghost"),
+                resources: keys(&[key]),
+            },
+            200
+        ),
+        Err(StoreError::Board(BoardError::UnknownAgent))
+    ));
+    assert_eq!(status(&store, 200).1, claims);
 }

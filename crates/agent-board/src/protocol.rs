@@ -136,7 +136,14 @@ pub enum BoardCommand {
         agent: AgentId,
         resources: Vec<ResourceKey>,
     },
-    /// List registered agents and unexpired leases without reading any inbox.
+    /// Delete the listed claims whose lease has ended, whoever held them.
+    /// A live claim is never deleted.
+    Reap {
+        agent: AgentId,
+        resources: Vec<ResourceKey>,
+    },
+    /// List registered agents, unexpired leases and expired leases still on file,
+    /// without reading any inbox.
     Status,
     /// Return who mentioned whom, weighted by distinct posts.
     Graph,
@@ -189,7 +196,9 @@ impl BoardCommand {
                     return Err(BoardError::Invalid("ack_through"));
                 }
             }
-            Self::Claim { resources, .. } | Self::Release { resources, .. } => {
+            Self::Claim { resources, .. }
+            | Self::Release { resources, .. }
+            | Self::Reap { resources, .. } => {
                 if !(1..=64).contains(&resources.len())
                     || resources
                         .iter()
@@ -261,9 +270,16 @@ pub enum BoardReply {
     Released {
         count: u64,
     },
+    /// Expired claims deleted by this call, ordered by resource.
+    Reaped {
+        claims: Vec<BoardClaim>,
+    },
     Status {
         agents: Vec<BoardAgent>,
+        /// Leases with `expires_at` after now.
         claims: Vec<BoardClaim>,
+        /// Leases with `expires_at` at or before now. Any agent may claim these keys.
+        stale_claims: Vec<BoardClaim>,
     },
     /// Mention edges ordered by sender, then mentioned agent.
     Graph {

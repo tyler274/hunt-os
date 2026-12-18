@@ -83,5 +83,20 @@ echo "board-swarm-scenario: ok - CLI and MCP graph JSON match"
 status=$(mcp_call 7 board_status '{}')
 expect '(.claims | length) == 1 and .claims[0].agent == "mcp-b" and .claims[0].resource == "apply:example"' "$status" "B holds apply:example"
 
+# Stale claims: A's one-second lease on `tracker` lapses. Status lists it as stale,
+# reaping B's live claim deletes nothing, and reaping the stale one deletes it once.
+board_cli claim --agent cli-a --resource tracker --ttl-secs 1 >/dev/null
+sleep 2
+status=$(mcp_call 8 board_status '{}')
+expect '(.stale_claims | length) == 1 and .stale_claims[0].resource == "tracker" and .stale_claims[0].agent == "cli-a" and all(.claims[]; .resource != "tracker")' "$status" "expired tracker lease is stale"
+kept=$(board_cli reap --agent cli-a --resource apply:example)
+expect '.status == "reaped" and (.claims | length) == 0' "$kept" "A cannot reap B's live claim"
+reaped=$(mcp_call 9 board_reap '{"agent":"mcp-b","resources":["tracker"]}')
+expect '.status == "reaped" and (.claims | length) == 1 and .claims[0].agent == "cli-a"' "$reaped" "B reaped the stale tracker lease"
+again=$(board_cli reap --agent cli-a --resource tracker)
+expect '(.claims | length) == 0' "$again" "second reap is empty"
+status=$(board_cli status)
+expect '(.stale_claims | length) == 0 and (.claims | length) == 1 and .claims[0].agent == "mcp-b"' "$status" "B still holds apply:example"
+
 echo "board-swarm-scenario: final status $status"
 echo "board-swarm-scenario: hunt and hunt-mcp shared one board"
