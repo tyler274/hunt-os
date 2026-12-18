@@ -1,4 +1,200 @@
 {
+  "applyQueue": {
+    "all-blocked": {
+      "ok": {
+        "blocked": [
+          {
+            "nextAction": "Re-render the tailored resume",
+            "reason": "Resume PDF is two pages",
+            "row": 13,
+            "selected": false
+          },
+          {
+            "nextAction": "",
+            "reason": "Duplicate of an earlier submission",
+            "row": 14,
+            "selected": false
+          }
+        ],
+        "matching": 4,
+        "ready": [
+          {
+            "readiness": "pending",
+            "row": 15,
+            "selected": false
+          },
+          {
+            "readiness": "pending",
+            "row": 16,
+            "selected": false
+          }
+        ],
+        "suggestion": {
+          "outcome": "no_eligible_roles"
+        }
+      }
+    },
+    "ats-filter-overrides-busiest-origin": {
+      "ok": {
+        "blocked": [],
+        "matching": 1,
+        "ready": [
+          {
+            "readiness": "unchecked",
+            "row": 16,
+            "selected": false
+          }
+        ],
+        "suggestion": {
+          "ats": "Greenhouse",
+          "outcome": "batch",
+          "remaining": 8,
+          "rows": [
+            16
+          ],
+          "verified": 0
+        }
+      }
+    },
+    "blocked-but-verified": {
+      "error": "a blocked role cannot have a verified resume at line 1 column 114"
+    },
+    "blocked-without-reason": {
+      "error": "a blocked role must carry a non-empty reason at line 1 column 98"
+    },
+    "duplicate-verdict": {
+      "error": "duplicate verdict for opportunity 'civic-mesh-web-01' at line 1 column 183"
+    },
+    "invalid-opportunity-id": {
+      "error": "OpportunityId contains invalid characters: \"bad id!\" at line 1 column 24"
+    },
+    "malformed-json": {
+      "error": "EOF while parsing a value at line 1 column 18"
+    },
+    "mixed-verdicts": {
+      "ok": {
+        "blocked": [
+          {
+            "nextAction": "Wait for the cap window to roll over",
+            "reason": "Rolling cap reached for Civic Mesh",
+            "row": 15,
+            "selected": false
+          }
+        ],
+        "matching": 4,
+        "ready": [
+          {
+            "readiness": "verified",
+            "row": 13,
+            "selected": false
+          },
+          {
+            "readiness": "unchecked",
+            "row": 14,
+            "selected": false
+          },
+          {
+            "readiness": "unchecked",
+            "row": 16,
+            "selected": false
+          }
+        ],
+        "suggestion": {
+          "ats": "Workday",
+          "outcome": "batch",
+          "remaining": 8,
+          "rows": [
+            13
+          ],
+          "verified": 1
+        }
+      }
+    },
+    "no-verdicts-yet": {
+      "ok": {
+        "blocked": [],
+        "matching": 4,
+        "ready": [
+          {
+            "readiness": "pending",
+            "row": 13,
+            "selected": false
+          },
+          {
+            "readiness": "pending",
+            "row": 14,
+            "selected": false
+          },
+          {
+            "readiness": "pending",
+            "row": 15,
+            "selected": false
+          },
+          {
+            "readiness": "pending",
+            "row": 16,
+            "selected": false
+          }
+        ],
+        "suggestion": {
+          "outcome": "no_eligible_roles"
+        }
+      }
+    },
+    "search-no-match": {
+      "ok": {
+        "blocked": [],
+        "matching": 0,
+        "ready": [],
+        "suggestion": {
+          "outcome": "no_eligible_roles"
+        }
+      }
+    },
+    "selection-pinned-outside-filter": {
+      "ok": {
+        "blocked": [
+          {
+            "nextAction": "",
+            "reason": "Recruiter lock active",
+            "row": 15,
+            "selected": true
+          }
+        ],
+        "matching": 1,
+        "ready": [
+          {
+            "readiness": "unchecked",
+            "row": 13,
+            "selected": true
+          },
+          {
+            "readiness": "verified",
+            "row": 16,
+            "selected": false
+          }
+        ],
+        "suggestion": {
+          "ats": "Greenhouse",
+          "outcome": "batch",
+          "remaining": 8,
+          "rows": [
+            16
+          ],
+          "verified": 1
+        }
+      }
+    },
+    "unknown-ats": {
+      "error": "unknown variant `Taleo`, expected one of `Workday`, `Ashby`, `Greenhouse`, `Lever`, `Gem`, `iCIMS`, `Oxide`, `Amazon`, `Google`, `BambooHR`, `SmartRecruiters`, `Oracle Cloud`, `Rippling`, `USAJOBS`, `Custom` at line 1 column 15"
+    },
+    "unknown-field": {
+      "error": "unknown field `limit`, expected one of `search`, `ats`, `selected`, `verdicts` at line 1 column 22"
+    },
+    "verdict-missing-eligible": {
+      "error": "missing field `eligible` at line 1 column 78"
+    }
+  },
   "charts": {
     "ats": [
       {

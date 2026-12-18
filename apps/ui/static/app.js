@@ -157,7 +157,7 @@
     applyFilters: { ats: 'all', search: '' },
     applyMode: 'dry_run',
     applySelectedIds: new Set(),
-    applyQueueVerdicts: new Map(),
+    applyQueueRoles: [],
     applyQueueLoaded: false,
     applyReview: null,
     applyProfileOpen: false,
@@ -1020,17 +1020,31 @@
     return ledgerViewFallback();
   }
 
+  // Apply Queue ranking and the next safe batch from Rust (`ApplyQueueView`), or the JS fallback.
+  function computeApplyQueue() {
+    const ledger = rustLedgerFor(state.applications, state.meta);
+    if (ledger) {
+      try {
+        const today = state.stats?.totals?.todayDate || campaignToday();
+        return JSON.parse(ledger.applyQueueJson(JSON.stringify(currentApplyQueueQuery()), today));
+      } catch (err) {
+        setRustEngineFallback(`apply queue failed: ${err?.message || err}`);
+      }
+    }
+    return applyQueueFallback();
+  }
+
   function renderEngineBadge() {
     const badge = $('engine-badge');
     if (!badge) return;
     badge.classList.remove('engine-badge-active', 'engine-badge-fallback');
     if (rustEngine.status === 'active') {
-      badge.textContent = `Rust WASM · stats, charts, filters + search`;
-      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats, KPI and chart math, ledger filters and offline search run in Rust`;
+      badge.textContent = `Rust WASM · stats, charts, filters, apply queue + search`;
+      badge.title = `hunt-wasm ${rustEngine.version} loaded in ${rustEngine.loadMs.toFixed(1)}ms; dashboard stats, KPI and chart math, ledger filters, Apply Queue ranking and offline search run in Rust`;
       badge.classList.add('engine-badge-active');
     } else if (rustEngine.status === 'fallback') {
       badge.textContent = 'JS fallback · Rust WASM unavailable';
-      badge.title = `Stats, charts, ledger filters and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
+      badge.title = `Stats, charts, ledger filters, Apply Queue ranking and offline search use the reduced JavaScript fallback (${rustEngine.reason})`;
       badge.classList.add('engine-badge-fallback');
     } else {
       badge.textContent = 'Rust WASM loading…';
@@ -2361,21 +2375,98 @@
     }
   }
 
-  function queuedApplyCandidates() {
+  // Apply Queue ATS filter keys mapped to `AtsPlatform` names.
+  const APPLY_ATS_PLATFORMS = {
+    greenhouse: 'Greenhouse',
+    ashby: 'Ashby',
+    lever: 'Lever',
+    workday: 'Workday',
+    icims: 'iCIMS',
+  };
+
+  function currentApplyQueueQuery() {
     const f = state.applyFilters;
-    const q = String(f.search || '').trim().toLowerCase();
-    const atsFilter = String(f.ats || 'all').toLowerCase();
-    return state.applications.filter((a) => {
-      if (!a || !a.id) return false;
-      const st = String(a.status || 'queued').toLowerCase();
-      if (!['queued', 'ready_to_submit', 'action_needed'].includes(st)) return false;
-      if (atsFilter !== 'all' && String(a.ats || '').toLowerCase() !== atsFilter) return false;
-      if (q) {
-        const blob = [a.company, a.role, a.reqId, a.ats, a.location, a.resume, a.track].join(' ').toLowerCase();
-        if (!blob.includes(q)) return false;
-      }
-      return true;
+    return {
+      search: String(f.search || ''),
+      ats: APPLY_ATS_PLATFORMS[f.ats] || null,
+      selected: Array.from(state.applySelectedIds),
+      verdicts: state.applyQueueRoles,
+    };
+  }
+
+  // JS fallback for `ApplyQueueView` (used only when the Rust WASM engine is unavailable).
+  function applyQueueFallback() {
+    const q = currentApplyQueueQuery();
+    const needle = q.search.trim().toLowerCase();
+    const verdicts = new Map(q.verdicts.map((v) => [v.opportunity_id, v]));
+    const READINESS_ORDER = { verified: 0, unchecked: 1, pending: 2 };
+    const readinessOf = (v) => (!v ? 'pending' : v.resume_verified ? 'verified' : 'unchecked');
+    const matching = [];
+    state.applications.forEach((a, row) => {
+      if (!['queued', 'ready_to_submit', 'action_needed'].includes(a.status)) return;
+      if (q.ats && a.ats !== q.ats) return;
+      const blob = [a.company, a.role, a.reqId, a.ats, a.location, a.resume, a.track].join(' ').toLowerCase();
+      if (needle && !blob.includes(needle)) return;
+      matching.push(row);
     });
+    const selectedRows = state.applications
+      .map((a, row) => (state.applySelectedIds.has(a.id) && !matching.includes(row) ? row : -1))
+      .filter((row) => row >= 0);
+    const ready = [];
+    const blocked = [];
+    for (const row of selectedRows.concat(matching)) {
+      const id = state.applications[row].id;
+      const v = verdicts.get(id);
+      const selected = state.applySelectedIds.has(id);
+      if (v && v.eligible === false) {
+        blocked.push({ row, selected, reason: v.reason || '', nextAction: v.next_action || '' });
+      } else {
+        ready.push({ row, readiness: readinessOf(v), selected });
+      }
+    }
+    ready.sort((a, b) => Number(b.selected) - Number(a.selected) || READINESS_ORDER[a.readiness] - READINESS_ORDER[b.readiness]);
+
+    const { remaining } = dailyGoalProgress();
+    let suggestion = { outcome: 'no_eligible_roles' };
+    if (remaining <= 0) {
+      suggestion = { outcome: 'goal_reached' };
+    } else {
+      const passing = matching
+        .map((row) => ({ row, v: verdicts.get(state.applications[row].id) }))
+        .filter(({ v }) => v && v.eligible === true)
+        .map(({ row, v }) => ({ row, readiness: readinessOf(v), ats: state.applications[row].ats }));
+      let ats = q.ats;
+      if (!ats) {
+        const counts = new Map();
+        for (const p of passing) {
+          const c = counts.get(p.ats) || { verified: 0, total: 0 };
+          c.total += 1;
+          if (p.readiness === 'verified') c.verified += 1;
+          counts.set(p.ats, c);
+        }
+        let best = null;
+        for (const [name, c] of counts) {
+          if (!best || c.verified > best.verified || (c.verified === best.verified && c.total > best.total)) {
+            best = c;
+            ats = name;
+          }
+        }
+      }
+      const picks = passing
+        .filter((p) => p.ats === ats)
+        .sort((a, b) => READINESS_ORDER[a.readiness] - READINESS_ORDER[b.readiness])
+        .slice(0, remaining);
+      if (picks.length) {
+        suggestion = {
+          outcome: 'batch',
+          ats,
+          rows: picks.map((p) => p.row),
+          verified: picks.filter((p) => p.readiness === 'verified').length,
+          remaining,
+        };
+      }
+    }
+    return { matching: matching.length, ready, blocked, suggestion };
   }
 
   /** One definition of today's progress, shared by Overview and Apply Queue. */
@@ -2390,22 +2481,6 @@
       pct: Math.min(100, Math.round((confirmed / goal) * 100)),
       date: t.todayDate || '',
     };
-  }
-
-  function applyVerdictFor(id) {
-    return state.applyQueueVerdicts.get(id) || null;
-  }
-
-  /** 0 = gate passed with a verified 1-page PDF, 1 = gate passed but PDF unchecked, 2 = not yet judged. */
-  function applyReadinessRank(id) {
-    const v = applyVerdictFor(id);
-    if (!v) return 2;
-    return v.resume_verified ? 0 : 1;
-  }
-
-  function isApplyBlocked(id) {
-    const v = applyVerdictFor(id);
-    return Boolean(v && v.eligible === false);
   }
 
   function selectedApplyIds() {
@@ -2437,23 +2512,15 @@
       const resp = await fetch('/api/apply/queue', { cache: 'no-cache' });
       if (!resp.ok) return;
       const body = await resp.json();
-      const next = new Map();
-      for (const role of Array.isArray(body.roles) ? body.roles : []) {
-        if (role && role.opportunity_id) next.set(role.opportunity_id, role);
-      }
-      state.applyQueueVerdicts = next;
+      state.applyQueueRoles = Array.isArray(body.roles) ? body.roles : [];
       state.applyQueueLoaded = true;
     } catch (_) {}
   }
 
-  /**
-   * Stages (never launches) the next safe batch from one ATS origin: the active ATS
-   * filter when set, otherwise the origin with the most gate-passing roles. Verified
-   * PDFs rank first and the batch is capped by today's remaining goal.
-   */
+  /** Stages (never launches) the batch `ApplyQueueView.suggestion` proposes. */
   function suggestSafeApplyBatch() {
-    const { remaining } = dailyGoalProgress();
-    if (remaining <= 0) {
+    const { suggestion } = computeApplyQueue();
+    if (suggestion.outcome === 'goal_reached') {
       showApplyFeedback('Daily goal reached for this campaign day; no batch suggested.', true);
       return;
     }
@@ -2461,40 +2528,13 @@
       showApplyFeedback('Pre-flight verdicts have not loaded yet; refresh and try again.', true);
       return;
     }
-    const ready = queuedApplyCandidates().filter((a) => {
-      const v = applyVerdictFor(a.id);
-      return v && v.eligible === true;
-    });
-    let origin = String(state.applyFilters.ats || 'all').toLowerCase();
-    if (origin === 'all') {
-      const counts = new Map();
-      for (const a of ready) {
-        const ats = String(a.ats || '').toLowerCase();
-        const c = counts.get(ats) || { verified: 0, total: 0 };
-        c.total += 1;
-        if (applyReadinessRank(a.id) === 0) c.verified += 1;
-        counts.set(ats, c);
-      }
-      origin = '';
-      let best = null;
-      for (const [ats, c] of counts) {
-        if (!best || c.verified > best.verified || (c.verified === best.verified && c.total > best.total)) {
-          best = c;
-          origin = ats;
-        }
-      }
-    }
-    const picks = ready
-      .filter((a) => String(a.ats || '').toLowerCase() === origin)
-      .sort((a, b) => applyReadinessRank(a.id) - applyReadinessRank(b.id))
-      .slice(0, remaining);
-    state.applySelectedIds = new Set(picks.map((a) => a.id));
+    const rows = suggestion.outcome === 'batch' ? suggestion.rows : [];
+    state.applySelectedIds = new Set(rows.map((i) => state.applications[i].id));
     invalidateApplyReview();
     renderApplyCandidates();
-    if (picks.length) {
-      const verified = picks.filter((a) => applyReadinessRank(a.id) === 0).length;
+    if (rows.length) {
       showApplyFeedback(
-        `Suggested ${picks.length} ${origin} role(s) (${verified} with verified PDFs), capped at ${remaining} remaining today. Review the batch before anything runs.`,
+        `Suggested ${rows.length} ${suggestion.ats} role(s) (${suggestion.verified} with verified PDFs), capped at ${suggestion.remaining} remaining today. Review the batch before anything runs.`,
         false
       );
     } else {
@@ -2847,19 +2887,7 @@
     if (reviewBtn) reviewBtn.disabled = selectedCount === 0;
     if (launchBtn) launchBtn.disabled = !applyReviewIsCurrent();
 
-    const candidates = queuedApplyCandidates();
-    const visibleIds = new Set(candidates.map((a) => a.id));
-    // Selected roles stay visible even when the current filter would hide them.
-    const hiddenSelected = state.applications.filter(
-      (a) => a && a.id && state.applySelectedIds.has(a.id) && !visibleIds.has(a.id)
-    );
-    const pool = hiddenSelected.concat(candidates);
-    const ready = pool.filter((a) => !isApplyBlocked(a.id));
-    const blocked = pool.filter((a) => isApplyBlocked(a.id));
-    ready.sort((a, b) => {
-      const sel = Number(state.applySelectedIds.has(b.id)) - Number(state.applySelectedIds.has(a.id));
-      return sel || applyReadinessRank(a.id) - applyReadinessRank(b.id);
-    });
+    const { ready, blocked } = computeApplyQueue();
 
     listEl.replaceChildren();
     if (!ready.length) {
@@ -2867,7 +2895,7 @@
         createEl('div', 'vault-item', 'No gate-passing queued roles match this ATS & search filter.')
       );
     }
-    for (const app of ready) listEl.appendChild(buildApplyCandidateRow(app, false));
+    for (const c of ready) listEl.appendChild(buildApplyCandidateRow(state.applications[c.row], c));
 
     const blockedEl = $('apply-blocked-candidates');
     const blockedHead = $('apply-blocked-count');
@@ -2875,7 +2903,7 @@
     $('apply-blocked-section')?.classList.toggle('hidden', blocked.length === 0);
     if (blockedEl) {
       blockedEl.replaceChildren();
-      for (const app of blocked) blockedEl.appendChild(buildApplyCandidateRow(app, true));
+      for (const c of blocked) blockedEl.appendChild(buildApplyCandidateRow(state.applications[c.row], c));
     }
 
     renderApplyReviewPanel();
@@ -2916,8 +2944,16 @@
     return wrap;
   }
 
-  function buildApplyCandidateRow(app, blocked) {
-    const checked = state.applySelectedIds.has(app.id);
+  const APPLY_READINESS_LABELS = {
+    verified: 'Verified 1-page PDF',
+    unchecked: 'PDF not verified',
+    pending: 'Pre-flight pending',
+  };
+
+  /** `candidate` is a `ReadyCandidate` (has `readiness`) or a `BlockedCandidate` (has `reason`). */
+  function buildApplyCandidateRow(app, candidate) {
+    const blocked = !candidate.readiness;
+    const checked = candidate.selected;
     const row = createEl(
       'div',
       `apply-candidate-row${checked ? ' is-checked' : ''}${blocked ? ' is-blocked' : ''}`
@@ -2943,20 +2979,18 @@
     info.appendChild(title);
     info.appendChild(buildReqIdCopy(app.reqId));
     const meta = createEl('div', 'role-meta');
-    const verdict = applyVerdictFor(app.id);
     if (!blocked) {
-      const rank = applyReadinessRank(app.id);
-      const label = ['Verified 1-page PDF', 'PDF not verified', 'Pre-flight pending'][rank];
-      meta.appendChild(createEl('span', `chip apply-readiness-${rank}`, label));
+      const label = APPLY_READINESS_LABELS[candidate.readiness];
+      meta.appendChild(createEl('span', `chip apply-readiness-${candidate.readiness}`, label));
     }
     if (app.ats) meta.appendChild(createEl('span', 'chip', app.ats));
     if (app.location) meta.appendChild(createEl('span', 'chip', app.location));
     if (app.resume) meta.appendChild(createEl('span', 'chip', app.resume));
     info.appendChild(meta);
-    if (blocked && verdict) {
-      info.appendChild(createEl('div', 'apply-block-reason', verdict.reason || 'Blocked by pre-flight gate'));
-      if (verdict.next_action) {
-        info.appendChild(createEl('div', 'apply-block-next', `Next: ${verdict.next_action}`));
+    if (blocked) {
+      info.appendChild(createEl('div', 'apply-block-reason', candidate.reason));
+      if (candidate.nextAction) {
+        info.appendChild(createEl('div', 'apply-block-next', `Next: ${candidate.nextAction}`));
       }
     }
     left.appendChild(info);
@@ -3182,7 +3216,7 @@
     if (profBtn) profBtn.classList.toggle('hidden', !isLive);
     if (refBtn) refBtn.classList.toggle('hidden', !isLive);
 
-    const queuedCount = queuedApplyCandidates().length;
+    const queuedCount = computeApplyQueue().matching;
     if (countPill) {
       countPill.textContent = String(queuedCount);
       countPill.classList.toggle('hidden', !isLive || queuedCount === 0);
