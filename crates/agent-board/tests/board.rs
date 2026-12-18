@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use agent_board::{
-    AgentId, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply,
-    MessageKind, ResourceKey, Seq, Topic,
+    AgentId, AgentState, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage,
+    BoardReply, MessageKind, ResourceKey, Seq, Topic,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -33,13 +33,18 @@ fn id(name: &str) -> AgentId {
 }
 
 fn join(store: &BoardStore, name: &str) {
+    join_as(store, name, AgentState::Active, 100);
+}
+
+fn join_as(store: &BoardStore, name: &str, state: AgentState, now: i64) {
     let cmd = BoardCommand::Join {
         agent: id(name),
         harness: "shell".into(),
         role: "worker".into(),
+        state,
     };
     assert!(matches!(
-        store.apply(cmd, 100).unwrap(),
+        store.apply(cmd, now).unwrap(),
         BoardReply::Joined { .. }
     ));
 }
@@ -393,4 +398,169 @@ fn reap_never_deletes_a_live_claim() {
         Err(StoreError::Board(BoardError::UnknownAgent))
     ));
     assert_eq!(status(&store, 200).1, claims);
+}
+
+fn agents(store: &BoardStore, now: i64) -> Vec<BoardAgent> {
+    let BoardReply::Status { agents, .. } = store.apply(BoardCommand::Status, now).unwrap() else {
+        panic!("expected status")
+    };
+    agents
+}
+
+fn read_as(
+    store: &BoardStore,
+    name: &str,
+    topic: Option<&str>,
+    now: i64,
+) -> (Vec<BoardMessage>, bool) {
+    let cmd = BoardCommand::Read {
+        agent: id(name),
+        ack_through: None,
+        topic: topic.map(|t| Topic::parse(t).unwrap()),
+        limit: 1,
+    };
+    let BoardReply::Messages {
+        messages,
+        mentioned,
+        ..
+    } = store.apply(cmd, now).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    (messages, mentioned)
+}
+
+#[test]
+fn brief_is_a_public_request_that_mentions_the_worker() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    for name in ["lead", "verifier", "bystander"] {
+        join(&store, name);
+    }
+    let brief = |worker: &str| BoardCommand::Brief {
+        agent: id("lead"),
+        worker: id(worker),
+        role: "verify".into(),
+        body: "run the full check".into(),
+    };
+    assert!(matches!(
+        store.apply(brief("ghost"), 101),
+        Err(StoreError::Board(BoardError::UnknownAgent))
+    ));
+    let BoardReply::Posted { seq } = store.apply(brief("verifier"), 101).unwrap() else {
+        panic!("expected posted brief")
+    };
+
+    let (messages, mentioned) = read_as(&store, "verifier", None, 102);
+    assert!(mentioned);
+    assert_eq!(messages.len(), 1);
+    let message = &messages[0];
+    assert_eq!(message.seq, seq);
+    assert_eq!(message.from, id("lead"));
+    assert_eq!(message.topic.as_str(), "brief");
+    assert_eq!(message.to, None);
+    assert_eq!(message.kind, MessageKind::Request);
+    assert_eq!(message.body, "@verifier (verify): run the full check");
+
+    // The bystander sees the same public brief, not a private message, and is not mentioned.
+    let (seen, mentioned) = read_as(&store, "bystander", None, 102);
+    assert_eq!(seen, messages);
+    assert!(!mentioned);
+    assert_eq!(
+        edges(&store),
+        [BoardEdge {
+            from: id("lead"),
+            to: id("verifier"),
+            count: 1,
+            last_seq: seq,
+        }]
+    );
+}
+
+#[test]
+fn waiting_agent_sees_a_later_mention_and_keeps_its_claims() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "lead");
+    join(&store, "verifier");
+    let BoardReply::Claimed { claims } = store
+        .apply(claim("verifier", &["task:check"]), 100)
+        .unwrap()
+    else {
+        panic!("expected claim")
+    };
+    join_as(&store, "verifier", AgentState::Waiting, 110);
+    let roster = agents(&store, 110);
+    assert_eq!(roster[1].agent, id("verifier"));
+    assert_eq!(roster[1].state, AgentState::Waiting);
+    assert_eq!(roster[0].state, AgentState::Active);
+    // Waiting neither releases nor renews: the lease still ends at 160.
+    assert_eq!(status(&store, 159).0, claims);
+    assert_eq!(claims[0].expires_at, 160);
+
+    send(&store, post("lead", None, "work", "no names here", None));
+    let (messages, mentioned) = read_as(&store, "verifier", None, 120);
+    assert_eq!(messages.len(), 1);
+    assert!(!mentioned);
+
+    // A private note to someone else that names the verifier is invisible to it.
+    send(
+        &store,
+        post("verifier", Some("lead"), "work", "self note", None),
+    );
+    join(&store, "other");
+    send(
+        &store,
+        post("lead", Some("other"), "work", "@verifier is slow", None),
+    );
+    assert!(!read_as(&store, "verifier", None, 121).1);
+
+    // A mention beyond the returned page, and outside a topic filter, still counts.
+    let mention = send(
+        &store,
+        post("lead", None, "review", "@verifier wake up", None),
+    );
+    let (page, mentioned) = read_as(&store, "verifier", Some("work"), 122);
+    assert!(mentioned);
+    assert!(page.iter().all(|m| m.seq < mention));
+    assert_eq!(agents(&store, 122)[2].state, AgentState::Waiting);
+
+    // Acknowledging past the mention clears it; rejoining active is the client's move.
+    let first = page[0].seq;
+    let ack = |through| BoardCommand::Read {
+        agent: id("verifier"),
+        ack_through: Some(through),
+        topic: None,
+        limit: 50,
+    };
+    let BoardReply::Messages { mentioned, .. } = store.apply(ack(first), 123).unwrap() else {
+        panic!("expected inbox")
+    };
+    assert!(mentioned);
+    let BoardReply::Messages { mentioned, .. } = store.apply(ack(mention), 124).unwrap() else {
+        panic!("expected inbox")
+    };
+    assert!(!mentioned);
+    join_as(&store, "verifier", AgentState::Active, 125);
+    assert_eq!(agents(&store, 125)[2].state, AgentState::Active);
+    assert_eq!(status(&store, 125).0, claims);
+}
+
+#[test]
+fn join_state_defaults_to_active_on_the_wire() {
+    let cmd: BoardCommand = serde_json::from_value(serde_json::json!({
+        "action": "join", "agent": "a", "harness": "h", "role": "r"
+    }))
+    .unwrap();
+    assert!(matches!(
+        cmd,
+        BoardCommand::Join {
+            state: AgentState::Active,
+            ..
+        }
+    ));
+    assert!(serde_json::from_value::<BoardCommand>(serde_json::json!({
+        "action": "join", "agent": "a", "harness": "h", "role": "r", "state": "asleep"
+    }))
+    .is_err());
 }

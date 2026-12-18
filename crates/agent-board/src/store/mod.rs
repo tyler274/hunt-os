@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    AgentId, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply,
-    MessageKind, ResourceKey, Seq, Topic,
+    brief_body, AgentId, AgentState, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
+    BoardMessage, BoardReply, MessageKind, ResourceKey, Seq, Topic, BRIEF_TOPIC,
 };
 use sea_orm::{
     sea_query::OnConflict, ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection,
@@ -149,11 +149,14 @@ async fn dispatch(
             agent: id,
             harness,
             role,
+            state,
         } => {
+            // Only the agent row changes: claims keep their holder and expiry.
             agent::Entity::insert(agent::ActiveModel {
                 id: Set(id.to_string()),
                 harness: Set(harness.clone()),
                 role: Set(role.clone()),
+                state: Set(state.as_str().to_owned()),
                 last_seen: Set(now),
                 cursor: Set(None),
             })
@@ -162,6 +165,7 @@ async fn dispatch(
                     .update_columns([
                         agent::Column::Harness,
                         agent::Column::Role,
+                        agent::Column::State,
                         agent::Column::LastSeen,
                     ])
                     .to_owned(),
@@ -192,7 +196,8 @@ async fn dispatch(
             });
         }
         BoardCommand::Post { from, .. } => from,
-        BoardCommand::Read { agent, .. }
+        BoardCommand::Brief { agent, .. }
+        | BoardCommand::Read { agent, .. }
         | BoardCommand::Claim { agent, .. }
         | BoardCommand::Release { agent, .. }
         | BoardCommand::Reap { agent, .. } => agent,
@@ -221,6 +226,25 @@ async fn dispatch(
                 created_at: Set(now),
             };
             post(tx, candidate, &from, kind).await?
+        }
+        BoardCommand::Brief {
+            agent,
+            worker,
+            role,
+            body,
+        } => {
+            registered(tx, &worker).await?;
+            let candidate = message::ActiveModel {
+                seq: NotSet,
+                sender: Set(agent.to_string()),
+                topic: Set(BRIEF_TOPIC.to_owned()),
+                recipient: Set(None),
+                kind_json: Set(serde_json::to_string(&MessageKind::Request)?),
+                body: Set(brief_body(&worker, &role, &body)),
+                dedupe_key: Set(None),
+                created_at: Set(now),
+            };
+            post(tx, candidate, &agent, MessageKind::Request).await?
         }
         BoardCommand::Read {
             agent,
@@ -254,7 +278,12 @@ async fn dispatch(
                 .into_iter()
                 .map(decode_message)
                 .collect::<Result<_, _>>()?;
-            BoardReply::Messages { messages, cursor }
+            let mentioned = mentioned_since(tx, &agent, cursor).await?;
+            BoardReply::Messages {
+                messages,
+                cursor,
+                mentioned,
+            }
         }
         BoardCommand::Claim {
             agent,
@@ -304,6 +333,32 @@ async fn dispatch(
     };
     update.update(tx).await?;
     Ok(reply)
+}
+
+/// Whether any message in the reader's unacknowledged inbox mentions it,
+/// regardless of topic filter or page size.
+async fn mentioned_since(
+    tx: &DatabaseTransaction,
+    id: &AgentId,
+    cursor: Option<Seq>,
+) -> Result<bool, StoreError> {
+    let seqs = mention::Entity::find()
+        .select_only()
+        .column(mention::Column::Seq)
+        .filter(mention::Column::Mentioned.eq(id.as_str()))
+        .filter(mention::Column::Seq.gt(cursor.map_or(0, Seq::get)))
+        .into_tuple::<i64>()
+        .all(tx)
+        .await?;
+    if seqs.is_empty() {
+        return Ok(false);
+    }
+    // A direct message to someone else can name this agent; it is not visible here.
+    Ok(inbox(id, cursor)
+        .filter(message::Column::Seq.is_in(seqs))
+        .one(tx)
+        .await?
+        .is_some())
 }
 
 fn inbox(id: &AgentId, cursor: Option<Seq>) -> sea_orm::Select<message::Entity> {
@@ -527,6 +582,7 @@ async fn snapshot(
                 agent: AgentId::parse(row.id)?,
                 harness: row.harness,
                 role: row.role,
+                state: AgentState::parse(&row.state)?,
                 last_seen: row.last_seen,
             })
         })

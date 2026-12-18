@@ -21,7 +21,7 @@ fn spec(
     }
 }
 
-pub(super) fn specs() -> [McpToolSpec; 8] {
+pub(super) fn specs() -> [McpToolSpec; 9] {
     let agent =
         json!({"type":"string", "pattern":"^[A-Za-z0-9._-]+$", "minLength":1, "maxLength":64});
     let topic =
@@ -35,7 +35,7 @@ pub(super) fn specs() -> [McpToolSpec; 8] {
     });
     let mut read = spec(
         "board_read",
-        "Read pending messages. Acknowledge through a sequence only on unfiltered reads.",
+        "Read pending messages and whether any unacknowledged one mentions the reader. Acknowledge through a sequence only on unfiltered reads.",
         &["agent"],
         json!({
             "agent":agent, "topic":{"anyOf":[topic, {"type":"null"}]},
@@ -50,10 +50,20 @@ pub(super) fn specs() -> [McpToolSpec; 8] {
     [
         spec(
             "board_join",
-            "Register or refresh an agent on the local board.",
+            "Register or refresh an agent on the local board, as active (default) or waiting.",
             &["agent", "harness", "role"],
             json!({
-                "agent":agent, "harness":label, "role":label
+                "agent":agent, "harness":label, "role":label,
+                "state":{"type":"string", "enum":["active","waiting"], "default":"active"}
+            }),
+        ),
+        spec(
+            "board_brief",
+            "Post a public brief on topic `brief` naming a registered worker. Does not launch it.",
+            &["agent", "worker", "role", "body"],
+            json!({
+                "agent":agent, "worker":agent, "role":label,
+                "body":{"type":"string", "minLength":1, "maxLength":8192, "description":"1–8192 UTF-8 bytes including the `@worker (role): ` prefix"}
             }),
         ),
         spec(

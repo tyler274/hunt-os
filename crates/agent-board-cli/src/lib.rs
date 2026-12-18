@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use agent_board::{AgentId, BoardCommand, MessageKind, ResourceKey, Seq, Topic};
+use agent_board::{AgentId, AgentState, BoardCommand, MessageKind, ResourceKey, Seq, Topic};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
@@ -69,6 +69,17 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             agent: AgentId::parse(required("--agent")?)?,
             harness: required("--harness")?.into(),
             role: required("--role")?.into(),
+            state: flags
+                .remove("--state")
+                .map(AgentState::parse)
+                .transpose()?
+                .unwrap_or_default(),
+        },
+        "brief" => BoardCommand::Brief {
+            agent: AgentId::parse(required("--agent")?)?,
+            worker: AgentId::parse(required("--worker")?)?,
+            role: required("--role")?.into(),
+            body: required("--body")?.into(),
         },
         "post" => BoardCommand::Post {
             from: AgentId::parse(required("--from")?)?,

@@ -265,7 +265,8 @@ pub fn usage_text() -> &'static str {
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
-  hunt board join --agent ID --harness NAME --role ROLE
+  hunt board join --agent ID --harness NAME --role ROLE [--state active|waiting]
+  hunt board brief --agent ID --worker ID --role ROLE --body TEXT
   hunt board post --from ID --topic TOPIC [--to ID] [--kind note|request | --reply-to SEQ] --body TEXT [--dedupe-key KEY]
   hunt board read --agent ID [--topic TOPIC | --ack-through SEQ] [--limit N]
   hunt board claim --agent ID --resource KEY [--resource KEY ...] [--ttl-secs N] [--note TEXT]

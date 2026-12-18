@@ -11,7 +11,11 @@ pub(super) struct Migrator;
 #[sea_orm_migration::async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialBoard), Box::new(BoardMentions)]
+        vec![
+            Box::new(InitialBoard),
+            Box::new(BoardMentions),
+            Box::new(BoardAgentState),
+        ]
     }
 }
 
@@ -132,5 +136,88 @@ impl MigrationTrait for BoardMentions {
         manager
             .drop_table(Table::drop().table(mention::Entity).if_exists().to_owned())
             .await
+    }
+}
+
+#[derive(Debug)]
+struct BoardAgentState;
+
+impl MigrationName for BoardAgentState {
+    fn name(&self) -> &str {
+        "m20261218_000003_board_agent_state"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for BoardAgentState {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // A fresh board builds `board_agent` from the current entity, which
+        // already has the column. Boards created before it need it added.
+        if manager.has_column("board_agent", "state").await? {
+            return Ok(());
+        }
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(agent::Entity)
+                    .add_column(
+                        ColumnDef::new(agent::Column::State)
+                            .string()
+                            .not_null()
+                            .default("active"),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(agent::Entity)
+                    .drop_column(agent::Column::State)
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::{Database, EntityTrait, NotSet, Set};
+
+    /// A board created before agent state existed gains the column, and its
+    /// agents read back as active.
+    #[test]
+    fn existing_agents_become_active_when_state_is_added() {
+        let rt = local_sqlite::StoreRuntime::new().unwrap();
+        rt.run(async {
+            let db = Database::connect("sqlite::memory:").await.unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            Migrator::down(&db, Some(1)).await.unwrap();
+            let manager = SchemaManager::new(&db);
+            assert!(!manager.has_column("board_agent", "state").await.unwrap());
+            // An unset column is omitted from the INSERT, matching the old schema.
+            agent::Entity::insert(agent::ActiveModel {
+                id: Set("veteran".into()),
+                harness: Set("shell".into()),
+                role: Set("worker".into()),
+                state: NotSet,
+                last_seen: Set(1),
+                cursor: Set(None),
+            })
+            .exec_without_returning(&db)
+            .await
+            .unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            let row = agent::Entity::find_by_id("veteran")
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, "active");
+        });
     }
 }

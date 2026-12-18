@@ -10,6 +10,8 @@ pub(super) mod agent {
         pub id: String,
         pub harness: String,
         pub role: String,
+        /// `active` or `waiting`; see [`crate::AgentState`].
+        pub state: String,
         pub last_seen: i64,
         pub cursor: Option<i64>,
     }
