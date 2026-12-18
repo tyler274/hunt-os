@@ -2,5 +2,6 @@
 //! `hunt-api` responses; pure models live beside the crate root so they are
 //! unit-tested on the host.
 
+pub mod ledger;
 pub mod swarm;
 pub mod today;

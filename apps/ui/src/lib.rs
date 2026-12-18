@@ -6,6 +6,7 @@ pub mod app;
 pub mod browser;
 pub mod charts;
 pub mod client;
+pub mod ledger;
 pub mod nav;
 pub mod swarm;
 pub mod today;
