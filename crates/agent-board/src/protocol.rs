@@ -503,6 +503,16 @@ pub enum BoardCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parked_on: Option<Seq>,
     },
+    /// Move a registered agent between `active` and `waiting` without rewriting
+    /// its harness, role, model, or workspace. A killed agent cannot park.
+    /// `parked_on` records the sequence the agent is waiting after; pass `None`
+    /// when returning to `active`.
+    SetState {
+        agent: AgentId,
+        state: AgentState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parked_on: Option<Seq>,
+    },
     /// Name the board. Any caller that can reach the store may set it.
     SetTitle { title: String },
     /// Change a member's model. Only its owner or the coordinator may do so.
@@ -708,6 +718,14 @@ impl BoardCommand {
                 }
                 if fork_from.as_ref().is_some_and(AgentId::is_coordinator) {
                     return Err(BoardError::Invalid("fork_from"));
+                }
+            }
+            Self::SetState { agent, state, .. } => {
+                if agent.is_coordinator() || state.is_terminal() {
+                    return Err(BoardError::Invalid("state"));
+                }
+                if !matches!(state, AgentState::Active | AgentState::Waiting) {
+                    return Err(BoardError::Invalid("state"));
                 }
             }
             Self::SetTitle { title } => text("title", title, 128)?,

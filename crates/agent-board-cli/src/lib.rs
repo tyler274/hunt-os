@@ -3,8 +3,17 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use agent_board::{AgentId, AgentState, BoardCommand, MessageKind, ResourceKey, Seq, Topic};
+pub mod runtime;
+pub mod wait;
+
+use agent_board::{
+    AgentId, AgentState, ArtifactKind, BoardCommand, GroupId, GroupStatus, MemberAuthority,
+    MessageKind, ResourceKey, Seq, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
+};
+pub use runtime::{HarnessKind, SpawnRequest};
+pub use wait::{WaitFilter, WaitRequest};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
@@ -12,6 +21,8 @@ pub enum CliError {
     InvalidArgs(String),
     #[error(transparent)]
     Board(#[from] agent_board::BoardError),
+    #[error(transparent)]
+    Store(#[from] agent_board::StoreError),
 }
 
 #[derive(Debug)]
@@ -21,6 +32,34 @@ pub enum Action {
         db_path: Option<PathBuf>,
         command: Box<BoardCommand>,
     },
+    /// Several board commands from one argv, such as a sharded brief.
+    Batch {
+        db_path: Option<PathBuf>,
+        commands: Vec<BoardCommand>,
+    },
+    Wait {
+        db_path: Option<PathBuf>,
+        request: WaitRequest,
+    },
+    /// Print the spawn plan. Does not launch a harness.
+    Spawn {
+        request: SpawnRequest,
+    },
+    /// Remove a supervisor worktree after the dirty and merged checks.
+    KillWorktree {
+        repo: PathBuf,
+        worktree: PathBuf,
+        branch: String,
+        base: String,
+        force: bool,
+    },
+}
+
+fn member_authority(raw: &str) -> Result<MemberAuthority, CliError> {
+    if raw == "coordinator" {
+        return Ok(MemberAuthority::parse(None));
+    }
+    Ok(MemberAuthority::parse(Some(AgentId::parse(raw)?)))
 }
 
 fn sequence(value: &str) -> Result<Seq, CliError> {
@@ -59,6 +98,24 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
         }
     }
     let db_path = flags.remove("--board-db").map(PathBuf::from);
+    if action == "wait" {
+        return parse_wait(db_path, &mut flags);
+    }
+    if action == "spawn" {
+        return parse_spawn(&mut flags);
+    }
+    if action == "worktree" {
+        return parse_worktree(&mut flags);
+    }
+    if action == "brief" {
+        return parse_brief(db_path, &mut flags);
+    }
+    if action == "task" {
+        return parse_task(db_path, &mut flags);
+    }
+    if action == "overview" {
+        return parse_overview(db_path, &mut flags);
+    }
     let mut required = |flag: &str| {
         flags
             .remove(flag)
@@ -74,12 +131,46 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
                 .map(AgentState::parse)
                 .transpose()?
                 .unwrap_or_default(),
-            model: None,
-            workspace_mode: None,
-            workspace_path: None,
-            spawned_by: None,
-            fork_from: None,
-            parked_on: None,
+            model: flags.remove("--model").map(str::to_owned),
+            workspace_mode: flags
+                .remove("--workspace")
+                .map(WorkspaceMode::parse)
+                .transpose()?,
+            workspace_path: flags.remove("--workspace-path").map(str::to_owned),
+            spawned_by: flags
+                .remove("--spawned-by")
+                .map(AgentId::parse)
+                .transpose()?,
+            fork_from: flags
+                .remove("--fork-from")
+                .map(AgentId::parse)
+                .transpose()?,
+            parked_on: flags.remove("--parked-on").map(sequence).transpose()?,
+        },
+        "title" => BoardCommand::SetTitle {
+            title: required("--title")?.into(),
+        },
+        "model" => BoardCommand::SetModel {
+            authority: member_authority(required("--authority")?)?,
+            target: AgentId::parse(required("--target")?)?,
+            model: required("--model")?.into(),
+        },
+        "kill" => BoardCommand::Kill {
+            authority: member_authority(required("--authority")?)?,
+            target: AgentId::parse(required("--target")?)?,
+        },
+        "roster" => BoardCommand::Status,
+        "monitor" => BoardCommand::CheckStall {
+            silence_secs: flags
+                .remove("--silence-secs")
+                .unwrap_or("300")
+                .parse()
+                .map_err(|e| CliError::InvalidArgs(format!("invalid --silence-secs: {e}")))?,
+            mention_secs: flags
+                .remove("--mention-secs")
+                .unwrap_or("300")
+                .parse()
+                .map_err(|e| CliError::InvalidArgs(format!("invalid --mention-secs: {e}")))?,
         },
         "brief" => BoardCommand::Brief {
             agent: AgentId::parse(required("--agent")?)?,
@@ -113,9 +204,15 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
                 .unwrap_or("50")
                 .parse()
                 .map_err(|e| CliError::InvalidArgs(format!("invalid --limit: {e}")))?,
-            since: None,
-            seqs: Vec::new(),
-            mentions_only: false,
+            since: flags.remove("--since").map(sequence).transpose()?,
+            seqs: flags
+                .remove("--seqs")
+                .map(parse_seqs)
+                .transpose()?
+                .unwrap_or_default(),
+            mentions_only: flags
+                .remove("--mentions-only")
+                .is_some_and(|v| v != "false"),
         },
         "claim" => BoardCommand::Claim {
             agent: AgentId::parse(required("--agent")?)?,
@@ -153,4 +250,309 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
         db_path,
         command: Box::new(command),
     })
+}
+
+fn reject_unknown(action: &str, flags: &BTreeMap<&str, &str>) -> Result<(), CliError> {
+    if let Some(flag) = flags.keys().next() {
+        return Err(CliError::InvalidArgs(format!(
+            "unknown flag for board {action}: {flag}"
+        )));
+    }
+    Ok(())
+}
+
+fn take<'a>(
+    flags: &mut BTreeMap<&'a str, &'a str>,
+    action: &str,
+    flag: &'a str,
+) -> Result<&'a str, CliError> {
+    flags
+        .remove(flag)
+        .ok_or_else(|| CliError::InvalidArgs(format!("board {action} requires {flag}")))
+}
+
+fn parse_seqs(raw: &str) -> Result<Vec<Seq>, CliError> {
+    if raw.is_empty() {
+        return Err(CliError::InvalidArgs(
+            "--seqs requires at least one sequence".into(),
+        ));
+    }
+    raw.split(',').map(|part| sequence(part.trim())).collect()
+}
+
+fn parse_wait<'a>(
+    db_path: Option<PathBuf>,
+    flags: &mut BTreeMap<&'a str, &'a str>,
+) -> Result<Action, CliError> {
+    let agent = AgentId::parse(take(flags, "wait", "--agent")?)?;
+    let since = sequence(take(flags, "wait", "--since")?)?;
+    let mentions = flags.remove("--mentions-only");
+    let all = flags.remove("--all");
+    let filter = match (mentions.is_some(), all.is_some()) {
+        (false, false) | (true, false) => WaitFilter::Mentions,
+        (false, true) => WaitFilter::All,
+        (true, true) => {
+            return Err(CliError::InvalidArgs(
+                "pass only one of --mentions-only or --all".into(),
+            ))
+        }
+    };
+    let timeout_secs: u64 = flags
+        .remove("--timeout-secs")
+        .unwrap_or("30")
+        .parse()
+        .map_err(|e| CliError::InvalidArgs(format!("invalid --timeout-secs: {e}")))?;
+    reject_unknown("wait", flags)?;
+    Ok(Action::Wait {
+        db_path,
+        request: WaitRequest {
+            agent,
+            since,
+            filter,
+            timeout: Duration::from_secs(timeout_secs),
+        },
+    })
+}
+
+fn parse_brief<'a>(
+    db_path: Option<PathBuf>,
+    flags: &mut BTreeMap<&'a str, &'a str>,
+) -> Result<Action, CliError> {
+    let agent = AgentId::parse(take(flags, "brief", "--agent")?)?;
+    let role = take(flags, "brief", "--role")?.to_owned();
+    let body = take(flags, "brief", "--body")?.to_owned();
+    let tasks = flags.remove("--tasks").map(str::to_owned);
+    let shards = flags.remove("--n").map(|raw| {
+        raw.parse::<u32>()
+            .map_err(|e| CliError::InvalidArgs(format!("invalid --n: {e}")))
+    });
+    let worker = flags.remove("--worker").map(str::to_owned);
+    let commands = if let Some(tasks) = tasks {
+        if shards.is_some() || worker.is_some() {
+            return Err(CliError::InvalidArgs(
+                "brief --tasks cannot combine with --worker or --n".into(),
+            ));
+        }
+        let ids: Vec<&str> = tasks
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(CliError::InvalidArgs(
+                "--tasks requires at least one id".into(),
+            ));
+        }
+        ids.into_iter()
+            .map(|id| {
+                Ok(BoardCommand::Brief {
+                    agent: agent.clone(),
+                    worker: AgentId::parse(id)?,
+                    role: role.clone(),
+                    body: body.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, CliError>>()?
+    } else if let Some(shards) = shards.transpose()? {
+        if !(1..=32).contains(&shards) {
+            return Err(CliError::InvalidArgs("--n must be from 1 to 32".into()));
+        }
+        let name = worker.ok_or_else(|| {
+            CliError::InvalidArgs("brief --n requires --worker as the name prefix".into())
+        })?;
+        (1..=shards)
+            .map(|index| {
+                Ok(BoardCommand::Brief {
+                    agent: agent.clone(),
+                    worker: AgentId::parse(format!("{name}-{index}"))?,
+                    role: role.clone(),
+                    body: body.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, CliError>>()?
+    } else {
+        vec![BoardCommand::Brief {
+            agent,
+            worker: AgentId::parse(&worker.ok_or_else(|| {
+                CliError::InvalidArgs("board brief requires --worker, --tasks, or --n".into())
+            })?)?,
+            role,
+            body,
+        }]
+    };
+    reject_unknown("brief", flags)?;
+    if commands.len() == 1 {
+        Ok(Action::Board {
+            db_path,
+            command: Box::new(commands.into_iter().next().expect("one brief")),
+        })
+    } else {
+        Ok(Action::Batch { db_path, commands })
+    }
+}
+
+fn parse_task<'a>(
+    db_path: Option<PathBuf>,
+    flags: &mut BTreeMap<&'a str, &'a str>,
+) -> Result<Action, CliError> {
+    let verb = take(flags, "task", "--op")?;
+    let command = match verb {
+        "create" => BoardCommand::UpsertTask {
+            agent: AgentId::parse(take(flags, "task create", "--agent")?)?,
+            id: TaskId::parse(take(flags, "task create", "--id")?)?,
+            title: take(flags, "task create", "--title")?.to_owned(),
+            group: flags.remove("--group").map(GroupId::parse).transpose()?,
+            owner: flags.remove("--owner").map(AgentId::parse).transpose()?,
+            depends_on: flags
+                .remove("--depends-on")
+                .map(parse_task_ids)
+                .transpose()?
+                .unwrap_or_default(),
+            status: TaskStatus::Pending,
+            priority: flags
+                .remove("--priority")
+                .map(|raw| {
+                    raw.parse::<i32>()
+                        .map_err(|e| CliError::InvalidArgs(format!("invalid --priority: {e}")))
+                        .and_then(|value| Ok(TaskPriority::new(value)?))
+                })
+                .transpose()?
+                .unwrap_or_default(),
+            claimed_resources: flags
+                .remove("--resources")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|part| ResourceKey::parse(part.trim()))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default(),
+        },
+        "claim" => BoardCommand::UpsertTask {
+            agent: AgentId::parse(take(flags, "task claim", "--agent")?)?,
+            id: TaskId::parse(take(flags, "task claim", "--id")?)?,
+            title: take(flags, "task claim", "--title")?.to_owned(),
+            group: flags.remove("--group").map(GroupId::parse).transpose()?,
+            owner: Some(AgentId::parse(take(flags, "task claim", "--owner")?)?),
+            status: TaskStatus::Pending,
+            depends_on: Vec::new(),
+            priority: TaskPriority::default(),
+            claimed_resources: Vec::new(),
+        },
+        "update" => BoardCommand::SetTaskStatus {
+            agent: AgentId::parse(take(flags, "task update", "--agent")?)?,
+            id: TaskId::parse(take(flags, "task update", "--id")?)?,
+            status: TaskStatus::parse(take(flags, "task update", "--status")?)?,
+        },
+        "list" => BoardCommand::Tasks,
+        "dag" => BoardCommand::Graph,
+        other => {
+            return Err(CliError::InvalidArgs(format!(
+                "unknown task op {other}; expected create, claim, update, list, or dag"
+            )))
+        }
+    };
+    reject_unknown("task", flags)?;
+    Ok(Action::Board {
+        db_path,
+        command: Box::new(command),
+    })
+}
+
+fn parse_task_ids(raw: &str) -> Result<Vec<TaskId>, CliError> {
+    raw.split(',')
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| Ok(TaskId::parse(part.trim())?))
+        .collect()
+}
+
+fn parse_overview<'a>(
+    db_path: Option<PathBuf>,
+    flags: &mut BTreeMap<&'a str, &'a str>,
+) -> Result<Action, CliError> {
+    let verb = take(flags, "overview", "--op")?;
+    let command = match verb {
+        "set-goal" => BoardCommand::SetGoal {
+            agent: AgentId::parse(take(flags, "overview set-goal", "--agent")?)?,
+            goal: Some(take(flags, "overview set-goal", "--goal")?.to_owned()),
+        },
+        "upsert-group" => BoardCommand::UpsertGroup {
+            agent: AgentId::parse(take(flags, "overview upsert-group", "--agent")?)?,
+            id: GroupId::parse(take(flags, "overview upsert-group", "--id")?)?,
+            title: take(flags, "overview upsert-group", "--title")?.to_owned(),
+            position: flags
+                .remove("--position")
+                .unwrap_or("0")
+                .parse()
+                .map_err(|e| CliError::InvalidArgs(format!("invalid --position: {e}")))?,
+            status: flags
+                .remove("--status")
+                .map(GroupStatus::parse)
+                .transpose()?
+                .unwrap_or_default(),
+            owner: flags.remove("--owner").map(AgentId::parse).transpose()?,
+            summary: flags.remove("--summary").unwrap_or("").to_owned(),
+        },
+        "add-artifact" => BoardCommand::AddArtifact {
+            agent: AgentId::parse(take(flags, "overview add-artifact", "--agent")?)?,
+            id: take(flags, "overview add-artifact", "--id")?.to_owned(),
+            kind: ArtifactKind::parse(take(flags, "overview add-artifact", "--kind")?)?,
+            title: take(flags, "overview add-artifact", "--title")?.to_owned(),
+            target: take(flags, "overview add-artifact", "--target")?.to_owned(),
+            task: flags.remove("--task").map(TaskId::parse).transpose()?,
+            group: flags.remove("--group").map(GroupId::parse).transpose()?,
+        },
+        "show" => BoardCommand::Overview,
+        other => {
+            return Err(CliError::InvalidArgs(format!(
+                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, or show"
+            )));
+        }
+    };
+    reject_unknown("overview", flags)?;
+    Ok(Action::Board {
+        db_path,
+        command: Box::new(command),
+    })
+}
+
+fn parse_spawn<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, CliError> {
+    let request = SpawnRequest {
+        agent: AgentId::parse(take(flags, "spawn", "--agent")?)?,
+        harness: HarnessKind::parse(take(flags, "spawn", "--harness")?)?,
+        prompt: take(flags, "spawn", "--prompt")?.to_owned(),
+        mode: flags
+            .remove("--workspace")
+            .map(WorkspaceMode::parse)
+            .transpose()?
+            .unwrap_or(WorkspaceMode::Inherit),
+        repo: flags
+            .remove("--repo")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".")),
+        worktree: flags.remove("--worktree").map(PathBuf::from),
+        branch: flags.remove("--branch").map(str::to_owned),
+        share_path: flags.remove("--share-path").map(PathBuf::from),
+        inherit_path: flags.remove("--inherit-path").map(PathBuf::from),
+        base: flags.remove("--base").map(str::to_owned),
+    };
+    reject_unknown("spawn", flags)?;
+    Ok(Action::Spawn { request })
+}
+
+fn parse_worktree<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, CliError> {
+    let verb = take(flags, "worktree", "--op")?;
+    if verb != "kill" {
+        return Err(CliError::InvalidArgs("worktree supports --op kill".into()));
+    }
+    let force = flags.remove("--force").is_some();
+    let action = Action::KillWorktree {
+        repo: PathBuf::from(take(flags, "worktree kill", "--repo")?),
+        worktree: PathBuf::from(take(flags, "worktree kill", "--worktree")?),
+        branch: take(flags, "worktree kill", "--branch")?.to_owned(),
+        base: flags.remove("--base").unwrap_or("HEAD").to_owned(),
+        force,
+    };
+    reject_unknown("worktree", flags)?;
+    Ok(action)
 }
