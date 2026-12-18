@@ -10,3 +10,4 @@ pub mod swarm;
 pub mod threads;
 pub mod today;
 pub mod watchlist;
+pub mod workstyle;

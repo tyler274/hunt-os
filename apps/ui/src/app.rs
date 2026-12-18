@@ -16,6 +16,7 @@ use crate::views::swarm::SwarmView;
 use crate::views::threads::ThreadsView;
 use crate::views::today::TodayView;
 use crate::views::watchlist::WatchlistView;
+use crate::views::workstyle::WorkStyleView;
 
 /// Mounts the dashboard into `<body>`. Called once by the wasm start function.
 pub fn mount() {
@@ -441,6 +442,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Contracts => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <ContractsView active=active/> }.into_any()
+                    }
+                    DashboardView::WorkStyle => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <WorkStyleView active=active/> }.into_any()
                     }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
