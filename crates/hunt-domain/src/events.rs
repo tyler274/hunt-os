@@ -41,7 +41,8 @@ impl EmailEvent {
         match self {
             Self::SubmissionReceipt { .. } => Some(ApplicationStatus::Submitted),
             Self::InterviewInvite { .. } => Some(ApplicationStatus::Interview),
-            Self::Rejection { .. } | Self::ReqClosed => Some(ApplicationStatus::Declined),
+            Self::Rejection { .. } => Some(ApplicationStatus::Declined),
+            Self::ReqClosed => Some(ApplicationStatus::Closed),
             Self::Assessment { .. } => Some(ApplicationStatus::ActionNeeded),
             Self::VerificationCode { .. } | Self::RecruiterOutreach { .. } => None,
         }

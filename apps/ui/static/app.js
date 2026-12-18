@@ -73,7 +73,8 @@
     already_applied_prior: { label: 'Prior Active', order: 5 },
     queued: { label: 'Queued', order: 6 },
     declined: { label: 'Declined', order: 7 },
-    withdrawn: { label: 'Withdrawn', order: 8 },
+    closed: { label: 'Closed', order: 8 },
+    withdrawn: { label: 'Withdrawn', order: 9 },
   };
 
   const STATUS_ORDER = [
@@ -85,8 +86,12 @@
     'already_applied_prior',
     'queued',
     'declined',
+    'closed',
     'withdrawn',
   ];
+
+  // Mirrors `SubmittedVia::is_campaign_submission` in hunt-domain.
+  const CAMPAIGN_SUBMITTED_VIA = new Set(['agent_auto', 'user_1click', 'user_submitted']);
 
   // Ledger filter and sort values `LedgerQuery` accepts; anything else restored from storage resets.
   const LEDGER_STATUS_FILTERS = new Set(['all', 'action_group', ...STATUS_ORDER.filter((k) => k !== 'offer' && k !== 'withdrawn')]);
@@ -5926,6 +5931,7 @@
       already_applied_prior: 0,
       queued: 0,
       declined: 0,
+      closed: 0,
       withdrawn: 0,
     };
 
@@ -5946,7 +5952,11 @@
       else fullTimeTotal += 1;
 
       const isActiveSub = st === 'submitted' || st === 'interview' || st === 'offer';
-      const isCampaignDec = st === 'declined' && app.submittedVia !== 'prior' && Boolean(app.appliedDate);
+      // A posting closed before submission was never an application, so only submitted closures count.
+      const isCampaignDec =
+        ((st === 'declined' && app.submittedVia !== 'prior') ||
+          (st === 'closed' && CAMPAIGN_SUBMITTED_VIA.has(app.submittedVia))) &&
+        Boolean(app.appliedDate);
       const company = app.company || 'Unknown';
       allCompanies.add(company);
       if (isActiveSub) submittedCompanies.add(company);
@@ -6005,6 +6015,7 @@
       alreadyAppliedPrior: statusCounts.already_applied_prior,
       queued: statusCounts.queued,
       declined: statusCounts.declined,
+      closed: statusCounts.closed,
       uniqueCompaniesTotal: allCompanies.size,
       uniqueCompaniesSubmitted: submittedCompanies.size,
       dailyGoal,
@@ -6056,7 +6067,7 @@
     return {
       kpis: {
         submitted,
-        pipelinePct: pct(submitted, t.all - (t.declined || 0)),
+        pipelinePct: pct(submitted, t.all - (t.declined || 0) - (t.closed || 0)),
         uniqueCompaniesSubmitted: Number(t.uniqueCompaniesSubmitted || 0),
         uniqueCompaniesTotal: Number(t.uniqueCompaniesTotal || 0),
         interviews: Number(t.interviews || 0),
@@ -8434,6 +8445,7 @@
       queued: 4,
       already_applied_prior: 5,
       declined: 6,
+      closed: 7,
     };
 
     const candidates = state.applications

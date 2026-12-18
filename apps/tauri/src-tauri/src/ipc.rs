@@ -764,7 +764,7 @@ fn parse_ipc_editable_status(raw: &str) -> Result<ApplicationStatus, IpcError> {
         "offer" => Ok(ApplicationStatus::Interview),
         "withdrawn" => Ok(ApplicationStatus::Declined),
         other => Err(IpcError::InvalidArgument(format!(
-            "invalid status '{other}'; expected one of queued, ready_to_submit, action_needed, submitted, interview, already_applied_prior, offer, declined, withdrawn"
+            "invalid status '{other}'; expected one of queued, ready_to_submit, action_needed, submitted, interview, already_applied_prior, offer, declined, closed, withdrawn"
         ))),
     }
 }

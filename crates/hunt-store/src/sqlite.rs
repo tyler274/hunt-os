@@ -900,7 +900,7 @@ impl SqliteStore {
     ) -> Result<Opportunity, StoreError> {
         let mut opp = self.get_opportunity(opp_id)?;
         let original_applied_date = opp.applied_date.clone();
-        opp.status = next_status;
+        opp.status = opp.status.transition_to(next_status)?;
         if let Some(suffix) = note_suffix.map(str::trim).filter(|s| !s.is_empty()) {
             if !opp.notes.contains(suffix) {
                 if opp.notes.is_empty() {
@@ -920,7 +920,9 @@ impl SqliteStore {
     /// while strictly enforcing:
     /// 1. Zero-PII invariant on `notes` (fails closed with `StoreError::PiiDetected` before write).
     /// 2. `applied_date` preservation: an already-set `applied_date` is never wiped when
-    ///    transitioning to `interview`, `declined`, `submitted`, etc.
+    ///    transitioning to `interview`, `declined`, `closed`, `submitted`, etc.
+    ///    A transition the lifecycle forbids (anything out of `closed`) fails with
+    ///    `DomainError::InvalidStatusTransition` before any write.
     /// 3. A date stored on a pre-submission draft is not evidence of submission. Transitioning a
     ///    draft to `submitted` records the provided `applied_date` or the campaign `today`.
     pub fn update_application_status_and_notes(
@@ -958,7 +960,7 @@ impl SqliteStore {
             }
         }
 
-        opp.status = next_status;
+        opp.status = opp.status.transition_to(next_status)?;
         if let Some(new_notes) = notes {
             opp.notes = new_notes.trim().to_owned();
         }

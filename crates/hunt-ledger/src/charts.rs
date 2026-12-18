@@ -28,7 +28,8 @@ pub struct DashboardCharts {
 #[serde(rename_all = "camelCase")]
 pub struct KpiSummary {
     pub submitted: usize,
-    /// Campaign submissions as a whole percentage of the non-declined pipeline.
+    /// Campaign submissions as a whole percentage of the pipeline that is neither declined nor
+    /// closed.
     pub pipeline_pct: usize,
     pub unique_companies_submitted: usize,
     pub unique_companies_total: usize,
@@ -109,7 +110,7 @@ impl DashboardCharts {
             submitted: totals.submitted_campaign,
             pipeline_pct: whole_percent(
                 totals.submitted_campaign,
-                totals.all.saturating_sub(totals.declined),
+                totals.all.saturating_sub(totals.declined + totals.closed),
             ),
             unique_companies_submitted: totals.unique_companies_submitted,
             unique_companies_total: totals.unique_companies_total,

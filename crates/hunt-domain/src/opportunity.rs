@@ -16,10 +16,57 @@ pub enum ApplicationStatus {
     Interview,
     #[serde(rename = "already_applied_prior")]
     PriorActive,
+    /// The employer rejected the candidate.
     Declined,
+    /// The employer closed or filled the posting. Terminal, and not a rejection of the candidate.
+    Closed,
 }
 
 impl ApplicationStatus {
+    /// Every status in dashboard lifecycle order.
+    pub const ALL: [Self; 8] = [
+        Self::Interview,
+        Self::Submitted,
+        Self::ReadyToSubmit,
+        Self::ActionNeeded,
+        Self::PriorActive,
+        Self::Queued,
+        Self::Declined,
+        Self::Closed,
+    ];
+
+    /// Returns `true` when the lifecycle allows moving from `self` to `next`.
+    ///
+    /// `closed` is terminal. A posting can close while it is still a draft or after the
+    /// application was submitted, but not once an interview or a decision exists.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        match (self, next) {
+            (from, to) if from == to => true,
+            (Self::Closed, _) => false,
+            (from, Self::Closed) => matches!(
+                from,
+                Self::Queued
+                    | Self::ReadyToSubmit
+                    | Self::ActionNeeded
+                    | Self::Submitted
+                    | Self::PriorActive
+            ),
+            _ => true,
+        }
+    }
+
+    /// Validates a lifecycle transition, returning `next` when [`Self::can_transition_to`] allows it.
+    pub fn transition_to(self, next: Self) -> Result<Self, DomainError> {
+        if self.can_transition_to(next) {
+            Ok(next)
+        } else {
+            Err(DomainError::InvalidStatusTransition {
+                from: self.as_tracker_str(),
+                to: next.as_tracker_str(),
+            })
+        }
+    }
+
     /// Returns `true` when this status counts against an employer's rolling application cap.
     pub fn counts_toward_rolling_cap(self) -> bool {
         matches!(self, Self::Submitted | Self::Interview | Self::PriorActive)
@@ -43,6 +90,7 @@ impl ApplicationStatus {
             Self::PriorActive => "already_applied_prior",
             Self::Queued => "queued",
             Self::Declined => "declined",
+            Self::Closed => "closed",
         }
     }
 
@@ -55,6 +103,7 @@ impl ApplicationStatus {
             "already_applied_prior" => Ok(Self::PriorActive),
             "queued" => Ok(Self::Queued),
             "declined" => Ok(Self::Declined),
+            "closed" => Ok(Self::Closed),
             other => Err(DomainError::UnknownEnumValue {
                 kind: "ApplicationStatus",
                 value: other.to_owned(),
@@ -72,6 +121,7 @@ impl ApplicationStatus {
             Self::PriorActive => 4,
             Self::Queued => 5,
             Self::Declined => 6,
+            Self::Closed => 7,
         }
     }
 }
@@ -223,6 +273,14 @@ pub enum SubmittedVia {
 }
 
 impl SubmittedVia {
+    /// Returns `true` when the candidate or an agent submitted the application during this campaign.
+    pub fn is_campaign_submission(self) -> bool {
+        matches!(
+            self,
+            Self::AgentAuto | Self::User1Click | Self::UserSubmitted
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AgentAuto => "agent_auto",
@@ -324,6 +382,21 @@ pub struct Opportunity {
 }
 
 impl Opportunity {
+    /// Returns `true` when an application for this posting reached the employer, in this
+    /// campaign or a prior search. A posting that closed before submission never did.
+    pub fn reached_employer(&self) -> bool {
+        match self.status {
+            ApplicationStatus::Submitted
+            | ApplicationStatus::Interview
+            | ApplicationStatus::PriorActive
+            | ApplicationStatus::Declined => true,
+            ApplicationStatus::Closed => self.submitted_via != SubmittedVia::Pending,
+            ApplicationStatus::Queued
+            | ApplicationStatus::ReadyToSubmit
+            | ApplicationStatus::ActionNeeded => false,
+        }
+    }
+
     /// Returns `true` when this opportunity counts as a campaign submission event
     /// (preserving historical daily volume across later interview invites or declines).
     pub fn is_campaign_submission_event(&self, campaign_start_date: &str) -> bool {
@@ -337,6 +410,10 @@ impl Opportunity {
             ApplicationStatus::Submitted | ApplicationStatus::Interview => true,
             ApplicationStatus::Declined => {
                 self.submitted_via != SubmittedVia::Prior && date >= campaign_start_date
+            }
+            // A posting that closed before submission was never an application.
+            ApplicationStatus::Closed => {
+                self.submitted_via.is_campaign_submission() && date >= campaign_start_date
             }
             ApplicationStatus::Queued
             | ApplicationStatus::ReadyToSubmit
