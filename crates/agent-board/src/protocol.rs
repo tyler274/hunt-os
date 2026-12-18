@@ -19,6 +19,12 @@ pub enum BoardError {
     /// A killed member cannot rejoin, post, or be revived.
     #[error("agent is killed")]
     Killed,
+    /// A task id is not on the board.
+    #[error("task is not on the board")]
+    UnknownTask,
+    /// `depends_on` would make a task wait on itself, directly or through others.
+    #[error("task dependencies contain a cycle")]
+    TaskCycle,
 }
 
 macro_rules! key {
@@ -59,6 +65,8 @@ macro_rules! key {
 key!(AgentId, 64, "");
 key!(Topic, 128, ":/");
 key!(ResourceKey, 512, ":/");
+key!(TaskId, 64, "");
+key!(GroupId, 64, "");
 
 impl AgentId {
     /// Reserved roster name for the coordinator. It is not a registered worker.
@@ -210,6 +218,248 @@ impl MemberAuthority {
     }
 }
 
+/// Lifecycle of one task in the board DAG.
+/// `Blocked` means a prerequisite is not `Done`. Reaching `Done` unblocks dependents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Blocked,
+    Done,
+    Failed,
+    Canceled,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, BoardError> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "in_progress" => Ok(Self::InProgress),
+            "blocked" => Ok(Self::Blocked),
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            "canceled" => Ok(Self::Canceled),
+            _ => Err(BoardError::Invalid("status")),
+        }
+    }
+
+    /// A task in this state no longer holds its dependents.
+    pub const fn releases_dependents(self) -> bool {
+        matches!(self, Self::Done)
+    }
+}
+
+/// Ordering hint. Higher values are more urgent. The board does not schedule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "i32")]
+pub struct TaskPriority(i32);
+
+impl TaskPriority {
+    pub fn new(value: i32) -> Result<Self, BoardError> {
+        if (0..=100).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(BoardError::Invalid("priority"))
+        }
+    }
+
+    pub fn get(self) -> i32 {
+        self.0
+    }
+}
+
+impl TryFrom<i32> for TaskPriority {
+    type Error = BoardError;
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+/// One node in the task DAG.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    /// Overview group this task belongs to, when one is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupId>,
+    /// Registered agent responsible for the task, when one is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<AgentId>,
+    pub status: TaskStatus,
+    /// Tasks that must reach `Done` before this one can leave `Blocked`.
+    pub depends_on: Vec<TaskId>,
+    pub priority: TaskPriority,
+    /// Artifact ids produced for this task, oldest first.
+    pub artifact_refs: Vec<String>,
+    /// Resource keys this task expects its owner to hold.
+    pub claimed_resources: Vec<ResourceKey>,
+    pub updated_at: i64,
+}
+
+/// One directed task dependency: `from` cannot finish until `to` is `Done`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEdge {
+    pub from: TaskId,
+    pub to: TaskId,
+}
+
+/// Status of one ordered group in the swarm overview.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupStatus {
+    #[default]
+    Pending,
+    Active,
+    Blocked,
+    Done,
+}
+
+impl GroupStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, BoardError> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "active" => Ok(Self::Active),
+            "blocked" => Ok(Self::Blocked),
+            "done" => Ok(Self::Done),
+            _ => Err(BoardError::Invalid("status")),
+        }
+    }
+}
+
+/// One phase or subtask row in the overview, in display order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewGroup {
+    pub id: GroupId,
+    pub title: String,
+    /// Position in the ordered overview. Lower comes first.
+    pub position: i32,
+    pub status: GroupStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<AgentId>,
+    pub summary: String,
+}
+
+/// What an overview timeline entry points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Note,
+    Link,
+    File,
+    Screenshot,
+}
+
+impl ArtifactKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Link => "link",
+            Self::File => "file",
+            Self::Screenshot => "screenshot",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, BoardError> {
+        match raw {
+            "note" => Ok(Self::Note),
+            "link" => Ok(Self::Link),
+            "file" => Ok(Self::File),
+            "screenshot" => Ok(Self::Screenshot),
+            _ => Err(BoardError::Invalid("kind")),
+        }
+    }
+}
+
+/// One timestamped overview timeline entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub kind: ArtifactKind,
+    pub title: String,
+    /// URL, path, or note body. The board stores the text; it does not fetch it.
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupId>,
+    pub created_at: i64,
+}
+
+/// Swarm overview: the goal, ordered groups, and the artifact timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    pub groups: Vec<OverviewGroup>,
+    pub artifacts: Vec<Artifact>,
+}
+
+/// Why the watchdog thinks progress has stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallKind {
+    /// No member has posted within the silence SLA.
+    Silence,
+    /// A lease is past its expiry and still on file.
+    StaleClaim,
+    /// An `@mention` is still unacknowledged past the SLA.
+    UnackedMention,
+    /// Dependencies are `Done`, but the task is still `Blocked` or unowned `Pending`.
+    ReadyBlocked,
+}
+
+/// One structured next step. Exactly one member is named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StallRecommendation {
+    pub kind: StallKind,
+    /// The member who can unstick progress.
+    pub member: AgentId,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ResourceKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_seq: Option<Seq>,
+}
+
+/// Result of one stall check. `recommendation` is absent when nothing is stalled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorReport {
+    pub now: i64,
+    pub silence_secs: u32,
+    pub mention_secs: u32,
+    pub silent: bool,
+    pub stale_claims: Vec<BoardClaim>,
+    pub unacked_mentions: Vec<BoardMessage>,
+    pub ready_blocked: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<StallRecommendation>,
+}
+
 /// Topic every [`BoardCommand::Brief`] is posted on.
 pub const BRIEF_TOPIC: &str = "brief";
 
@@ -331,10 +581,78 @@ pub enum BoardCommand {
         agent: AgentId,
         resources: Vec<ResourceKey>,
     },
+    /// Create a task. A dependency that is missing or not `Done` stores it as `Blocked`.
+    /// A dependency list that cycles with existing tasks is rejected.
+    UpsertTask {
+        agent: AgentId,
+        id: TaskId,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<GroupId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<AgentId>,
+        #[serde(default)]
+        status: TaskStatus,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        depends_on: Vec<TaskId>,
+        #[serde(default)]
+        priority: TaskPriority,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claimed_resources: Vec<ResourceKey>,
+    },
+    /// Move a task to a new status. `Done` unblocks dependents whose prerequisites
+    /// are all `Done`, moving them from `Blocked` to `Pending`.
+    SetTaskStatus {
+        agent: AgentId,
+        id: TaskId,
+        status: TaskStatus,
+    },
+    /// Return every task, highest priority first, then id.
+    Tasks,
+    /// Set the swarm goal. Pass `None` to clear it.
+    SetGoal {
+        agent: AgentId,
+        goal: Option<String>,
+    },
+    /// Insert or replace one overview group. `position` orders the pane.
+    UpsertGroup {
+        agent: AgentId,
+        id: GroupId,
+        title: String,
+        position: i32,
+        #[serde(default)]
+        status: GroupStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<AgentId>,
+        #[serde(default)]
+        summary: String,
+    },
+    /// Append one timeline entry. The id is stored with the artifact.
+    AddArtifact {
+        agent: AgentId,
+        id: String,
+        kind: ArtifactKind,
+        title: String,
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<TaskId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<GroupId>,
+    },
+    /// Return the goal, groups in position order, and artifacts oldest first.
+    Overview,
+    /// Look for silence, expired leases, unacknowledged mentions, and ready-but-blocked
+    /// tasks. Returns at most one recommendation.
+    CheckStall {
+        /// Seconds since the latest post before the swarm counts as silent.
+        silence_secs: u32,
+        /// Seconds an unacknowledged `@mention` may sit before it counts.
+        mention_secs: u32,
+    },
     /// List registered agents, unexpired leases and expired leases still on file,
     /// without reading any inbox.
     Status,
-    /// Return who mentioned whom, weighted by distinct posts.
+    /// Return who mentioned whom, the task DAG, and live claims.
     Graph,
     /// Return the roster, leases, every message and the mention graph as one
     /// document. It contains no path to the database.
@@ -439,6 +757,86 @@ impl BoardCommand {
                 }
                 if seqs.len() > usize::from(MAX_PAGE_SIZE) {
                     return Err(BoardError::Invalid("seqs"));
+                }
+            }
+            Self::UpsertTask {
+                title,
+                owner,
+                depends_on,
+                claimed_resources,
+                ..
+            } => {
+                text("title", title, 256)?;
+                if owner.as_ref().is_some_and(AgentId::is_coordinator) {
+                    return Err(BoardError::Invalid("owner"));
+                }
+                if depends_on.len() > 64
+                    || depends_on
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != depends_on.len()
+                {
+                    return Err(BoardError::Invalid("depends_on"));
+                }
+                if claimed_resources.len() > 64
+                    || claimed_resources
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != claimed_resources.len()
+                {
+                    return Err(BoardError::Invalid("claimed_resources"));
+                }
+            }
+            Self::SetTaskStatus { .. } => {}
+            Self::Tasks => {}
+            Self::SetGoal { goal, .. } => {
+                if let Some(goal) = goal {
+                    text("goal", goal, 1024)?;
+                }
+            }
+            Self::UpsertGroup {
+                title,
+                summary,
+                position,
+                owner,
+                ..
+            } => {
+                text("title", title, 256)?;
+                if summary.len() > 1024 {
+                    return Err(BoardError::Invalid("summary"));
+                }
+                if !(0..=10_000).contains(position) {
+                    return Err(BoardError::Invalid("position"));
+                }
+                if owner.as_ref().is_some_and(AgentId::is_coordinator) {
+                    return Err(BoardError::Invalid("owner"));
+                }
+            }
+            Self::AddArtifact {
+                id, title, target, ..
+            } => {
+                text("id", id, 64)?;
+                if !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                {
+                    return Err(BoardError::Invalid("id"));
+                }
+                text("title", title, 256)?;
+                text("target", target, 1024)?;
+            }
+            Self::Overview => {}
+            Self::CheckStall {
+                silence_secs,
+                mention_secs,
+            } => {
+                if *silence_secs == 0 || *silence_secs > 86_400 {
+                    return Err(BoardError::Invalid("silence_secs"));
+                }
+                if *mention_secs == 0 || *mention_secs > 86_400 {
+                    return Err(BoardError::Invalid("mention_secs"));
                 }
             }
             Self::Claim { resources, .. }
@@ -559,9 +957,25 @@ pub enum BoardReply {
         head: Option<Seq>,
         title: Option<String>,
     },
-    /// Mention edges ordered by sender, then mentioned agent.
+    TaskSaved {
+        task: Task,
+        /// Tasks moved from `Blocked` to `Pending` because this save finished their prerequisites.
+        unblocked: Vec<TaskId>,
+    },
+    Tasks {
+        tasks: Vec<Task>,
+    },
+    Overview {
+        overview: Overview,
+    },
+    Stall {
+        report: MonitorReport,
+    },
+    /// Mention edges, task dependencies, and live claims.
     Graph {
         edges: Vec<BoardEdge>,
+        tasks: Vec<TaskEdge>,
+        claims: Vec<BoardClaim>,
     },
     /// The whole board as one document: the status roster and leases, every
     /// message in sequence order, and the mention graph. No database path.
@@ -571,6 +985,8 @@ pub enum BoardReply {
         stale_claims: Vec<BoardClaim>,
         messages: Vec<BoardMessage>,
         edges: Vec<BoardEdge>,
+        tasks: Vec<Task>,
+        overview: Overview,
         head: Option<Seq>,
         title: Option<String>,
     },

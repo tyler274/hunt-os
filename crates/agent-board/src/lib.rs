@@ -5,8 +5,14 @@
     doc = "Serializable commands and replies for cooperating agents. Enable `sqlite` to use the persistent store."
 )]
 
+mod monitor;
+mod overview;
 mod protocol;
+mod tasks;
+pub use monitor::{report, StallInput, UnackedMention};
+pub use overview::assemble as assemble_overview;
 pub use protocol::*;
+pub use tasks::{newly_unblocked, reject_cycle, resolve_status};
 
 #[cfg(feature = "sqlite")]
 mod store;

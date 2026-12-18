@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    brief_body, AgentId, AgentState, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
-    BoardMessage, BoardReply, MemberAuthority, MessageKind, ResourceKey, Seq, Topic, WorkspaceMode,
-    BRIEF_TOPIC,
+    assemble_overview, brief_body, report as stall_report, AgentId, AgentState, Artifact,
+    ArtifactKind, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage,
+    BoardReply, GroupId, GroupStatus, MemberAuthority, MessageKind, Overview, OverviewGroup,
+    ResourceKey, Seq, StallInput, Task, TaskEdge, TaskId, TaskPriority, TaskStatus, Topic,
+    UnackedMention, WorkspaceMode, BRIEF_TOPIC,
 };
 use sea_orm::{
     sea_query::{Expr, OnConflict},
@@ -34,9 +36,10 @@ pub enum StoreError {
     #[error("{0}")]
     Backend(String),
 }
-use entities::{agent, claim, mention, message, meta};
+use entities::{agent, artifact, claim, group, mention, message, meta, task};
 
 const TITLE_KEY: &str = "title";
+const GOAL_KEY: &str = "goal";
 
 /// Resolve an explicit path, `HUNT_BOARD_DB`, or the default `~/.hunt-os/board.db`.
 /// Without a home directory the default is relative to the working directory.
@@ -276,8 +279,29 @@ async fn dispatch(
             });
         }
         BoardCommand::Graph => {
+            let (_, claims) = snapshot(tx, now).await?;
             return Ok(BoardReply::Graph {
                 edges: graph(tx).await?,
+                tasks: task_edges(tx).await?,
+                claims,
+            });
+        }
+        BoardCommand::Tasks => {
+            return Ok(BoardReply::Tasks {
+                tasks: load_tasks(tx).await?,
+            });
+        }
+        BoardCommand::Overview => {
+            return Ok(BoardReply::Overview {
+                overview: load_overview(tx).await?,
+            });
+        }
+        BoardCommand::CheckStall {
+            silence_secs,
+            mention_secs,
+        } => {
+            return Ok(BoardReply::Stall {
+                report: check_stall(tx, now, *silence_secs, *mention_secs).await?,
             });
         }
         BoardCommand::Export => {
@@ -296,6 +320,8 @@ async fn dispatch(
                 stale_claims,
                 messages,
                 edges: graph(tx).await?,
+                tasks: load_tasks(tx).await?,
+                overview: load_overview(tx).await?,
                 head: board_head(tx).await?,
                 title: board_title(tx).await?,
             });
@@ -305,7 +331,12 @@ async fn dispatch(
         | BoardCommand::Read { agent, .. }
         | BoardCommand::Claim { agent, .. }
         | BoardCommand::Release { agent, .. }
-        | BoardCommand::Reap { agent, .. } => agent,
+        | BoardCommand::Reap { agent, .. }
+        | BoardCommand::UpsertTask { agent, .. }
+        | BoardCommand::SetTaskStatus { agent, .. }
+        | BoardCommand::SetGoal { agent, .. }
+        | BoardCommand::UpsertGroup { agent, .. }
+        | BoardCommand::AddArtifact { agent, .. } => agent,
     };
     let row = registered(tx, actor).await?;
     if AgentState::parse(&row.state)?.is_terminal() {
@@ -449,6 +480,136 @@ async fn dispatch(
                 .rows_affected;
             BoardReply::Released { count }
         }
+        BoardCommand::UpsertTask {
+            id,
+            title,
+            group,
+            owner,
+            status,
+            depends_on,
+            priority,
+            claimed_resources,
+            ..
+        } => {
+            upsert_task(
+                tx,
+                TaskWrite {
+                    id,
+                    title,
+                    group,
+                    owner,
+                    status,
+                    depends_on,
+                    priority,
+                    claimed_resources,
+                },
+                now,
+            )
+            .await?
+        }
+        BoardCommand::SetTaskStatus { id, status, .. } => {
+            set_task_status(tx, id, status, now).await?
+        }
+        BoardCommand::SetGoal { goal, .. } => {
+            match goal {
+                Some(goal) => {
+                    meta::Entity::insert(meta::ActiveModel {
+                        key: Set(GOAL_KEY.to_owned()),
+                        value: Set(goal),
+                    })
+                    .on_conflict(
+                        OnConflict::column(meta::Column::Key)
+                            .update_column(meta::Column::Value)
+                            .to_owned(),
+                    )
+                    .exec(tx)
+                    .await?;
+                }
+                None => {
+                    meta::Entity::delete_by_id(GOAL_KEY).exec(tx).await?;
+                }
+            }
+            BoardReply::Overview {
+                overview: load_overview(tx).await?,
+            }
+        }
+        BoardCommand::UpsertGroup {
+            id,
+            title,
+            position,
+            status,
+            owner,
+            summary,
+            ..
+        } => {
+            if let Some(owner) = &owner {
+                registered(tx, owner).await?;
+            }
+            group::Entity::insert(group::ActiveModel {
+                id: Set(id.to_string()),
+                title: Set(title),
+                position: Set(position),
+                status: Set(status.as_str().to_owned()),
+                owner: Set(owner.map(|id| id.to_string())),
+                summary: Set(summary),
+            })
+            .on_conflict(
+                OnConflict::column(group::Column::Id)
+                    .update_columns([
+                        group::Column::Title,
+                        group::Column::Position,
+                        group::Column::Status,
+                        group::Column::Owner,
+                        group::Column::Summary,
+                    ])
+                    .to_owned(),
+            )
+            .exec(tx)
+            .await?;
+            BoardReply::Overview {
+                overview: load_overview(tx).await?,
+            }
+        }
+        BoardCommand::AddArtifact {
+            id,
+            kind,
+            title,
+            target,
+            task: task_id,
+            group: group_id,
+            ..
+        } => {
+            if let Some(task_id) = &task_id {
+                task::Entity::find_by_id(task_id.as_str())
+                    .one(tx)
+                    .await?
+                    .ok_or(BoardError::UnknownTask)?;
+            }
+            if let Some(group_id) = &group_id {
+                group::Entity::find_by_id(group_id.as_str())
+                    .one(tx)
+                    .await?
+                    .ok_or(BoardError::Invalid("group"))?;
+            }
+            let existing = artifact::Entity::find_by_id(&id).one(tx).await?;
+            if existing.is_some() {
+                return Err(BoardError::Invalid("id").into());
+            }
+            artifact::Entity::insert(artifact::ActiveModel {
+                id: Set(id),
+                kind: Set(kind.as_str().to_owned()),
+                title: Set(title),
+                target: Set(target),
+                task_id: Set(task_id.map(|id| id.to_string())),
+                group_id: Set(group_id.map(|id| id.to_string())),
+                created_at: Set(now),
+            })
+            .exec(tx)
+            .await?;
+            BoardReply::Overview {
+                overview: load_overview(tx).await?,
+            }
+        }
         BoardCommand::Reap { resources, .. } => {
             // Every claim or renewal refreshes the holder's `last_seen`, so a holder
             // unseen for longer than its lease always has an expired claim. Expiry
@@ -476,6 +637,9 @@ async fn dispatch(
         | BoardCommand::Kill { .. }
         | BoardCommand::Status
         | BoardCommand::Graph
+        | BoardCommand::Tasks
+        | BoardCommand::Overview
+        | BoardCommand::CheckStall { .. }
         | BoardCommand::Export => unreachable!(),
     };
     update.update(tx).await?;
@@ -854,6 +1018,404 @@ fn decode_claims(rows: Vec<claim::Model>) -> Result<Vec<BoardClaim>, StoreError>
             })
         })
         .collect()
+}
+
+struct TaskWrite {
+    id: TaskId,
+    title: String,
+    group: Option<GroupId>,
+    owner: Option<AgentId>,
+    status: TaskStatus,
+    depends_on: Vec<TaskId>,
+    priority: TaskPriority,
+    claimed_resources: Vec<ResourceKey>,
+}
+
+async fn upsert_task(
+    tx: &DatabaseTransaction,
+    write: TaskWrite,
+    now: i64,
+) -> Result<BoardReply, StoreError> {
+    if let Some(owner) = &write.owner {
+        registered(tx, owner).await?;
+    }
+    if let Some(group_id) = &write.group {
+        group::Entity::find_by_id(group_id.as_str())
+            .one(tx)
+            .await?
+            .ok_or(BoardError::Invalid("group"))?;
+    }
+    let existing = dependency_map(tx).await?;
+    if write
+        .depends_on
+        .iter()
+        .any(|dep| !existing.contains_key(dep))
+    {
+        return Err(BoardError::UnknownTask.into());
+    }
+    crate::reject_cycle(&write.id, &write.depends_on, &existing)?;
+    let prereq_status = statuses_of(tx, &write.depends_on).await?;
+    let status = crate::resolve_status(write.status, &prereq_status);
+    let id = write.id.clone();
+    task::Entity::insert(task::ActiveModel {
+        id: Set(write.id.to_string()),
+        title: Set(write.title),
+        group_id: Set(write.group.map(|id| id.to_string())),
+        owner: Set(write.owner.map(|id| id.to_string())),
+        status: Set(status.as_str().to_owned()),
+        depends_json: Set(serde_json::to_string(
+            &write
+                .depends_on
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )?),
+        priority: Set(write.priority.get()),
+        resources_json: Set(serde_json::to_string(
+            &write
+                .claimed_resources
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )?),
+        updated_at: Set(now),
+    })
+    .on_conflict(
+        OnConflict::column(task::Column::Id)
+            .update_columns([
+                task::Column::Title,
+                task::Column::GroupId,
+                task::Column::Owner,
+                task::Column::Status,
+                task::Column::DependsJson,
+                task::Column::Priority,
+                task::Column::ResourcesJson,
+                task::Column::UpdatedAt,
+            ])
+            .to_owned(),
+    )
+    .exec(tx)
+    .await?;
+    let unblocked = if status.releases_dependents() {
+        unblock_dependents(tx, &id, now).await?
+    } else {
+        Vec::new()
+    };
+    Ok(BoardReply::TaskSaved {
+        task: load_task(tx, &id).await?,
+        unblocked,
+    })
+}
+
+async fn set_task_status(
+    tx: &DatabaseTransaction,
+    id: TaskId,
+    status: TaskStatus,
+    now: i64,
+) -> Result<BoardReply, StoreError> {
+    let row = task::Entity::find_by_id(id.as_str())
+        .one(tx)
+        .await?
+        .ok_or(BoardError::UnknownTask)?;
+    let depends_on = decode_ids(&row.depends_json)?;
+    let prereq_status = statuses_of(tx, &depends_on).await?;
+    let status = crate::resolve_status(status, &prereq_status);
+    let mut update: task::ActiveModel = row.into();
+    update.status = Set(status.as_str().to_owned());
+    update.updated_at = Set(now);
+    update.update(tx).await?;
+    let unblocked = if status.releases_dependents() {
+        unblock_dependents(tx, &id, now).await?
+    } else {
+        Vec::new()
+    };
+    Ok(BoardReply::TaskSaved {
+        task: load_task(tx, &id).await?,
+        unblocked,
+    })
+}
+
+async fn unblock_dependents(
+    tx: &DatabaseTransaction,
+    finished: &TaskId,
+    now: i64,
+) -> Result<Vec<TaskId>, StoreError> {
+    let tasks = load_tasks(tx).await?;
+    let ready = crate::newly_unblocked(&tasks, finished);
+    let mut unblocked = Vec::new();
+    for task in ready {
+        task::Entity::update_many()
+            .col_expr(
+                task::Column::Status,
+                Expr::value(TaskStatus::Pending.as_str()),
+            )
+            .col_expr(task::Column::UpdatedAt, Expr::value(now))
+            .filter(task::Column::Id.eq(task.id.as_str()))
+            .filter(task::Column::Status.eq(TaskStatus::Blocked.as_str()))
+            .exec(tx)
+            .await?;
+        unblocked.push(task.id.clone());
+    }
+    Ok(unblocked)
+}
+
+async fn dependency_map(
+    tx: &DatabaseTransaction,
+) -> Result<std::collections::BTreeMap<TaskId, Vec<TaskId>>, StoreError> {
+    let mut map = std::collections::BTreeMap::new();
+    for row in task::Entity::find().all(tx).await? {
+        map.insert(TaskId::parse(row.id)?, decode_ids(&row.depends_json)?);
+    }
+    Ok(map)
+}
+
+async fn statuses_of(
+    tx: &DatabaseTransaction,
+    ids: &[TaskId],
+) -> Result<Vec<TaskStatus>, StoreError> {
+    let mut statuses = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = task::Entity::find_by_id(id.as_str())
+            .one(tx)
+            .await?
+            .ok_or(BoardError::UnknownTask)?;
+        statuses.push(TaskStatus::parse(&row.status)?);
+    }
+    Ok(statuses)
+}
+
+fn decode_ids(json: &str) -> Result<Vec<TaskId>, StoreError> {
+    let raw: Vec<String> = serde_json::from_str(json)
+        .map_err(|_private| BoardError::Invalid("stored task dependency"))?;
+    raw.into_iter()
+        .map(TaskId::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn decode_resources(json: &str) -> Result<Vec<ResourceKey>, StoreError> {
+    let raw: Vec<String> = serde_json::from_str(json)
+        .map_err(|_private| BoardError::Invalid("stored task resource"))?;
+    raw.into_iter()
+        .map(ResourceKey::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+async fn load_task(tx: &DatabaseTransaction, id: &TaskId) -> Result<Task, StoreError> {
+    let row = task::Entity::find_by_id(id.as_str())
+        .one(tx)
+        .await?
+        .ok_or(BoardError::UnknownTask)?;
+    decode_task(tx, row).await
+}
+
+async fn load_tasks(tx: &DatabaseTransaction) -> Result<Vec<Task>, StoreError> {
+    let rows = task::Entity::find()
+        .order_by_desc(task::Column::Priority)
+        .order_by_asc(task::Column::Id)
+        .all(tx)
+        .await?;
+    let mut tasks = Vec::with_capacity(rows.len());
+    for row in rows {
+        tasks.push(decode_task(tx, row).await?);
+    }
+    Ok(tasks)
+}
+
+async fn decode_task(tx: &DatabaseTransaction, row: task::Model) -> Result<Task, StoreError> {
+    let refs: Vec<String> = artifact::Entity::find()
+        .filter(artifact::Column::TaskId.eq(&row.id))
+        .order_by_asc(artifact::Column::CreatedAt)
+        .order_by_asc(artifact::Column::Id)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    Ok(Task {
+        id: TaskId::parse(row.id)?,
+        title: row.title,
+        group: row.group_id.map(GroupId::parse).transpose()?,
+        owner: row.owner.map(AgentId::parse).transpose()?,
+        status: TaskStatus::parse(&row.status)?,
+        depends_on: decode_ids(&row.depends_json)?,
+        priority: TaskPriority::new(row.priority)?,
+        artifact_refs: refs,
+        claimed_resources: decode_resources(&row.resources_json)?,
+        updated_at: row.updated_at,
+    })
+}
+
+async fn task_edges(tx: &DatabaseTransaction) -> Result<Vec<TaskEdge>, StoreError> {
+    let mut edges = Vec::new();
+    for task in load_tasks(tx).await? {
+        for to in task.depends_on {
+            edges.push(TaskEdge {
+                from: task.id.clone(),
+                to,
+            });
+        }
+    }
+    Ok(edges)
+}
+
+async fn load_overview(tx: &DatabaseTransaction) -> Result<Overview, StoreError> {
+    let goal = meta::Entity::find_by_id(GOAL_KEY)
+        .one(tx)
+        .await?
+        .map(|row| row.value);
+    let groups = group::Entity::find()
+        .order_by_asc(group::Column::Position)
+        .order_by_asc(group::Column::Id)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(OverviewGroup {
+                id: GroupId::parse(row.id)?,
+                title: row.title,
+                position: row.position,
+                status: GroupStatus::parse(&row.status)?,
+                owner: row.owner.map(AgentId::parse).transpose()?,
+                summary: row.summary,
+            })
+        })
+        .collect::<Result<Vec<_>, BoardError>>()?;
+    let artifacts = artifact::Entity::find()
+        .order_by_asc(artifact::Column::CreatedAt)
+        .order_by_asc(artifact::Column::Id)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(Artifact {
+                id: row.id,
+                kind: ArtifactKind::parse(&row.kind)?,
+                title: row.title,
+                target: row.target,
+                task: row.task_id.map(TaskId::parse).transpose()?,
+                group: row.group_id.map(GroupId::parse).transpose()?,
+                created_at: row.created_at,
+            })
+        })
+        .collect::<Result<Vec<_>, BoardError>>()?;
+    Ok(assemble_overview(goal, groups, artifacts))
+}
+
+async fn check_stall(
+    tx: &DatabaseTransaction,
+    now: i64,
+    silence_secs: u32,
+    mention_secs: u32,
+) -> Result<crate::MonitorReport, StoreError> {
+    let last_post_at = message::Entity::find()
+        .select_only()
+        .column(message::Column::CreatedAt)
+        .order_by_desc(message::Column::CreatedAt)
+        .order_by_desc(message::Column::Seq)
+        .into_tuple::<i64>()
+        .one(tx)
+        .await?;
+    let agents = agent::Entity::find()
+        .order_by_desc(agent::Column::LastSeen)
+        .all(tx)
+        .await?;
+    let fallback = agents.iter().find_map(|row| {
+        AgentState::parse(&row.state)
+            .ok()
+            .filter(|state| !state.is_terminal())
+            .and(AgentId::parse(row.id.clone()).ok())
+    });
+    let stale_claims = stale(tx, now).await?;
+    let mentions = unacked_mentions(tx, now, mention_secs).await?;
+    let tasks = load_tasks(tx).await?;
+    let done: std::collections::BTreeSet<&TaskId> = tasks
+        .iter()
+        .filter(|task| task.status.releases_dependents())
+        .map(|task| &task.id)
+        .collect();
+    let ready_blocked: Vec<Task> = tasks
+        .iter()
+        .filter(|task| {
+            let ready = task.depends_on.iter().all(|dep| done.contains(dep));
+            (task.status == TaskStatus::Blocked && ready)
+                || (task.status == TaskStatus::Pending && task.owner.is_none() && ready)
+        })
+        .cloned()
+        .collect();
+    Ok(stall_report(StallInput {
+        now,
+        silence_secs,
+        mention_secs,
+        last_post_at,
+        fallback_member: fallback.as_ref(),
+        stale_claims: &stale_claims,
+        unacked_mentions: &mentions,
+        ready_blocked: &ready_blocked,
+    }))
+}
+
+/// Mention posts older than the SLA whose recipient has not acknowledged them.
+/// A broadcast mention counts when any named agent still sits behind it.
+async fn unacked_mentions(
+    tx: &DatabaseTransaction,
+    now: i64,
+    mention_secs: u32,
+) -> Result<Vec<UnackedMention>, StoreError> {
+    let cutoff = now.saturating_sub(i64::from(mention_secs));
+    let rows = mention::Entity::find()
+        .order_by_asc(mention::Column::Seq)
+        .all(tx)
+        .await?;
+    let mut seen = Vec::new();
+    let mut messages = Vec::new();
+    for row in rows {
+        if !seen.contains(&row.seq) {
+            seen.push(row.seq);
+        } else {
+            continue;
+        }
+        let message = message::Entity::find_by_id(row.seq).one(tx).await?;
+        let Some(message) = message else {
+            continue;
+        };
+        if message.created_at > cutoff {
+            continue;
+        }
+        let named = mention::Entity::find()
+            .filter(mention::Column::Seq.eq(row.seq))
+            .all(tx)
+            .await?;
+        let member = if let Some(recipient) = &message.recipient {
+            agent_behind(tx, recipient, message.seq)
+                .await?
+                .then_some(recipient.clone())
+        } else {
+            let mut waiting = None;
+            for edge in &named {
+                if agent_behind(tx, &edge.mentioned, message.seq).await? {
+                    waiting = Some(edge.mentioned.clone());
+                    break;
+                }
+            }
+            waiting
+        };
+        if let Some(member) = member {
+            messages.push(UnackedMention {
+                message: decode_message(message)?,
+                member: AgentId::parse(member)?,
+            });
+        }
+    }
+    Ok(messages)
+}
+
+async fn agent_behind(tx: &DatabaseTransaction, id: &str, seq: i64) -> Result<bool, StoreError> {
+    Ok(agent::Entity::find_by_id(id)
+        .one(tx)
+        .await?
+        .is_some_and(|row| row.cursor.unwrap_or(0) < seq))
 }
 
 fn decode_message(row: message::Model) -> Result<BoardMessage, StoreError> {
