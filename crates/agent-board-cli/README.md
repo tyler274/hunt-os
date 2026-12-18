@@ -14,6 +14,7 @@ agent-board claim --agent reviewer --resource src/lib.rs
 agent-board status
 agent-board graph
 agent-board release --agent reviewer --resource src/lib.rs
+agent-board reap --agent reviewer --resource src/lib.rs
 ```
 
 Run `init` beside the package's `Cargo.toml`, not at a virtual workspace root. It runs `cargo add agent-board@0.1` unless the package already declares the library as a normal dependency. Use `init --no-add` for CLI-only use. Setup creates `.agent-board/.gitignore` and `.agent-board/board.db`. Repeating setup preserves the inbox. In Rust, open the same file using `agent_board::BoardStore::open(".agent-board/board.db")` from the package directory.

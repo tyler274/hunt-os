@@ -173,7 +173,18 @@ async fn dispatch(
         }
         BoardCommand::Status => {
             let (agents, claims) = snapshot(tx, now).await?;
-            return Ok(BoardReply::Status { agents, claims });
+            let stale_claims = decode_claims(
+                claim::Entity::find()
+                    .filter(claim::Column::ExpiresAt.lte(now))
+                    .order_by_asc(claim::Column::Resource)
+                    .all(tx)
+                    .await?,
+            )?;
+            return Ok(BoardReply::Status {
+                agents,
+                claims,
+                stale_claims,
+            });
         }
         BoardCommand::Graph => {
             return Ok(BoardReply::Graph {
@@ -183,7 +194,8 @@ async fn dispatch(
         BoardCommand::Post { from, .. } => from,
         BoardCommand::Read { agent, .. }
         | BoardCommand::Claim { agent, .. }
-        | BoardCommand::Release { agent, .. } => agent,
+        | BoardCommand::Release { agent, .. }
+        | BoardCommand::Reap { agent, .. } => agent,
     };
     let row = registered(tx, actor).await?;
     let mut cursor = row.cursor.map(Seq::try_from).transpose()?;
@@ -264,6 +276,27 @@ async fn dispatch(
                 .await?
                 .rows_affected;
             BoardReply::Released { count }
+        }
+        BoardCommand::Reap { resources, .. } => {
+            // Every claim or renewal refreshes the holder's `last_seen`, so a holder
+            // unseen for longer than its lease always has an expired claim. Expiry
+            // is therefore the only condition; a live lease is never reaped.
+            let expired = claim::Entity::find()
+                .filter(claim::Column::ExpiresAt.lte(now))
+                .filter(claim::Column::Resource.is_in(resources.iter().map(ResourceKey::as_str)))
+                .order_by_asc(claim::Column::Resource)
+                .all(tx)
+                .await?;
+            claim::Entity::delete_many()
+                .filter(claim::Column::ExpiresAt.lte(now))
+                .filter(
+                    claim::Column::Resource.is_in(expired.iter().map(|row| row.resource.clone())),
+                )
+                .exec(tx)
+                .await?;
+            BoardReply::Reaped {
+                claims: decode_claims(expired)?,
+            }
         }
         BoardCommand::Join { .. } | BoardCommand::Status | BoardCommand::Graph => {
             unreachable!()

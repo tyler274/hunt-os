@@ -52,7 +52,7 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             .get(1)
             .filter(|s| !s.starts_with("--"))
             .ok_or_else(|| CliError::InvalidArgs(format!("missing value for {flag}")))?;
-        if flag == "--resource" && matches!(action, "claim" | "release") {
+        if flag == "--resource" && matches!(action, "claim" | "release" | "reap") {
             resources.push(ResourceKey::parse(value)?);
         } else if flags.insert(flag, value.as_str()).is_some() {
             return Err(CliError::InvalidArgs(format!("duplicate flag {flag}")));
@@ -108,6 +108,10 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             note: flags.remove("--note").unwrap_or_default().into(),
         },
         "release" => BoardCommand::Release {
+            agent: AgentId::parse(required("--agent")?)?,
+            resources,
+        },
+        "reap" => BoardCommand::Reap {
             agent: AgentId::parse(required("--agent")?)?,
             resources,
         },

@@ -270,6 +270,7 @@ pub fn usage_text() -> &'static str {
   hunt board read --agent ID [--topic TOPIC | --ack-through SEQ] [--limit N]
   hunt board claim --agent ID --resource KEY [--resource KEY ...] [--ttl-secs N] [--note TEXT]
   hunt board release --agent ID --resource KEY [--resource KEY ...]
+  hunt board reap --agent ID --resource KEY [--resource KEY ...]
   hunt board status
   hunt board graph
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
