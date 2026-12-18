@@ -172,17 +172,25 @@ fn run(
             key.as_str()
         )));
     }
-    let status = Command::new(sandbox)
+    let output = Command::new(sandbox)
         .args(sandbox_args(&worktree))
         .arg("--")
         .args(command)
-        .status()
+        .output()
         .map_err(|error| CliError::InvalidArgs(format!("failed to start sandbox: {error}")))?;
-    if status.success() {
+    if output.status.success() {
         Ok(CommandOutcome::Ok(String::new()))
     } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
         Err(CliError::InvalidArgs(format!(
-            "sandboxed command exited {status}"
+            "sandboxed command exited {}{}",
+            output.status,
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
         )))
     }
 }
@@ -381,7 +389,11 @@ fn sandbox_program() -> Result<PathBuf, CliError> {
 /// recognizes it. A write through a symlink or `..` fails inside the sandbox.
 fn sandbox_args(worktree: &Path) -> Vec<OsString> {
     let mut args = Vec::new();
-    for arg in ["--die-with-parent", "--unshare-user", "--ro-bind", "/", "/"] {
+    // `--unshare-user` asks the kernel for an unprivileged user namespace. CI
+    // blocks that, and bwrap then refuses before the command starts. The
+    // setuid mode uses the same mounts without that namespace, and still
+    // leaves the worktree as the only writable path.
+    for arg in ["--die-with-parent", "--ro-bind", "/", "/"] {
         args.push(OsString::from(arg));
     }
     for tree in ["/home", "/tmp", "/var/tmp", "/dev/shm", "/run"] {

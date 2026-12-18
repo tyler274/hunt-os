@@ -148,7 +148,10 @@ fn worktree_run_refuses_writes_outside_the_claim() {
         !write.status.success(),
         "a write outside the worktree must fail: {write:?}"
     );
-    assert!(inside.is_file(), "the worktree write must succeed");
+    assert!(
+        inside.is_file(),
+        "the worktree write must succeed: {write:?}"
+    );
     assert_eq!(fs::read_to_string(&inside).expect("note"), "confined");
     assert!(!outside.exists(), "nothing may appear outside the worktree");
 
