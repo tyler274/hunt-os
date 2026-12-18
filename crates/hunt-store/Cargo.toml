@@ -11,6 +11,7 @@ aes-gcm.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+hunt-api.workspace = true
 hunt-domain.workspace = true
 hunt-ledger.workspace = true
 pbkdf2.workspace = true

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod charts;
+pub mod client;
 
 use std::fmt::Write as _;
 
@@ -11,6 +12,7 @@ pub use charts::{
     render_track_distribution_svg, AtsFrictionMetric, DailyVelocityPoint, FunnelTotals,
     TrackMetric,
 };
+pub use client::{UiClient, Wire};
 
 /// Active top-level navigation surface in the HuntOS UI shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -10,6 +10,7 @@ name = "hunt-desktop"
 path = "src/main.rs"
 
 [dependencies]
+hunt-api.workspace = true
 hunt-ats.workspace = true
 hunt-comms.workspace = true
 hunt-domain.workspace = true

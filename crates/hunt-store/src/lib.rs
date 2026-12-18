@@ -162,6 +162,19 @@ pub enum StoreError {
     SchemaNewerThanBinary { unknown: Vec<String> },
 }
 
+impl From<hunt_api::WireParseError> for StoreError {
+    fn from(err: hunt_api::WireParseError) -> Self {
+        let family = err.family();
+        let message = err.into_message();
+        match family {
+            hunt_api::WireFamily::ApplyRun => Self::InvalidApplyRun(message),
+            hunt_api::WireFamily::Assessment => Self::InvalidAssessment(message),
+            hunt_api::WireFamily::B2bLead => Self::InvalidB2bLead(message),
+            hunt_api::WireFamily::CandidateAnswer => Self::InvalidCandidateAnswer(message),
+        }
+    }
+}
+
 /// Typed persistence boundary implemented by lightweight in-memory stores.
 pub trait OpportunityStore {
     fn upsert(&mut self, record: LedgerRecord) -> Result<(), StoreError>;

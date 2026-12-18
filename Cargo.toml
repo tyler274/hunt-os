@@ -7,6 +7,7 @@ members = [
     "crates/hunt-domain",
     "crates/hunt-search",
     "crates/hunt-ledger",
+    "crates/hunt-api",
     "crates/hunt-wasm",
     "crates/hunt-store",
     "crates/hunt-credentials",
@@ -32,6 +33,7 @@ hmac = "0.12"
 hunt-domain = { path = "crates/hunt-domain" }
 hunt-search = { path = "crates/hunt-search" }
 hunt-ledger = { path = "crates/hunt-ledger" }
+hunt-api = { path = "crates/hunt-api" }
 hunt-store = { path = "crates/hunt-store" }
 hunt-credentials = { path = "crates/hunt-credentials" }
 hunt-ats = { path = "crates/hunt-ats" }
