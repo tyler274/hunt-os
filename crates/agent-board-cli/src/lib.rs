@@ -112,6 +112,7 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             resources,
         },
         "status" => BoardCommand::Status,
+        "graph" => BoardCommand::Graph,
         _ => {
             return Err(CliError::InvalidArgs(format!(
                 "unknown board action {action}"

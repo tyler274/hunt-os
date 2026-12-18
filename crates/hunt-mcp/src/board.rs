@@ -21,7 +21,7 @@ fn spec(
     }
 }
 
-pub(super) fn specs() -> [McpToolSpec; 6] {
+pub(super) fn specs() -> [McpToolSpec; 7] {
     let agent =
         json!({"type":"string", "pattern":"^[A-Za-z0-9._-]+$", "minLength":1, "maxLength":64});
     let topic =
@@ -94,6 +94,12 @@ pub(super) fn specs() -> [McpToolSpec; 6] {
         spec(
             "board_status",
             "List registered agents and active claims.",
+            &[],
+            json!({}),
+        ),
+        spec(
+            "board_graph",
+            "Return who mentioned whom, weighted by post count.",
             &[],
             json!({}),
         ),

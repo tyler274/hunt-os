@@ -17,6 +17,7 @@ agent-board read --agent ID [--topic NAME | --ack-through SEQ] [--limit N]
 agent-board claim --agent ID --resource KEY ... [--ttl-secs N] [--note TEXT]
 agent-board release --agent ID --resource KEY ...
 agent-board status
+agent-board graph
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
 Denied claims return exit code 2. Other errors return 1.";

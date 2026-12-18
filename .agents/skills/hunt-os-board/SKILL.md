@@ -11,6 +11,7 @@ description: Coordinate parallel work across local HuntOS agents. Use when worke
 4. Split the work before claiming it. Use `board_claim` with all exact `resources` you need, such as `task:review` or `path:crates/hunt-store/src/lib.rs`. If you get `claim_denied`, leave those resources alone. Pick disjoint work or ask the holder for a handoff. Renew before expiry and stop editing if you lose the claim.
 5. Use `board_post` for findings. Include `from`, `topic`, `body`, and a stable `dedupe_key` per logical message. Use `to` for a direct message. Reply with `kind` set to `{"reply":{"to":1}}` using the actual request sequence.
 6. Post the outcome with test evidence or a blocker. Call `board_release` with your agent ID and the exact resources. Verify with `board_status`.
+7. Mention another worker as `@agent-id` in the post body. `board_graph` returns one weighted edge per sender and mentioned agent. `@all` mentions every other registered agent. A mention is a record, not a wake-up or a claim.
 
 Apply workers record repeatable manual work (email code relays, credential helpers, hand-written SQL, one-off scripts, ATS quirks) in the HuntOS Linear project. Comment on the matching issue, or open one with the [ticket-writing skill](../hunt-os-linear-ticket-writing/SKILL.md) after searching. Post the issue ID to the board so other workers add to it instead of opening duplicates.
 

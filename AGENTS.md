@@ -41,7 +41,7 @@ Run the single local check entry point that matches CI before pushing, inside th
 ```sh
 nix develop .#agent --command scripts/dev-check.sh --tier touched     # changed crates, static UI gate if UI changed, Python/PII checks (default)
 nix develop .#agent --command scripts/dev-check.sh --tier pre-commit  # staged fmt, Clippy, static UI gate if UI staged, Python/PII checks
-nix develop .#agent --command scripts/dev-check.sh --tier full        # everything CI runs: fmt, static UI gate, host + wasm32 Clippy, tests, WASM parity, Leptos UI build, Python & PII checks
+nix develop .#agent --command scripts/dev-check.sh --tier full        # everything CI runs: fmt, static UI gate, host + wasm32 Clippy, tests, WASM parity, Leptos UI build, board swarm scenario, Python & PII checks
 ```
 
 The Nix dev shells (`nix develop`, `nix develop .#agent`) provide every tool `scripts/dev-check.sh` and CI use: the pinned Rust toolchain (`rust-toolchain.toml`) with `wasm32-unknown-unknown`, `clang`, `lld`, `cargo-deny`, `cargo-leptos`, `wasm-bindgen-cli`, `binaryen`, `nodejs`, `python3`, `tectonic`, and `poppler-utils`. When a tool is missing on the host, run the command through `nix develop .#agent --command <cmd>`. Never skip a check because the host lacks a tool; if the dev shell lacks it too, add it to `flake.nix`.

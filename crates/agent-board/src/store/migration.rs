@@ -3,7 +3,7 @@
 use sea_orm::{DbBackend, Schema};
 use sea_orm_migration::{prelude::*, MigrationName};
 
-use super::entities::{agent, claim, message};
+use super::entities::{agent, claim, mention, message};
 
 #[derive(Debug)]
 pub(super) struct Migrator;
@@ -11,7 +11,7 @@ pub(super) struct Migrator;
 #[sea_orm_migration::async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialBoard)]
+        vec![Box::new(InitialBoard), Box::new(BoardMentions)]
     }
 }
 
@@ -81,5 +81,56 @@ impl MigrationTrait for InitialBoard {
             manager.drop_table(table).await?;
         }
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct BoardMentions;
+
+impl MigrationName for BoardMentions {
+    fn name(&self) -> &str {
+        "m20261218_000002_board_mentions"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for BoardMentions {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let schema = Schema::new(DbBackend::Sqlite);
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(mention::Entity)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_board_mention_edge")
+                    .table(mention::Entity)
+                    .col(mention::Column::Sender)
+                    .col(mention::Column::Mentioned)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_board_mention_seq")
+                    .table(mention::Entity)
+                    .col(mention::Column::Seq)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table(mention::Entity).if_exists().to_owned())
+            .await
     }
 }

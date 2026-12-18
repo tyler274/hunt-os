@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    AgentId, BoardAgent, BoardClaim, BoardCommand, BoardError, BoardMessage, BoardReply,
+    AgentId, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply,
     MessageKind, ResourceKey, Seq, Topic,
 };
 use sea_orm::{
@@ -32,7 +32,7 @@ pub enum StoreError {
     #[error("{0}")]
     Backend(String),
 }
-use entities::{agent, claim, message};
+use entities::{agent, claim, mention, message};
 
 /// Resolve an explicit path, `HUNT_BOARD_DB`, or the default `~/.hunt-os/board.db`.
 /// Without a home directory the default is relative to the working directory.
@@ -175,6 +175,11 @@ async fn dispatch(
             let (agents, claims) = snapshot(tx, now).await?;
             return Ok(BoardReply::Status { agents, claims });
         }
+        BoardCommand::Graph => {
+            return Ok(BoardReply::Graph {
+                edges: graph(tx).await?,
+            });
+        }
         BoardCommand::Post { from, .. } => from,
         BoardCommand::Read { agent, .. }
         | BoardCommand::Claim { agent, .. }
@@ -260,7 +265,9 @@ async fn dispatch(
                 .rows_affected;
             BoardReply::Released { count }
         }
-        BoardCommand::Join { .. } | BoardCommand::Status => unreachable!(),
+        BoardCommand::Join { .. } | BoardCommand::Status | BoardCommand::Graph => {
+            unreachable!()
+        }
     };
     update.update(tx).await?;
     Ok(reply)
@@ -314,10 +321,114 @@ async fn post(
             .await?
             .ok_or(BoardError::InvalidReply)?;
     }
+    let body = candidate.body.as_ref().clone();
     let result = message::Entity::insert(candidate).exec(tx).await?;
-    Ok(BoardReply::Posted {
-        seq: Seq::try_from(result.last_insert_id)?,
-    })
+    let seq = Seq::try_from(result.last_insert_id)?;
+    record_mentions(tx, seq, from, &body).await?;
+    Ok(BoardReply::Posted { seq })
+}
+
+/// `@name` matches an agent id. `@all` names every other registered agent.
+/// A sender does not mention itself, and an unknown name is not an edge.
+fn mention_targets(body: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let bytes = body.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'@' {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let end = bytes[start..]
+            .iter()
+            .position(|byte| !is_agent_char(*byte))
+            .map_or(bytes.len(), |len| start + len);
+        let token = &body[start..end];
+        if !token.is_empty() && token.len() <= 64 && !targets.iter().any(|seen| seen == token) {
+            targets.push(token.to_owned());
+        }
+        index = end.max(start);
+    }
+    targets
+}
+
+fn is_agent_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+async fn record_mentions(
+    tx: &DatabaseTransaction,
+    seq: Seq,
+    from: &AgentId,
+    body: &str,
+) -> Result<(), StoreError> {
+    let tokens = mention_targets(body);
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let roster: Vec<String> = agent::Entity::find()
+        .order_by_asc(agent::Column::Id)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(|row| row.id)
+        .filter(|id| id != from.as_str())
+        .collect();
+    let mut mentioned = Vec::new();
+    for token in tokens {
+        if token == "all" {
+            for id in &roster {
+                if !mentioned.iter().any(|seen: &String| seen == id) {
+                    mentioned.push(id.clone());
+                }
+            }
+        } else if roster.iter().any(|id| id == &token)
+            && !mentioned.iter().any(|seen: &String| seen == &token)
+        {
+            mentioned.push(token);
+        }
+    }
+    if mentioned.is_empty() {
+        return Ok(());
+    }
+    mention::Entity::insert_many(mentioned.into_iter().map(|target| mention::ActiveModel {
+        id: NotSet,
+        seq: Set(seq.get()),
+        sender: Set(from.to_string()),
+        mentioned: Set(target),
+    }))
+    .exec(tx)
+    .await?;
+    Ok(())
+}
+
+async fn graph(tx: &DatabaseTransaction) -> Result<Vec<BoardEdge>, StoreError> {
+    let rows = mention::Entity::find()
+        .order_by_asc(mention::Column::Sender)
+        .order_by_asc(mention::Column::Mentioned)
+        .order_by_asc(mention::Column::Seq)
+        .all(tx)
+        .await?;
+    let mut edges = Vec::<BoardEdge>::new();
+    for row in rows {
+        let seq = Seq::try_from(row.seq)?;
+        if let Some(edge) = edges
+            .last_mut()
+            .filter(|edge| edge.from.as_str() == row.sender && edge.to.as_str() == row.mentioned)
+        {
+            edge.count += 1;
+            edge.last_seq = seq;
+            continue;
+        }
+        edges.push(BoardEdge {
+            from: AgentId::parse(row.sender)?,
+            to: AgentId::parse(row.mentioned)?,
+            count: 1,
+            last_seq: seq,
+        });
+    }
+    Ok(edges)
 }
 
 async fn acquire(

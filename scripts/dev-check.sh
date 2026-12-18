@@ -7,7 +7,7 @@
 # Tiers:
 #   touched     (default) Format check, Clippy & tests for changed crates, static UI gate when apps/ui/static changed, Python & zero-PII checks.
 #   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), static UI gate when apps/ui/static is staged, Python & zero-PII checks.
-#   full        Full workspace fmt, static UI gate, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, Python & zero-PII checks.
+#   full        Full workspace fmt, static UI gate, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, board swarm scenario, Python & zero-PII checks.
 #
 # Run inside the dev shell (`nix develop .#agent --command scripts/dev-check.sh ...`) so every tool CI uses is on PATH.
 set -euo pipefail
@@ -234,6 +234,7 @@ if [ "$tier" = "full" ]; then
   run_stage "cargo-test" cargo test --workspace
   run_stage "wasm-parity" run_wasm_parity
   run_stage "leptos-ui" scripts/build-ui.sh
+  run_stage "board-swarm" scripts/board-swarm-scenario.sh
   exit "$overall_rc"
 fi
 
