@@ -42,6 +42,12 @@ fn join_as(store: &BoardStore, name: &str, state: AgentState, now: i64) {
         harness: "shell".into(),
         role: "worker".into(),
         state,
+        model: None,
+        workspace_mode: None,
+        workspace_path: None,
+        spawned_by: None,
+        fork_from: None,
+        parked_on: None,
     };
     assert!(matches!(
         store.apply(cmd, now).unwrap(),
@@ -61,7 +67,7 @@ fn post(from: &str, to: Option<&str>, topic: &str, body: &str, key: Option<&str>
 }
 
 fn send(store: &BoardStore, cmd: BoardCommand) -> Seq {
-    let BoardReply::Posted { seq } = store.apply(cmd, 101).unwrap() else {
+    let BoardReply::Posted { seq, .. } = store.apply(cmd, 101).unwrap() else {
         panic!("expected posted sequence")
     };
     seq
@@ -72,6 +78,9 @@ fn read(ack_through: Option<Seq>, topic: Option<&str>) -> BoardCommand {
         agent: id("reader"),
         ack_through,
         topic: topic.map(|t| Topic::parse(t).unwrap()),
+        since: None,
+        seqs: Vec::new(),
+        mentions_only: false,
         limit: 50,
     }
 }
@@ -417,6 +426,9 @@ fn read_as(
         agent: id(name),
         ack_through: None,
         topic: topic.map(|t| Topic::parse(t).unwrap()),
+        since: None,
+        seqs: Vec::new(),
+        mentions_only: false,
         limit: 1,
     };
     let BoardReply::Messages {
@@ -447,7 +459,7 @@ fn brief_is_a_public_request_that_mentions_the_worker() {
         store.apply(brief("ghost"), 101),
         Err(StoreError::Board(BoardError::UnknownAgent))
     ));
-    let BoardReply::Posted { seq } = store.apply(brief("verifier"), 101).unwrap() else {
+    let BoardReply::Posted { seq, .. } = store.apply(brief("verifier"), 101).unwrap() else {
         panic!("expected posted brief")
     };
 
@@ -531,6 +543,9 @@ fn waiting_agent_sees_a_later_mention_and_keeps_its_claims() {
         agent: id("verifier"),
         ack_through: Some(through),
         topic: None,
+        since: None,
+        seqs: Vec::new(),
+        mentions_only: false,
         limit: 50,
     };
     let BoardReply::Messages { mentioned, .. } = store.apply(ack(first), 123).unwrap() else {
@@ -544,6 +559,219 @@ fn waiting_agent_sees_a_later_mention_and_keeps_its_claims() {
     join_as(&store, "verifier", AgentState::Active, 125);
     assert_eq!(agents(&store, 125)[2].state, AgentState::Active);
     assert_eq!(status(&store, 125).0, claims);
+}
+
+#[test]
+fn cursor_reads_page_without_moving_the_stored_cursor() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "writer");
+    join(&store, "reader");
+    let first = send(&store, post("writer", None, "work", "one", None));
+    let second = send(&store, post("writer", None, "work", "two", None));
+    let third = send(&store, post("writer", None, "work", "three", None));
+    let since = |cursor: Option<Seq>| BoardCommand::Read {
+        agent: id("reader"),
+        ack_through: None,
+        topic: None,
+        since: cursor,
+        seqs: Vec::new(),
+        mentions_only: false,
+        limit: 50,
+    };
+    let BoardReply::Messages { messages, head, .. } = store.apply(since(Some(first)), 110).unwrap()
+    else {
+        panic!("expected page")
+    };
+    assert_eq!(
+        messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [second, third]
+    );
+    assert_eq!(head, Some(third));
+    // `since` does not acknowledge, so a cursor read still returns the first message.
+    assert_eq!(inbox(&store, read(None, None))[0].seq, first);
+    let BoardReply::Messages { messages, head, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("reader"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![third, first],
+                mentions_only: false,
+                limit: 50,
+            },
+            111,
+        )
+        .unwrap()
+    else {
+        panic!("expected random access")
+    };
+    assert_eq!(
+        messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [third, first]
+    );
+    assert_eq!(head, Some(third));
+}
+
+#[test]
+fn mentions_only_returns_indexed_mentions_including_all() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    for name in ["writer", "reader", "other"] {
+        join(&store, name);
+    }
+    send(&store, post("writer", None, "work", "quiet", None));
+    let named = send(&store, post("writer", None, "work", "@reader look", None));
+    let broadcast = send(&store, post("writer", None, "work", "@all decide", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("reader"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: Vec::new(),
+                mentions_only: true,
+                limit: 50,
+            },
+            110,
+        )
+        .unwrap()
+    else {
+        panic!("expected mentions")
+    };
+    assert_eq!(
+        messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [named, broadcast]
+    );
+}
+
+#[test]
+fn stopped_wakes_on_mention_and_killed_is_terminal() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "lead");
+    join_as(&store, "worker", AgentState::Stopped, 100);
+    assert_eq!(agents(&store, 100)[1].state, AgentState::Stopped);
+    send(&store, post("lead", None, "work", "quiet", None));
+    assert_eq!(agents(&store, 101)[1].state, AgentState::Stopped);
+    send(&store, post("lead", None, "work", "@worker go", None));
+    assert_eq!(agents(&store, 102)[1].state, AgentState::Active);
+
+    let killed = store
+        .apply(
+            BoardCommand::Kill {
+                authority: agent_board::MemberAuthority::parse(None),
+                target: id("worker"),
+            },
+            103,
+        )
+        .unwrap();
+    assert!(matches!(killed, BoardReply::Killed { .. }));
+    assert_eq!(agents(&store, 103)[1].state, AgentState::Killed);
+    assert!(matches!(
+        store.apply(
+            BoardCommand::Join {
+                agent: id("worker"),
+                harness: "shell".into(),
+                role: "worker".into(),
+                state: AgentState::Active,
+                model: None,
+                workspace_mode: None,
+                workspace_path: None,
+                spawned_by: None,
+                fork_from: None,
+                parked_on: None,
+            },
+            104,
+        ),
+        Err(StoreError::Board(BoardError::Killed))
+    ));
+    assert!(matches!(
+        store.apply(post("worker", None, "work", "no", None), 105),
+        Err(StoreError::Board(BoardError::Killed))
+    ));
+}
+
+#[test]
+fn kill_and_set_model_require_the_owner_or_coordinator() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "lead");
+    store
+        .apply(
+            BoardCommand::Join {
+                agent: id("helper"),
+                harness: "shell".into(),
+                role: "worker".into(),
+                state: AgentState::Active,
+                model: Some("fast".into()),
+                workspace_mode: Some(agent_board::WorkspaceMode::Branch),
+                workspace_path: Some("/work/helper".into()),
+                spawned_by: Some(id("lead")),
+                fork_from: None,
+                parked_on: None,
+            },
+            100,
+        )
+        .unwrap();
+    let stranger = agent_board::MemberAuthority::parse(Some(id("stranger")));
+    assert!(matches!(
+        store.apply(
+            BoardCommand::SetModel {
+                authority: stranger.clone(),
+                target: id("helper"),
+                model: "other".into(),
+            },
+            101,
+        ),
+        Err(StoreError::Board(BoardError::NotAuthorized))
+    ));
+    store
+        .apply(
+            BoardCommand::SetModel {
+                authority: agent_board::MemberAuthority::parse(Some(id("lead"))),
+                target: id("helper"),
+                model: "careful".into(),
+            },
+            102,
+        )
+        .unwrap();
+    assert_eq!(agents(&store, 102)[0].model.as_deref(), Some("careful"));
+    assert_eq!(
+        agents(&store, 102)[0].workspace_mode,
+        agent_board::WorkspaceMode::Branch
+    );
+    store
+        .apply(
+            BoardCommand::Kill {
+                authority: agent_board::MemberAuthority::parse(None),
+                target: id("helper"),
+            },
+            103,
+        )
+        .unwrap();
+    assert_eq!(agents(&store, 103)[0].state, AgentState::Killed);
+
+    let BoardReply::TitleSet { title, .. } = store
+        .apply(
+            BoardCommand::SetTitle {
+                title: "parser rewrite".into(),
+            },
+            104,
+        )
+        .unwrap()
+    else {
+        panic!("expected title")
+    };
+    assert_eq!(title, "parser rewrite");
+    let BoardReply::Status { title, head, .. } = store.apply(BoardCommand::Status, 105).unwrap()
+    else {
+        panic!("expected status")
+    };
+    assert_eq!(title.as_deref(), Some("parser rewrite"));
+    assert!(head.is_none());
 }
 
 #[test]

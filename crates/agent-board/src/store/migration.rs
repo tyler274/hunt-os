@@ -3,7 +3,7 @@
 use sea_orm::{DbBackend, Schema};
 use sea_orm_migration::{prelude::*, MigrationName};
 
-use super::entities::{agent, claim, mention, message};
+use super::entities::{agent, claim, mention, message, meta};
 
 #[derive(Debug)]
 pub(super) struct Migrator;
@@ -15,6 +15,7 @@ impl MigratorTrait for Migrator {
             Box::new(InitialBoard),
             Box::new(BoardMentions),
             Box::new(BoardAgentState),
+            Box::new(SwarmParity),
         ]
     }
 }
@@ -183,6 +184,117 @@ impl MigrationTrait for BoardAgentState {
     }
 }
 
+#[derive(Debug)]
+struct SwarmParity;
+
+impl MigrationName for SwarmParity {
+    fn name(&self) -> &str {
+        "m20261218_000004_swarm_parity"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for SwarmParity {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let schema = Schema::new(DbBackend::Sqlite);
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(meta::Entity)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await?;
+        // A fresh board builds `board_agent` from the current entity. Boards
+        // created before this migration need the columns added.
+        for (name, column) in [
+            (
+                "model",
+                ColumnDef::new(agent::Column::Model).string().null(),
+            ),
+            (
+                "workspace_mode",
+                ColumnDef::new(agent::Column::WorkspaceMode)
+                    .string()
+                    .not_null()
+                    .default("inherit"),
+            ),
+            (
+                "workspace_path",
+                ColumnDef::new(agent::Column::WorkspacePath).string().null(),
+            ),
+            (
+                "spawned_by",
+                ColumnDef::new(agent::Column::SpawnedBy).string().null(),
+            ),
+            (
+                "fork_from",
+                ColumnDef::new(agent::Column::ForkFrom).string().null(),
+            ),
+            (
+                "parked_on",
+                ColumnDef::new(agent::Column::ParkedOn).big_integer().null(),
+            ),
+            (
+                "last_post_seq",
+                ColumnDef::new(agent::Column::LastPostSeq)
+                    .big_integer()
+                    .null(),
+            ),
+            (
+                "last_post_time",
+                ColumnDef::new(agent::Column::LastPostTime)
+                    .big_integer()
+                    .null(),
+            ),
+        ] {
+            if manager.has_column("board_agent", name).await? {
+                continue;
+            }
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(agent::Entity)
+                        .add_column(column)
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for column in [
+            agent::Column::LastPostTime,
+            agent::Column::LastPostSeq,
+            agent::Column::ParkedOn,
+            agent::Column::ForkFrom,
+            agent::Column::SpawnedBy,
+            agent::Column::WorkspacePath,
+            agent::Column::WorkspaceMode,
+            agent::Column::Model,
+        ] {
+            if !manager
+                .has_column("board_agent", column.to_string().as_str())
+                .await?
+            {
+                continue;
+            }
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(agent::Entity)
+                        .drop_column(column)
+                        .to_owned(),
+                )
+                .await?;
+        }
+        manager
+            .drop_table(Table::drop().table(meta::Entity).if_exists().to_owned())
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,7 +308,8 @@ mod tests {
         rt.run(async {
             let db = Database::connect("sqlite::memory:").await.unwrap();
             Migrator::up(&db, None).await.unwrap();
-            Migrator::down(&db, Some(1)).await.unwrap();
+            // Roll back past the state column and the later swarm-parity columns.
+            Migrator::down(&db, Some(3)).await.unwrap();
             let manager = SchemaManager::new(&db);
             assert!(!manager.has_column("board_agent", "state").await.unwrap());
             // An unset column is omitted from the INSERT, matching the old schema.
@@ -207,6 +320,14 @@ mod tests {
                 state: NotSet,
                 last_seen: Set(1),
                 cursor: Set(None),
+                model: NotSet,
+                workspace_mode: NotSet,
+                workspace_path: NotSet,
+                spawned_by: NotSet,
+                fork_from: NotSet,
+                parked_on: NotSet,
+                last_post_seq: NotSet,
+                last_post_time: NotSet,
             })
             .exec_without_returning(&db)
             .await

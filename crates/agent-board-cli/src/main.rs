@@ -129,7 +129,7 @@ fn run() -> Result<ExitCode> {
                     Some(path) => path,
                     None => locate()?,
                 };
-                let reply = BoardStore::open(path)?.execute(command)?;
+                let reply = BoardStore::open(path)?.execute(*command)?;
                 println!("{}", serde_json::to_string(&reply)?);
                 if matches!(reply, BoardReply::ClaimDenied { .. }) {
                     return Ok(ExitCode::from(2));

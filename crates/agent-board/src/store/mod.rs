@@ -9,11 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
     brief_body, AgentId, AgentState, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
-    BoardMessage, BoardReply, MessageKind, ResourceKey, Seq, Topic, BRIEF_TOPIC,
+    BoardMessage, BoardReply, MemberAuthority, MessageKind, ResourceKey, Seq, Topic, WorkspaceMode,
+    BRIEF_TOPIC,
 };
 use sea_orm::{
-    sea_query::OnConflict, ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, NotSet, QueryFilter, QueryOrder, QuerySelect, Set,
+    sea_query::{Expr, OnConflict},
+    ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, NotSet, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use sea_orm_migration::{MigratorTrait, SchemaManager};
 
@@ -32,7 +34,9 @@ pub enum StoreError {
     #[error("{0}")]
     Backend(String),
 }
-use entities::{agent, claim, mention, message};
+use entities::{agent, claim, mention, message, meta};
+
+const TITLE_KEY: &str = "title";
 
 /// Resolve an explicit path, `HUNT_BOARD_DB`, or the default `~/.hunt-os/board.db`.
 /// Without a home directory the default is relative to the working directory.
@@ -150,15 +154,43 @@ async fn dispatch(
             harness,
             role,
             state,
+            model,
+            workspace_mode,
+            workspace_path,
+            spawned_by,
+            fork_from,
+            parked_on,
         } => {
-            // Only the agent row changes: claims keep their holder and expiry.
+            let existing = agent::Entity::find_by_id(id.as_str()).one(tx).await?;
+            if existing
+                .as_ref()
+                .is_some_and(|row| AgentState::parse(&row.state).is_ok_and(AgentState::is_terminal))
+            {
+                return Err(BoardError::Killed.into());
+            }
+            let head = board_head(tx).await?;
+            // A first join starts at the current head so startup posts are not replayed.
+            // Rejoin keeps the stored cursor. Claims keep their holder and expiry.
+            let cursor = if existing.is_some() {
+                NotSet
+            } else {
+                Set(head.map(Seq::get))
+            };
             agent::Entity::insert(agent::ActiveModel {
                 id: Set(id.to_string()),
                 harness: Set(harness.clone()),
                 role: Set(role.clone()),
                 state: Set(state.as_str().to_owned()),
                 last_seen: Set(now),
-                cursor: Set(None),
+                cursor,
+                model: Set(model.clone()),
+                workspace_mode: Set(workspace_mode.unwrap_or_default().as_str().to_owned()),
+                workspace_path: Set(workspace_path.clone()),
+                spawned_by: Set(spawned_by.as_ref().map(ToString::to_string)),
+                fork_from: Set(fork_from.as_ref().map(ToString::to_string)),
+                parked_on: Set(parked_on.map(Seq::get)),
+                last_post_seq: NotSet,
+                last_post_time: NotSet,
             })
             .on_conflict(
                 OnConflict::column(agent::Column::Id)
@@ -167,27 +199,79 @@ async fn dispatch(
                         agent::Column::Role,
                         agent::Column::State,
                         agent::Column::LastSeen,
+                        agent::Column::Model,
+                        agent::Column::WorkspaceMode,
+                        agent::Column::WorkspacePath,
+                        agent::Column::SpawnedBy,
+                        agent::Column::ForkFrom,
+                        agent::Column::ParkedOn,
                     ])
                     .to_owned(),
             )
             .exec(tx)
             .await?;
             let (agents, claims) = snapshot(tx, now).await?;
-            return Ok(BoardReply::Joined { agents, claims });
+            return Ok(BoardReply::Joined {
+                agents,
+                claims,
+                head,
+                title: board_title(tx).await?,
+            });
+        }
+        BoardCommand::SetTitle { title } => {
+            meta::Entity::insert(meta::ActiveModel {
+                key: Set(TITLE_KEY.to_owned()),
+                value: Set(title.clone()),
+            })
+            .on_conflict(
+                OnConflict::column(meta::Column::Key)
+                    .update_column(meta::Column::Value)
+                    .to_owned(),
+            )
+            .exec(tx)
+            .await?;
+            return Ok(BoardReply::TitleSet {
+                title: title.clone(),
+                head: board_head(tx).await?,
+            });
+        }
+        BoardCommand::SetModel {
+            authority,
+            target,
+            model,
+        } => {
+            let row = authorize(tx, authority, target).await?;
+            let mut update: agent::ActiveModel = row.into();
+            update.model = Set(Some(model.clone()));
+            update.last_seen = Set(now);
+            update.update(tx).await?;
+            return Ok(BoardReply::ModelSet {
+                agent: target.clone(),
+                model: model.clone(),
+            });
+        }
+        BoardCommand::Kill { authority, target } => {
+            let row = authorize(tx, authority, target).await?;
+            if AgentState::parse(&row.state)?.is_terminal() {
+                return Err(BoardError::Killed.into());
+            }
+            let mut update: agent::ActiveModel = row.into();
+            update.state = Set(AgentState::Killed.as_str().to_owned());
+            update.last_seen = Set(now);
+            update.update(tx).await?;
+            return Ok(BoardReply::Killed {
+                agent: target.clone(),
+            });
         }
         BoardCommand::Status => {
             let (agents, claims) = snapshot(tx, now).await?;
-            let stale_claims = decode_claims(
-                claim::Entity::find()
-                    .filter(claim::Column::ExpiresAt.lte(now))
-                    .order_by_asc(claim::Column::Resource)
-                    .all(tx)
-                    .await?,
-            )?;
+            let stale_claims = stale(tx, now).await?;
             return Ok(BoardReply::Status {
                 agents,
                 claims,
                 stale_claims,
+                head: board_head(tx).await?,
+                title: board_title(tx).await?,
             });
         }
         BoardCommand::Graph => {
@@ -197,13 +281,7 @@ async fn dispatch(
         }
         BoardCommand::Export => {
             let (agents, claims) = snapshot(tx, now).await?;
-            let stale_claims = decode_claims(
-                claim::Entity::find()
-                    .filter(claim::Column::ExpiresAt.lte(now))
-                    .order_by_asc(claim::Column::Resource)
-                    .all(tx)
-                    .await?,
-            )?;
+            let stale_claims = stale(tx, now).await?;
             let messages = message::Entity::find()
                 .order_by_asc(message::Column::Seq)
                 .all(tx)
@@ -217,6 +295,8 @@ async fn dispatch(
                 stale_claims,
                 messages,
                 edges: graph(tx).await?,
+                head: board_head(tx).await?,
+                title: board_title(tx).await?,
             });
         }
         BoardCommand::Post { from, .. } => from,
@@ -227,6 +307,9 @@ async fn dispatch(
         | BoardCommand::Reap { agent, .. } => agent,
     };
     let row = registered(tx, actor).await?;
+    if AgentState::parse(&row.state)?.is_terminal() {
+        return Err(BoardError::Killed.into());
+    }
     let mut cursor = row.cursor.map(Seq::try_from).transpose()?;
     let mut update: agent::ActiveModel = row.into();
     update.last_seen = Set(now);
@@ -249,7 +332,7 @@ async fn dispatch(
                 dedupe_key: Set(dedupe_key),
                 created_at: Set(now),
             };
-            post(tx, candidate, &from, kind).await?
+            post(tx, candidate, &from, kind, now).await?
         }
         BoardCommand::Brief {
             agent,
@@ -268,45 +351,75 @@ async fn dispatch(
                 dedupe_key: Set(None),
                 created_at: Set(now),
             };
-            post(tx, candidate, &agent, MessageKind::Request).await?
+            post(tx, candidate, &agent, MessageKind::Request, now).await?
         }
         BoardCommand::Read {
             agent,
             ack_through,
             topic,
+            since,
+            seqs,
+            mentions_only,
             limit,
         } => {
-            if let Some(ack) = ack_through.filter(|&ack| Some(ack) > cursor) {
-                // Only an inbox sequence in the next page can move the global cursor.
-                let page = inbox(&agent, cursor)
-                    .select_only()
-                    .column(message::Column::Seq)
-                    .limit(u64::from(crate::MAX_PAGE_SIZE))
-                    .into_tuple::<i64>()
+            if seqs.is_empty() {
+                if let Some(ack) = ack_through.filter(|&ack| Some(ack) > cursor) {
+                    // Only an inbox sequence in the next page can move the global cursor.
+                    let page = inbox(&agent, cursor)
+                        .select_only()
+                        .column(message::Column::Seq)
+                        .limit(u64::from(crate::MAX_PAGE_SIZE))
+                        .into_tuple::<i64>()
+                        .all(tx)
+                        .await?;
+                    if !page.contains(&ack.get()) {
+                        return Err(BoardError::Invalid("ack_through").into());
+                    }
+                    cursor = Some(ack);
+                    update.cursor = Set(Some(ack.get()));
+                }
+            }
+            let rows = if seqs.is_empty() {
+                let floor = since.or(cursor);
+                let mut query = inbox(&agent, floor);
+                if let Some(topic) = topic {
+                    query = query.filter(message::Column::Topic.eq(topic.as_str()));
+                }
+                if mentions_only {
+                    let mentioned = mention_seqs(tx, &agent, floor).await?;
+                    query = query.filter(message::Column::Seq.is_in(mentioned));
+                }
+                query.limit(u64::from(limit)).all(tx).await?
+            } else {
+                let wanted: Vec<i64> = seqs.iter().map(|seq| seq.get()).collect();
+                let rows = inbox(&agent, None)
+                    .filter(message::Column::Seq.is_in(wanted))
                     .all(tx)
                     .await?;
-                if !page.contains(&ack.get()) {
-                    return Err(BoardError::Invalid("ack_through").into());
-                }
-                cursor = Some(ack);
-                update.cursor = Set(Some(ack.get()));
-            }
-            let mut query = inbox(&agent, cursor);
-            if let Some(topic) = topic {
-                query = query.filter(message::Column::Topic.eq(topic.as_str()));
-            }
-            let messages = query
-                .limit(u64::from(limit))
-                .all(tx)
-                .await?
+                seqs.iter()
+                    .filter_map(|seq| rows.iter().find(|row| row.seq == seq.get()).cloned())
+                    .filter(|row| {
+                        !mentions_only
+                            || mention_targets(&row.body)
+                                .iter()
+                                .any(|token| token == "all" || token == agent.as_str())
+                    })
+                    .take(usize::from(limit))
+                    .collect()
+            };
+            let messages = rows
                 .into_iter()
                 .map(decode_message)
                 .collect::<Result<_, _>>()?;
             let mentioned = mentioned_since(tx, &agent, cursor).await?;
+            if mentioned && AgentState::parse(update.state.as_ref())? == AgentState::Stopped {
+                update.state = Set(AgentState::Active.as_str().to_owned());
+            }
             BoardReply::Messages {
                 messages,
                 cursor,
                 mentioned,
+                head: board_head(tx).await?,
             }
         }
         BoardCommand::Claim {
@@ -352,6 +465,9 @@ async fn dispatch(
             }
         }
         BoardCommand::Join { .. }
+        | BoardCommand::SetTitle { .. }
+        | BoardCommand::SetModel { .. }
+        | BoardCommand::Kill { .. }
         | BoardCommand::Status
         | BoardCommand::Graph
         | BoardCommand::Export => unreachable!(),
@@ -367,14 +483,7 @@ async fn mentioned_since(
     id: &AgentId,
     cursor: Option<Seq>,
 ) -> Result<bool, StoreError> {
-    let seqs = mention::Entity::find()
-        .select_only()
-        .column(mention::Column::Seq)
-        .filter(mention::Column::Mentioned.eq(id.as_str()))
-        .filter(mention::Column::Seq.gt(cursor.map_or(0, Seq::get)))
-        .into_tuple::<i64>()
-        .all(tx)
-        .await?;
+    let seqs = mention_seqs(tx, id, cursor).await?;
     if seqs.is_empty() {
         return Ok(false);
     }
@@ -384,6 +493,21 @@ async fn mentioned_since(
         .one(tx)
         .await?
         .is_some())
+}
+
+async fn mention_seqs(
+    tx: &DatabaseTransaction,
+    id: &AgentId,
+    cursor: Option<Seq>,
+) -> Result<Vec<i64>, StoreError> {
+    Ok(mention::Entity::find()
+        .select_only()
+        .column(mention::Column::Seq)
+        .filter(mention::Column::Mentioned.eq(id.as_str()))
+        .filter(mention::Column::Seq.gt(cursor.map_or(0, Seq::get)))
+        .into_tuple::<i64>()
+        .all(tx)
+        .await?)
 }
 
 fn inbox(id: &AgentId, cursor: Option<Seq>) -> sea_orm::Select<message::Entity> {
@@ -403,6 +527,7 @@ async fn post(
     candidate: message::ActiveModel,
     from: &AgentId,
     kind: MessageKind,
+    now: i64,
 ) -> Result<BoardReply, StoreError> {
     if let Some(key) = candidate.dedupe_key.as_ref() {
         if let Some(old) = message::Entity::find()
@@ -418,8 +543,10 @@ async fn post(
             {
                 return Err(BoardError::DedupeConflict.into());
             }
+            let seq = Seq::try_from(old.seq)?;
             return Ok(BoardReply::Posted {
-                seq: Seq::try_from(old.seq)?,
+                seq,
+                head: board_head(tx).await?.unwrap_or(seq),
             });
         }
     }
@@ -438,7 +565,88 @@ async fn post(
     let result = message::Entity::insert(candidate).exec(tx).await?;
     let seq = Seq::try_from(result.last_insert_id)?;
     record_mentions(tx, seq, from, &body).await?;
-    Ok(BoardReply::Posted { seq })
+    agent::Entity::update_many()
+        .col_expr(agent::Column::LastPostSeq, Expr::value(seq.get()))
+        .col_expr(agent::Column::LastPostTime, Expr::value(now))
+        .filter(agent::Column::Id.eq(from.as_str()))
+        .exec(tx)
+        .await?;
+    wake_mentioned(tx, seq).await?;
+    Ok(BoardReply::Posted {
+        seq,
+        head: board_head(tx).await?.unwrap_or(seq),
+    })
+}
+
+/// A mention of a stopped agent is a wake signal: it becomes active.
+/// `@all` wakes every stopped agent except the sender. Killed stays killed.
+async fn wake_mentioned(tx: &DatabaseTransaction, seq: Seq) -> Result<(), StoreError> {
+    let mentioned: Vec<String> = mention::Entity::find()
+        .select_only()
+        .column(mention::Column::Mentioned)
+        .filter(mention::Column::Seq.eq(seq.get()))
+        .into_tuple()
+        .all(tx)
+        .await?;
+    if mentioned.is_empty() {
+        return Ok(());
+    }
+    agent::Entity::update_many()
+        .col_expr(
+            agent::Column::State,
+            Expr::value(AgentState::Active.as_str()),
+        )
+        .filter(agent::Column::Id.is_in(mentioned))
+        .filter(agent::Column::State.eq(AgentState::Stopped.as_str()))
+        .exec(tx)
+        .await?;
+    Ok(())
+}
+
+async fn authorize(
+    tx: &DatabaseTransaction,
+    authority: &MemberAuthority,
+    target: &AgentId,
+) -> Result<agent::Model, StoreError> {
+    let row = registered(tx, target).await?;
+    if !authority.permits(target, row.spawned_by.as_deref()) {
+        return Err(BoardError::NotAuthorized.into());
+    }
+    if let MemberAuthority::Owner { caller } = authority {
+        if caller != target {
+            registered(tx, caller).await?;
+        }
+    }
+    Ok(row)
+}
+
+async fn board_head(tx: &DatabaseTransaction) -> Result<Option<Seq>, StoreError> {
+    Ok(message::Entity::find()
+        .select_only()
+        .column(message::Column::Seq)
+        .order_by_desc(message::Column::Seq)
+        .into_tuple::<i64>()
+        .one(tx)
+        .await?
+        .map(Seq::try_from)
+        .transpose()?)
+}
+
+async fn board_title(tx: &DatabaseTransaction) -> Result<Option<String>, StoreError> {
+    Ok(meta::Entity::find_by_id(TITLE_KEY)
+        .one(tx)
+        .await?
+        .map(|row| row.value))
+}
+
+async fn stale(tx: &DatabaseTransaction, now: i64) -> Result<Vec<BoardClaim>, StoreError> {
+    decode_claims(
+        claim::Entity::find()
+            .filter(claim::Column::ExpiresAt.lte(now))
+            .order_by_asc(claim::Column::Resource)
+            .all(tx)
+            .await?,
+    )
 }
 
 /// `@name` matches an agent id. `@all` names every other registered agent.
@@ -609,6 +817,15 @@ async fn snapshot(
                 role: row.role,
                 state: AgentState::parse(&row.state)?,
                 last_seen: row.last_seen,
+                model: row.model,
+                workspace_mode: WorkspaceMode::parse(&row.workspace_mode)?,
+                workspace_path: row.workspace_path,
+                spawned_by: row.spawned_by.map(AgentId::parse).transpose()?,
+                fork_from: row.fork_from.map(AgentId::parse).transpose()?,
+                parked_on: row.parked_on.map(Seq::try_from).transpose()?,
+                last_read_seq: row.cursor.map(Seq::try_from).transpose()?,
+                last_post_seq: row.last_post_seq.map(Seq::try_from).transpose()?,
+                last_post_time: row.last_post_time,
             })
         })
         .collect::<Result<_, BoardError>>()?;

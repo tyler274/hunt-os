@@ -19,7 +19,7 @@ pub enum Action {
     Help,
     Board {
         db_path: Option<PathBuf>,
-        command: BoardCommand,
+        command: Box<BoardCommand>,
     },
 }
 
@@ -74,6 +74,12 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
                 .map(AgentState::parse)
                 .transpose()?
                 .unwrap_or_default(),
+            model: None,
+            workspace_mode: None,
+            workspace_path: None,
+            spawned_by: None,
+            fork_from: None,
+            parked_on: None,
         },
         "brief" => BoardCommand::Brief {
             agent: AgentId::parse(required("--agent")?)?,
@@ -107,6 +113,9 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
                 .unwrap_or("50")
                 .parse()
                 .map_err(|e| CliError::InvalidArgs(format!("invalid --limit: {e}")))?,
+            since: None,
+            seqs: Vec::new(),
+            mentions_only: false,
         },
         "claim" => BoardCommand::Claim {
             agent: AgentId::parse(required("--agent")?)?,
@@ -140,5 +149,8 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             "unknown flag for board {action}: {flag}"
         )));
     }
-    Ok(Action::Board { db_path, command })
+    Ok(Action::Board {
+        db_path,
+        command: Box::new(command),
+    })
 }
