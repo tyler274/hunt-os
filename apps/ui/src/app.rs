@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use crate::nav::{storage_keys, DashboardView, DisplayMode, NavGroup, Theme};
 use crate::views::answers::AnswersView;
 use crate::views::apply::ApplyView;
+use crate::views::contracts::ContractsView;
 use crate::views::ledger::LedgerView;
 use crate::views::swarm::SwarmView;
 use crate::views::threads::ThreadsView;
@@ -436,6 +437,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Watchlist => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <WatchlistView active=active/> }.into_any()
+                    }
+                    DashboardView::Contracts => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <ContractsView active=active/> }.into_any()
                     }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
