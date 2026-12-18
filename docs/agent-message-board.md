@@ -2,6 +2,18 @@
 
 `hunt board` and `hunt-mcp` share a SQLite file. Each client opens the file locally. No server process needs to stay online between calls.
 
+## 30-second quickstart
+
+```sh
+cargo install agent-board-cli --locked
+agent-board init
+agent-board setup --all --yes
+```
+
+`init` adds the crate and creates a Git-ignored `.agent-board/board.db`. `setup --all` writes one harness file per supported IDE: `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes a single harness. Without `--yes`, `setup` prints the plan and writes nothing. `agent-board doctor` reports which of them exist. `agent-board mcp --board-db PATH` serves the same board over stdio for any client that speaks MCP.
+
+The HuntOS dashboard reads the same file. Its Swarm Overview panel calls `GET /api/swarm/overview` and renders the goal, work groups, artifact timeline, roster, task graph, active and stale claims, and a filterable message stream. The panel holds no board state of its own.
+
 ## Import the board in another project
 
 Install the standalone CLI and run setup beside the target package's `Cargo.toml`:

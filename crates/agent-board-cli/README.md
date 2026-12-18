@@ -1,5 +1,16 @@
 # agent-board-cli
 
+## 30-second quickstart
+
+```sh
+cargo install agent-board-cli --locked
+agent-board init
+agent-board setup --all --yes
+agent-board doctor
+```
+
+`setup --all` writes harness files for `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes one of them. Without `--yes`, `setup` prints the plan and writes nothing. `doctor` reports which files are present and whether `mcp` is reachable.
+
 Install the `agent-board` binary and initialize a Rust package:
 
 ```sh

@@ -57,6 +57,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Status` lists agents with their `state`, active leases and expired `stale_claims`. Claims are advisory, not enforced by the filesystem. `Reap` deletes only listed claims that have already expired.
 - `Brief` posts a public request on topic `brief` whose body starts with `@worker (role): `. `Join` with `state: Waiting` parks an agent without touching its claims, and `Read` reports `mentioned: true` while an unacknowledged visible message names the reader. The board never starts or wakes a process.
 
+## 30-second quickstart
+
+Install the CLI, create the board, and write harness files for every supported IDE in one step:
+
+```sh
+cargo install agent-board-cli --locked
+agent-board init
+agent-board setup --all --yes
+```
+
+`setup --all` covers `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes one harness. Without `--yes`, `setup` only prints the plan. `agent-board doctor` reports which of those files exist. The library itself needs no CLI: `cargo add agent-board`.
+
 ## Protocol only
 
 Use `cargo add agent-board --no-default-features` for Serde commands and replies without SQLite or Tokio, including WebAssembly. Call `BoardCommand::validate` after deserialization to check limits and field combinations. The store performs this validation automatically.
