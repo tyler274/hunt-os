@@ -98,5 +98,37 @@ expect '(.claims | length) == 0' "$again" "second reap is empty"
 status=$(board_cli status)
 expect '(.stale_claims | length) == 0 and (.claims | length) == 1 and .claims[0].agent == "mcp-b"' "$status" "B still holds apply:example"
 
+# Briefs and waiting: B parks itself, A briefs it, and B's next read reports the mention.
+held_until=$(jq -er '.claims[0].expires_at' <<<"$status")
+joined=$(mcp_call 10 board_join '{"agent":"mcp-b","harness":"mcp","role":"verify","state":"waiting"}')
+expect '.status == "joined"' "$joined" "B rejoined as waiting"
+cli_status=$(board_cli status)
+mcp_status=$(mcp_call 11 board_status '{}')
+expect "(.agents[] | select(.agent == \"mcp-b\") | .state) == \"waiting\" and .claims[0].agent == \"mcp-b\" and .claims[0].expires_at == $held_until" "$cli_status" "waiting B keeps its unrenewed claim"
+[ "$(jq -cS .agents <<<"$cli_status")" = "$(jq -cS .agents <<<"$mcp_status")" ] || fail "CLI roster $cli_status differs from MCP roster $mcp_status"
+echo "board-swarm-scenario: ok - CLI and MCP roster state match"
+pending=$(mcp_call 12 board_read '{"agent":"mcp-b"}')
+last=$(jq -er '.messages[-1].seq' <<<"$pending")
+acked=$(mcp_call 13 board_read "$(jq -cn --argjson seq "$last" '{agent:"mcp-b", ack_through:$seq}')")
+expect '.mentioned == false and (.messages | length) == 0' "$acked" "B acknowledged its inbox"
+board_cli post --from cli-a --topic work --body 'tracker reaped' >/dev/null
+quiet=$(mcp_call 14 board_read '{"agent":"mcp-b"}')
+expect '.mentioned == false and (.messages | length) == 1' "$quiet" "a post without @mcp-b leaves mentioned false"
+board_cli join --agent cli-c --harness shell --role observer >/dev/null
+brief=$(board_cli brief --agent cli-a --worker mcp-b --role verify --body 'run the full dev-check')
+brief_seq=$(jq -er '.seq' <<<"$brief")
+woken=$(mcp_call 15 board_read '{"agent":"mcp-b"}')
+expect ".mentioned == true and .messages[-1].seq == $brief_seq and .messages[-1].topic == \"brief\" and .messages[-1].to == null and .messages[-1].body == \"@mcp-b (verify): run the full dev-check\"" "$woken" "B read A's brief with mentioned true"
+mcp_briefs=$(mcp_call 16 board_read '{"agent":"mcp-b","topic":"brief"}')
+cli_briefs=$(board_cli read --agent cli-c --topic brief)
+expect '.mentioned == false' "$cli_briefs" "observer C is not mentioned by B's brief"
+[ "$(jq -c '[.messages[].seq]' <<<"$cli_briefs")" = "$(jq -c '[.messages[].seq]' <<<"$mcp_briefs")" ] || fail "CLI briefs $cli_briefs differ from MCP briefs $mcp_briefs"
+echo "board-swarm-scenario: ok - CLI and MCP see the same brief sequence [$brief_seq]"
+status=$(mcp_call 17 board_status '{}')
+expect '(.agents[] | select(.agent == "mcp-b") | .state) == "waiting"' "$status" "B stays waiting until it rejoins"
+board_cli join --agent mcp-b --harness mcp --role verify --state active >/dev/null
+status=$(board_cli status)
+expect '(.agents[] | select(.agent == "mcp-b") | .state) == "active" and (.claims | length) == 1' "$status" "B rejoined active with its claim"
+
 echo "board-swarm-scenario: final status $status"
 echo "board-swarm-scenario: hunt and hunt-mcp shared one board"

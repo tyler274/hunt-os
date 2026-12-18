@@ -11,7 +11,8 @@ use std::{
 };
 
 const HELP: &str = "agent-board init [--no-add]  Set up the current Cargo package
-agent-board join --agent ID --harness NAME --role ROLE
+agent-board join --agent ID --harness NAME --role ROLE [--state active|waiting]
+agent-board brief --agent ID --worker ID --role ROLE --body TEXT
 agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY]
 agent-board read --agent ID [--topic NAME | --ack-through SEQ] [--limit N]
 agent-board claim --agent ID --resource KEY ... [--ttl-secs N] [--note TEXT]

@@ -41,7 +41,7 @@ class BoardPolicyTests(unittest.TestCase):
         self.assertEqual(hooks.policy.ask_user.call_args.args, (server, list(CONFIRMATION_REQUIRED_MCP_TOOLS)))
 
     def test_coordination_is_exact_and_does_not_expand_discovery_permissions(self) -> None:
-        expected = ("board_join", "board_post", "board_read", "board_claim", "board_release", "board_status", "board_graph", "board_reap")
+        expected = ("board_join", "board_post", "board_read", "board_claim", "board_release", "board_status", "board_graph", "board_reap", "board_brief")
         self.assertCountEqual(COORDINATION_MCP_TOOLS, expected)
         self.assertEqual(SafetyPolicySpec().coordination_mcp_tools, COORDINATION_MCP_TOOLS)
         for spec in DEFAULT_ROLE_SPECS.values():

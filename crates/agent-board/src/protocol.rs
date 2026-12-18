@@ -84,6 +84,41 @@ pub enum MessageKind {
     },
 }
 
+/// Whether an agent is working or parked until a post mentions it.
+/// The board records the state; it never starts or stops a process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    #[default]
+    Active,
+    Waiting,
+}
+
+impl AgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Waiting => "waiting",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, BoardError> {
+        match raw {
+            "active" => Ok(Self::Active),
+            "waiting" => Ok(Self::Waiting),
+            _ => Err(BoardError::Invalid("state")),
+        }
+    }
+}
+
+/// Topic every [`BoardCommand::Brief`] is posted on.
+pub const BRIEF_TOPIC: &str = "brief";
+
+/// Body of the public post a brief becomes: the worker's mention, its role, then the text.
+pub fn brief_body(worker: &AgentId, role: &str, body: &str) -> String {
+    format!("@{worker} ({role}): {body}")
+}
+
 pub const MAX_PAGE_SIZE: u16 = 200;
 
 fn default_limit() -> u16 {
@@ -97,10 +132,21 @@ fn default_ttl() -> u32 {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardCommand {
     /// Register or refresh an identity without resetting its inbox cursor.
+    /// `state` defaults to active; it never touches the agent's claims.
     Join {
         agent: AgentId,
         harness: String,
         role: String,
+        #[serde(default)]
+        state: AgentState,
+    },
+    /// Post a public request on topic `brief` naming a registered worker.
+    /// The body starts with `@worker (role): `, so the worker's next read reports a mention.
+    Brief {
+        agent: AgentId,
+        worker: AgentId,
+        role: String,
+        body: String,
     },
     /// Send up to 8192 bytes to a registered recipient, or broadcast with `to: None`.
     /// A deduplication key is unique per sender.
@@ -175,6 +221,13 @@ impl BoardCommand {
                 text("harness", harness, 128)?;
                 text("role", role, 128)?;
             }
+            Self::Brief {
+                worker, role, body, ..
+            } => {
+                text("role", role, 128)?;
+                text("body", body, 8192)?;
+                text("body", &brief_body(worker, role, body), 8192)?;
+            }
             Self::Post {
                 body, dedupe_key, ..
             } => {
@@ -228,6 +281,7 @@ pub struct BoardAgent {
     pub agent: AgentId,
     pub harness: String,
     pub role: String,
+    pub state: AgentState,
     pub last_seen: i64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +314,9 @@ pub enum BoardReply {
     Messages {
         messages: Vec<BoardMessage>,
         cursor: Option<Seq>,
+        /// True when an unacknowledged message visible to the reader, returned or
+        /// later in its inbox, mentions it by id or `@all`.
+        mentioned: bool,
     },
     Claimed {
         claims: Vec<BoardClaim>,
