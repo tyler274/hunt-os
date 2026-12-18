@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use agent_board::{board_db_path, BoardCommand, BoardStore};
+use agent_board::{board_db_path, BoardStore};
 use hunt_ats::{
     compile_and_verify_resume, discover_opportunities, inspect_pdf_file, verify_one_page_resume,
     DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeCompiler, TailoredClaims, UreqTransport,
@@ -286,7 +286,7 @@ impl McpServer {
         }
 
         let result = if spec.capability == crate::ToolCapability::AgentCoordination {
-            crate::board::command(&spec, args).and_then(|command| self.execute_board(command))
+            crate::board::command(&spec, args).and_then(|call| self.execute_board(call))
         } else if spec.name.starts_with("credential_") {
             crate::credentials::call(&spec, self.credentials.as_ref(), &self.store, &args)
         } else {
@@ -305,7 +305,7 @@ impl McpServer {
         }
     }
 
-    fn execute_board(&mut self, command: BoardCommand) -> Result<Value, String> {
+    fn execute_board(&mut self, call: agent_board::mcp::ToolCall) -> Result<Value, String> {
         let board = match &mut self.board {
             Some(board) => board,
             None => self.board.insert(
@@ -313,12 +313,7 @@ impl McpServer {
                     .map_err(|_private_error| "failed to open board database")?,
             ),
         };
-        let reply = board.execute(command).map_err(|error| match error {
-            agent_board::StoreError::Board(reason) => reason.to_string(),
-            _ => "board database operation failed".to_owned(),
-        })?;
-        serde_json::to_value(reply)
-            .map_err(|_private_error| "failed to serialize board reply".to_owned())
+        crate::board::execute(board, call)
     }
 
     fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {

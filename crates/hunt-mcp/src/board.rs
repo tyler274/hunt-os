@@ -1,4 +1,11 @@
-use agent_board::BoardCommand;
+//! Agent-board tools exposed by `hunt-mcp`.
+//!
+//! The twelve coordination tools parse and execute through `agent_board::mcp`.
+//! `board_join`, `board_graph`, and `board_export` keep their existing schemas
+//! and still become a `BoardCommand` before that same executor runs them.
+
+use agent_board::mcp::{self, ToolCall, ToolError};
+use agent_board::{BoardCommand, BoardStore};
 use serde_json::{json, Value};
 
 use crate::{McpToolSpec, ToolCapability};
@@ -21,33 +28,23 @@ fn spec(
     }
 }
 
-pub(super) fn specs() -> [McpToolSpec; 10] {
+fn shared(tool: mcp::BoardTool) -> McpToolSpec {
+    McpToolSpec {
+        name: tool.name,
+        description: tool.description,
+        capability: ToolCapability::AgentCoordination,
+        requires_human_approval: false,
+        input_schema: tool.input_schema,
+    }
+}
+
+pub(super) fn specs() -> Vec<McpToolSpec> {
     let agent =
         json!({"type":"string", "pattern":"^[A-Za-z0-9._-]+$", "minLength":1, "maxLength":64});
-    let topic =
-        json!({"type":"string", "pattern":"^[A-Za-z0-9._:/-]+$", "minLength":1, "maxLength":128});
-    let seq = json!({"type":"integer", "minimum":1, "maximum":i64::MAX});
     let label =
         json!({"type":"string", "minLength":1, "maxLength":128, "description":"1–128 UTF-8 bytes"});
-    let resources = json!({
-        "type":"array", "uniqueItems":true, "minItems":1, "maxItems":64,
-        "items":{"type":"string", "pattern":"^[A-Za-z0-9._:/-]+$", "minLength":1, "maxLength":512}
-    });
-    let mut read = spec(
-        "board_read",
-        "Read pending messages and whether any unacknowledged one mentions the reader. Acknowledge through a sequence only on unfiltered reads.",
-        &["agent"],
-        json!({
-            "agent":agent, "topic":{"anyOf":[topic, {"type":"null"}]},
-            "ack_through":{"anyOf":[seq, {"type":"null"}]},
-            "limit":{"type":"integer", "minimum":1, "maximum":200, "default":50}
-        }),
-    );
-    read.input_schema["not"] = json!({
-        "required":["ack_through","topic"],
-        "properties":{"ack_through":seq, "topic":topic}
-    });
-    [
+    let mut specs: Vec<McpToolSpec> = mcp::tools().into_iter().map(shared).collect();
+    specs.extend([
         spec(
             "board_join",
             "Register or refresh an agent on the local board, as active (default) or waiting.",
@@ -56,64 +53,6 @@ pub(super) fn specs() -> [McpToolSpec; 10] {
                 "agent":agent, "harness":label, "role":label,
                 "state":{"type":"string", "enum":["active","waiting"], "default":"active"}
             }),
-        ),
-        spec(
-            "board_brief",
-            "Post a public brief on topic `brief` naming a registered worker. Does not launch it.",
-            &["agent", "worker", "role", "body"],
-            json!({
-                "agent":agent, "worker":agent, "role":label,
-                "body":{"type":"string", "minLength":1, "maxLength":8192, "description":"1–8192 UTF-8 bytes including the `@worker (role): ` prefix"}
-            }),
-        ),
-        spec(
-            "board_post",
-            "Post a broadcast or direct message. Use a dedupe key for retries.",
-            &["from", "topic", "body"],
-            json!({
-                "from":agent, "topic":topic, "to":{"anyOf":[agent, {"type":"null"}]},
-                "kind":{"default":"note", "oneOf":[
-                    {"type":"string", "enum":["note","request"]},
-                    {"type":"object", "required":["reply"], "additionalProperties":false, "properties":{
-                        "reply":{"type":"object", "required":["to"], "additionalProperties":false, "properties":{"to":seq}}
-                    }}
-                ]},
-                "body":{"type":"string", "minLength":1, "maxLength":8192, "description":"1–8192 UTF-8 bytes"},
-                "dedupe_key":{"anyOf":[label, {"type":"null"}]}
-            }),
-        ),
-        read,
-        spec(
-            "board_claim",
-            "Claim or renew all resource keys together, or return claim_denied.",
-            &["agent", "resources"],
-            json!({
-                "agent":agent, "resources":resources,
-                "ttl_secs":{"type":"integer", "minimum":1, "maximum":14400, "default":900},
-                "note":{"type":"string", "maxLength":512, "default":"", "description":"At most 512 UTF-8 bytes"}
-            }),
-        ),
-        spec(
-            "board_release",
-            "Release the agent's listed resource claims.",
-            &["agent", "resources"],
-            json!({
-                "agent":agent, "resources":resources
-            }),
-        ),
-        spec(
-            "board_reap",
-            "Delete the listed claims whose lease has expired. Live claims are never deleted.",
-            &["agent", "resources"],
-            json!({
-                "agent":agent, "resources":resources
-            }),
-        ),
-        spec(
-            "board_status",
-            "List registered agents, active claims, and expired stale_claims.",
-            &[],
-            json!({}),
         ),
         spec(
             "board_graph",
@@ -127,26 +66,41 @@ pub(super) fn specs() -> [McpToolSpec; 10] {
             &[],
             json!({}),
         ),
-    ]
+    ]);
+    specs
 }
 
-pub(super) fn command(spec: &McpToolSpec, mut args: Value) -> Result<BoardCommand, String> {
+pub(super) fn command(spec: &McpToolSpec, args: Value) -> Result<ToolCall, String> {
+    if mcp::find(spec.name).is_some() {
+        return mcp::command(spec.name, &args).map_err(public_error);
+    }
+    legacy(spec, args.clone()).map(ToolCall::Command)
+}
+
+/// Run a parsed board call on the store `hunt-mcp` already opened.
+pub(super) fn execute(store: &BoardStore, call: ToolCall) -> Result<Value, String> {
+    mcp::execute(store, call).map_err(public_error)
+}
+
+fn legacy(spec: &McpToolSpec, mut args: Value) -> Result<BoardCommand, String> {
     let invalid = "invalid board arguments; check the tool input schema";
     let fields = args.as_object_mut().ok_or(invalid)?;
-    // Serde ignores extra fields on unit variants and accepts tuple forms for structs.
     if fields
         .keys()
         .any(|key| spec.input_schema["properties"].get(key).is_none())
-        || fields
-            .get("kind")
-            .is_some_and(|kind| !kind.is_string() && !kind["reply"].is_object())
     {
         return Err(invalid.into());
     }
     let action = spec.name.strip_prefix("board_").ok_or(invalid)?;
     fields.insert("action".into(), Value::from(action));
-    // Serde errors can quote private input, including malformed message bodies.
     let command: BoardCommand = serde_json::from_value(args).map_err(|_private_input| invalid)?;
-    command.validate().map_err(|e| e.to_string())?;
+    command.validate().map_err(|error| error.to_string())?;
     Ok(command)
+}
+
+fn public_error(error: ToolError) -> String {
+    match error {
+        ToolError::Store(_) => "board database operation failed".into(),
+        other => other.to_string(),
+    }
 }

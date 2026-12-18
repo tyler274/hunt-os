@@ -53,12 +53,17 @@ COORDINATION_MCP_TOOLS: tuple[str, ...] = (
     "board_join",
     "board_post",
     "board_read",
+    "board_wait",
     "board_claim",
     "board_release",
     "board_status",
+    "board_roster",
     "board_graph",
     "board_reap",
     "board_brief",
+    "board_task",
+    "board_overview",
+    "board_monitor",
     "board_export",
 )
 

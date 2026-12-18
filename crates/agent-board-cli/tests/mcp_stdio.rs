@@ -1,0 +1,267 @@
+//! Stdio JSON-RPC roundtrip for the twelve board tools.
+//! The server process uses a temporary board database and never reads `$HOME`.
+
+#![forbid(unsafe_code)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+    next_id: i64,
+}
+
+impl Server {
+    fn spawn(db: &std::path::Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+            .args(["mcp", "--board-db", db.to_str().expect("utf-8 path")])
+            .env_remove("HUNT_BOARD_DB")
+            .env_remove("HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn agent-board mcp");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.stdin, "{request}").expect("write request");
+        self.stdin.flush().expect("flush");
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).expect("read response");
+        let response: Value = serde_json::from_str(&line).expect("json response");
+        assert_eq!(response["id"], id);
+        response
+    }
+
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let response = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert!(response.get("error").is_none(), "rpc error: {response}");
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text content");
+        serde_json::from_str(text).expect("tool payload")
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let db = temp.path().join("board.db");
+    let mut server = Server::spawn(&db);
+
+    let init = server.request(
+        "initialize",
+        json!({"protocolVersion": "2025-03-26", "capabilities": {}}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "agent-board");
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+
+    writeln!(
+        server.stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    server.stdin.flush().unwrap();
+
+    let ping = server.request("ping", json!({}));
+    assert_eq!(ping["result"], json!({}));
+
+    let listed = server.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "board_post",
+            "board_read",
+            "board_wait",
+            "board_status",
+            "board_roster",
+            "board_brief",
+            "board_claim",
+            "board_release",
+            "board_reap",
+            "board_task",
+            "board_overview",
+            "board_monitor",
+        ]
+    );
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
+
+    let unknown = server.request("tools/call", json!({"name": "board_join", "arguments": {}}));
+    assert_eq!(unknown["error"]["code"], -32602);
+
+    let bad_post = server.call(
+        "board_post",
+        json!({"from": "a", "topic": "lane", "body": "hello", "extra": true}),
+    );
+    assert_eq!(bad_post["status"], "error");
+
+    let joined = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args([
+            "join",
+            "--board-db",
+            db.to_str().unwrap(),
+            "--agent",
+            "a",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ])
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .status()
+        .expect("join");
+    assert!(joined.success());
+    let joined_b = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args([
+            "join",
+            "--board-db",
+            db.to_str().unwrap(),
+            "--agent",
+            "b",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ])
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .status()
+        .expect("join b");
+    assert!(joined_b.success());
+
+    let posted = server.call(
+        "board_post",
+        json!({"from": "a", "topic": "lane", "to": "b", "body": "hello @b"}),
+    );
+    assert_eq!(posted["status"], "posted");
+    assert!(posted["seq"].as_i64().is_some());
+
+    let page = server.call("board_read", json!({"agent": "b"}));
+    assert_eq!(page["messages"][0]["body"], "hello @b");
+
+    let brief = server.call(
+        "board_brief",
+        json!({"agent": "a", "worker": "b", "role": "peer", "body": "look here"}),
+    );
+    assert_eq!(brief["status"], "posted");
+
+    let claimed = server.call(
+        "board_claim",
+        json!({"agent": "a", "resources": ["src/lib.rs"], "ttl_secs": 1, "note": "editing"}),
+    );
+    assert_eq!(claimed["status"], "claimed");
+
+    let denied = server.call(
+        "board_claim",
+        json!({"agent": "b", "resources": ["src/lib.rs"]}),
+    );
+    assert_eq!(denied["status"], "claim_denied");
+
+    let status = server.call("board_status", json!({}));
+    assert_eq!(status["claims"][0]["resource"], "src/lib.rs");
+
+    let roster = server.call("board_roster", json!({}));
+    let agents = roster["agents"].as_array().expect("agents");
+    assert!(agents.iter().any(|agent| agent["agent"] == "a"));
+    assert!(roster.get("claims").is_none());
+
+    let released = server.call(
+        "board_release",
+        json!({"agent": "a", "resources": ["src/lib.rs"]}),
+    );
+    assert_eq!(released["status"], "released");
+
+    let reclaimed = server.call(
+        "board_claim",
+        json!({"agent": "a", "resources": ["src/lib.rs"], "ttl_secs": 1}),
+    );
+    assert_eq!(reclaimed["status"], "claimed");
+    std::thread::sleep(Duration::from_millis(1100));
+    let reaped = server.call(
+        "board_reap",
+        json!({"agent": "b", "resources": ["src/lib.rs"]}),
+    );
+    assert_eq!(reaped["status"], "reaped");
+    assert_eq!(reaped["claims"][0]["resource"], "src/lib.rs");
+
+    let created = server.call(
+        "board_task",
+        json!({
+            "op": "create",
+            "agent": "a",
+            "id": "write",
+            "title": "Write the handler",
+            "priority": 10
+        }),
+    );
+    assert_eq!(created["status"], "task_saved");
+    let listed_tasks = server.call("board_task", json!({"op": "list"}));
+    assert_eq!(listed_tasks["tasks"][0]["id"], "write");
+    let dag = server.call("board_task", json!({"op": "dag"}));
+    assert!(dag.get("tasks").is_some());
+
+    let goal = server.call(
+        "board_overview",
+        json!({"op": "set_goal", "agent": "a", "goal": "Ship the MCP server"}),
+    );
+    assert_eq!(goal["overview"]["goal"], "Ship the MCP server");
+    let shown = server.call("board_overview", json!({"op": "show"}));
+    assert_eq!(shown["overview"]["goal"], "Ship the MCP server");
+
+    let monitor = server.call(
+        "board_monitor",
+        json!({"silence_secs": 300, "mention_secs": 300}),
+    );
+    assert!(monitor["report"].get("silent").is_some());
+
+    let head = server.call("board_status", json!({}))["head"].clone();
+    let waited = server.call(
+        "board_wait",
+        json!({"agent": "b", "since": head, "timeout_secs": 1, "all": true, "mentions_only": false}),
+    );
+    assert_eq!(waited["status"], "messages", "wait payload: {waited}");
+    assert_eq!(waited["outcome"], "timed_out", "wait payload: {waited}");
+    assert!(waited["messages"]
+        .as_array()
+        .is_some_and(|rows| rows.is_empty()));
+
+    let bad_wait = server.call(
+        "board_wait",
+        json!({"agent": "b", "since": 0, "timeout_secs": 0}),
+    );
+    assert_eq!(bad_wait["status"], "error");
+}
