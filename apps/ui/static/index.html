@@ -1731,6 +1731,48 @@
           <div id="swarm-status-strip" class="swarm-status-strip" aria-label="Swarm connection and pipeline status"></div>
           <div id="swarm-feedback" class="vault-feedback hidden" role="status"></div>
 
+          <section class="swarm-pane" aria-label="Swarm overview">
+            <div class="swarm-pane-head">
+              <h3>Swarm Overview</h3>
+              <div class="inline-actions">
+                <span id="swarm-overview-title" class="chip">No board yet</span>
+                <button id="swarm-overview-refresh" class="btn btn-sm" type="button">Refresh Overview</button>
+              </div>
+            </div>
+            <p id="swarm-overview-note" class="card-desc">
+              Read-only view of the local agent board. The board file stays authoritative; this panel never writes to it.
+            </p>
+            <div id="swarm-overview-panes" class="swarm-overview-panes" role="tablist" aria-label="Overview sections">
+              <button type="button" class="btn btn-sm is-active" data-overview-pane="overview" role="tab" aria-selected="true">Overview</button>
+              <button type="button" class="btn btn-sm" data-overview-pane="roster" role="tab" aria-selected="false">Roster</button>
+              <button type="button" class="btn btn-sm" data-overview-pane="tasks" role="tab" aria-selected="false">Task DAG</button>
+              <button type="button" class="btn btn-sm" data-overview-pane="claims" role="tab" aria-selected="false">Claims</button>
+              <button type="button" class="btn btn-sm" data-overview-pane="messages" role="tab" aria-selected="false">Messages</button>
+            </div>
+
+            <div id="swarm-overview-pane" class="stack-list"></div>
+
+            <div id="swarm-roster-pane" class="stack-list hidden"></div>
+
+            <div id="swarm-tasks-pane" class="stack-list hidden"></div>
+
+            <div id="swarm-claims-pane" class="stack-list hidden"></div>
+
+            <div id="swarm-messages-pane" class="hidden">
+              <div class="swarm-overview-filters">
+                <label class="field-label" for="swarm-msg-agent">Agent</label>
+                <select id="swarm-msg-agent" class="discover-select" aria-label="Filter messages by agent">
+                  <option value="">Everyone</option>
+                </select>
+                <label class="field-label" for="swarm-msg-topic">Topic</label>
+                <input id="swarm-msg-topic" class="search-input" type="text" placeholder="any topic" autocomplete="off">
+                <label class="field-label" for="swarm-msg-query">Text</label>
+                <input id="swarm-msg-query" class="search-input" type="text" placeholder="filter text" autocomplete="off">
+              </div>
+              <div id="swarm-messages-list" class="stack-list"></div>
+            </div>
+          </section>
+
           <div class="swarm-workspace">
             <!-- Left Column: Persistent HuntOS Swarm Co-Pilot Chat -->
             <section id="swarm-chat-pane" class="swarm-pane" aria-label="HuntOS Swarm Co-Pilot Chat">

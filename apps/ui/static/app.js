@@ -215,6 +215,9 @@
     pendingRestoreScrollY: 0,
     saveStateDebounceTimer: null,
     swarmStatus: null,
+    swarmOverview: null,
+    swarmOverviewPane: 'overview',
+    swarmMessageFilters: { agent: '', topic: '', query: '' },
     stats: null,
     charts: null,
     vaultEnvelope: null,
@@ -7243,6 +7246,7 @@
     renderPrepView();
     renderPracticeView();
     renderSwarmView();
+    renderSwarmOverview();
   }
 
   function renderSwarmView() {
@@ -7270,6 +7274,233 @@
     renderSwarmChatLog(messages);
     renderSwarmConversations(Array.isArray(status.conversations) ? status.conversations : []);
     renderSwarmProposals(proposals);
+    if (!state.swarmOverview) fetchSwarmOverview();
+  }
+
+  async function fetchSwarmOverview() {
+    const note = $('swarm-overview-note');
+    try {
+      const resp = await fetch('/api/swarm/overview', { cache: 'no-cache' });
+      if (!resp.ok) throw new Error(`overview request failed (${resp.status})`);
+      const data = await resp.json();
+      if (!data || data.status !== 'export') throw new Error('unexpected overview document');
+      state.swarmOverview = data;
+      if (note) note.textContent = 'Read-only view of the local agent board. The board file stays authoritative; this panel never writes to it.';
+    } catch (err) {
+      state.swarmOverview = null;
+      if (note) note.textContent = `Swarm overview unavailable: ${err.message || err}`;
+    }
+    renderSwarmOverview();
+  }
+
+  function renderSwarmOverview() {
+    const titleEl = $('swarm-overview-title');
+    const doc = state.swarmOverview;
+    if (titleEl) titleEl.textContent = doc && doc.title ? String(doc.title) : 'No board title';
+
+    const pane = state.swarmOverviewPane || 'overview';
+    document.querySelectorAll('#swarm-overview-panes [data-overview-pane]').forEach((btn) => {
+      const active = btn.getAttribute('data-overview-pane') === pane;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const panes = {
+      overview: $('swarm-overview-pane'),
+      roster: $('swarm-roster-pane'),
+      tasks: $('swarm-tasks-pane'),
+      claims: $('swarm-claims-pane'),
+      messages: $('swarm-messages-pane'),
+    };
+    for (const [name, el] of Object.entries(panes)) {
+      if (el) el.classList.toggle('hidden', name !== pane);
+    }
+
+    renderOverviewGoal(doc);
+    renderOverviewRoster(doc);
+    renderOverviewTasks(doc);
+    renderOverviewClaims(doc);
+    renderOverviewMessages(doc);
+  }
+
+  function emptyOverviewNote(el, text) {
+    el.replaceChildren();
+    el.appendChild(createEl('div', 'vault-item', text));
+  }
+
+  function renderOverviewGoal(doc) {
+    const el = $('swarm-overview-pane');
+    if (!el) return;
+    if (!doc) {
+      emptyOverviewNote(el, 'No board loaded. Launch hunt serve with a board, then refresh.');
+      return;
+    }
+    el.replaceChildren();
+    const overview = doc.overview || {};
+    const goal = createEl('article', 'vault-item');
+    goal.appendChild(createEl('strong', '', 'Goal'));
+    goal.appendChild(createEl('p', '', overview.goal || 'No goal set.'));
+    el.appendChild(goal);
+
+    const groups = Array.isArray(overview.groups) ? overview.groups : [];
+    if (!groups.length) {
+      el.appendChild(createEl('div', 'vault-item', 'No work groups yet.'));
+    }
+    for (const group of groups) {
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', group.title || group.id || 'group'));
+      head.appendChild(createEl('span', 'chip', group.status || 'pending'));
+      card.appendChild(head);
+      const meta = createEl('div', 'role-meta');
+      if (group.owner) meta.appendChild(createEl('span', 'chip', `owner ${group.owner}`));
+      meta.appendChild(createEl('span', 'card-desc tabular', `position ${group.position ?? 0}`));
+      card.appendChild(meta);
+      if (group.summary) card.appendChild(createEl('p', 'card-desc', group.summary));
+      el.appendChild(card);
+    }
+
+    const artifacts = Array.isArray(overview.artifacts) ? overview.artifacts : [];
+    const timeline = createEl('article', 'vault-item');
+    timeline.appendChild(createEl('strong', '', 'Artifact timeline'));
+    if (!artifacts.length) {
+      timeline.appendChild(createEl('p', 'card-desc', 'No artifacts yet.'));
+    }
+    const list = createEl('ul', 'swarm-overview-list');
+    for (const artifact of artifacts) {
+      const item = createEl('li', '');
+      item.appendChild(createEl('span', 'chip', artifact.kind || 'note'));
+      item.appendChild(document.createTextNode(` ${artifact.title || artifact.id || ''}`));
+      if (artifact.target) item.appendChild(createEl('span', 'card-desc', ` — ${artifact.target}`));
+      item.appendChild(createEl('span', 'card-desc tabular', ` at ${artifact.created_at ?? ''}`));
+      list.appendChild(item);
+    }
+    timeline.appendChild(list);
+    el.appendChild(timeline);
+  }
+
+  function renderOverviewRoster(doc) {
+    const el = $('swarm-roster-pane');
+    if (!el) return;
+    const agents = Array.isArray(doc?.agents) ? doc.agents : [];
+    if (!agents.length) {
+      emptyOverviewNote(el, 'No agents have joined this board.');
+      return;
+    }
+    el.replaceChildren();
+    for (const agent of agents) {
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('strong', '', agent.agent || 'agent'));
+      head.appendChild(createEl('span', 'chip', agent.state || 'active'));
+      card.appendChild(head);
+      const meta = createEl('div', 'role-meta');
+      meta.appendChild(createEl('span', 'chip', agent.harness || 'harness'));
+      meta.appendChild(createEl('span', 'chip', agent.role || 'role'));
+      if (agent.model) meta.appendChild(createEl('span', 'chip', agent.model));
+      if (agent.workspace_mode) meta.appendChild(createEl('span', 'chip', agent.workspace_mode));
+      card.appendChild(meta);
+      const parked = agent.parked_on == null ? 'not parked' : `parked after seq ${agent.parked_on}`;
+      card.appendChild(createEl('p', 'card-desc', parked));
+      el.appendChild(card);
+    }
+  }
+
+  function renderOverviewTasks(doc) {
+    const el = $('swarm-tasks-pane');
+    if (!el) return;
+    const tasks = Array.isArray(doc?.tasks) ? doc.tasks : [];
+    if (!tasks.length) {
+      emptyOverviewNote(el, 'No tasks on this board.');
+      return;
+    }
+    el.replaceChildren();
+    const ordered = tasks.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    for (const task of ordered) {
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', `${task.id}: ${task.title || ''}`));
+      head.appendChild(createEl('span', 'chip', task.status || 'pending'));
+      card.appendChild(head);
+      const deps = Array.isArray(task.depends_on) && task.depends_on.length
+        ? `depends on ${task.depends_on.join(', ')}`
+        : 'no dependencies';
+      const meta = createEl('div', 'role-meta');
+      meta.appendChild(createEl('span', 'card-desc', deps));
+      if (task.owner) meta.appendChild(createEl('span', 'chip', `owner ${task.owner}`));
+      card.appendChild(meta);
+      el.appendChild(card);
+    }
+  }
+
+  function renderOverviewClaims(doc) {
+    const el = $('swarm-claims-pane');
+    if (!el) return;
+    el.replaceChildren();
+    const sections = [
+      ['Active claims', Array.isArray(doc?.claims) ? doc.claims : [], false],
+      ['Stale claims', Array.isArray(doc?.stale_claims) ? doc.stale_claims : [], true],
+    ];
+    for (const [label, rows, stale] of sections) {
+      const card = createEl('article', 'vault-item');
+      card.appendChild(createEl('strong', '', label));
+      if (!rows.length) {
+        card.appendChild(createEl('p', 'card-desc', 'None.'));
+      }
+      const list = createEl('ul', 'swarm-overview-list');
+      for (const claim of rows) {
+        const item = createEl('li', stale ? 'swarm-stale' : '');
+        item.textContent = `${claim.resource} held by ${claim.agent}, expires ${claim.expires_at}`;
+        if (claim.note) item.appendChild(createEl('span', 'card-desc', ` — ${claim.note}`));
+        list.appendChild(item);
+      }
+      card.appendChild(list);
+      el.appendChild(card);
+    }
+  }
+
+  function renderOverviewMessages(doc) {
+    const list = $('swarm-messages-list');
+    const select = $('swarm-msg-agent');
+    if (!list || !select) return;
+    const agents = Array.isArray(doc?.agents) ? doc.agents : [];
+    const current = state.swarmMessageFilters.agent;
+    const wanted = agents.map((agent) => String(agent.agent || ''));
+    const existing = [...select.options].slice(1).map((option) => option.value);
+    if (existing.join('|') !== wanted.join('|')) {
+      while (select.options.length > 1) select.remove(1);
+      for (const name of wanted) {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      }
+      select.value = wanted.includes(current) ? current : '';
+      state.swarmMessageFilters.agent = select.value;
+    }
+
+    const filters = state.swarmMessageFilters;
+    const messages = (Array.isArray(doc?.messages) ? doc.messages : []).filter((message) => {
+      if (filters.agent && message.from !== filters.agent && message.to !== filters.agent) return false;
+      if (filters.topic && String(message.topic || '') !== filters.topic) return false;
+      if (filters.query && !String(message.body || '').toLowerCase().includes(filters.query)) return false;
+      return true;
+    });
+    list.replaceChildren();
+    if (!messages.length) {
+      list.appendChild(createEl('div', 'vault-item', 'No messages match this filter.'));
+      return;
+    }
+    for (const message of messages) {
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', 'chip tabular', `#${message.seq}`));
+      head.appendChild(createEl('span', '', String(message.from || '')));
+      head.appendChild(createEl('span', 'card-desc', `to ${message.to || 'everyone'}`));
+      head.appendChild(createEl('span', 'chip', String(message.topic || '')));
+      card.appendChild(head);
+      card.appendChild(createEl('p', '', message.body || ''));
+      list.appendChild(card);
+    }
   }
 
   function renderSwarmStatusStrip(status) {
@@ -9623,6 +9854,27 @@
 
     // Antigravity Gemini Swarm & Chat Hub controls
     $('swarm-refresh-btn').addEventListener('click', fetchSwarmStatus);
+
+    // Read-only Swarm Overview panel. It only reads /api/swarm/overview.
+    $('swarm-overview-refresh').addEventListener('click', fetchSwarmOverview);
+    document.querySelectorAll('#swarm-overview-panes [data-overview-pane]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.swarmOverviewPane = btn.getAttribute('data-overview-pane') || 'overview';
+        renderSwarmOverview();
+      });
+    });
+    $('swarm-msg-agent').addEventListener('change', (e) => {
+      state.swarmMessageFilters.agent = e.target.value;
+      renderSwarmOverview();
+    });
+    $('swarm-msg-topic').addEventListener('input', (e) => {
+      state.swarmMessageFilters.topic = e.target.value.trim();
+      renderSwarmOverview();
+    });
+    $('swarm-msg-query').addEventListener('input', (e) => {
+      state.swarmMessageFilters.query = e.target.value.trim().toLowerCase();
+      renderSwarmOverview();
+    });
 
     $('swarm-chat-form').addEventListener('submit', (e) => {
       e.preventDefault();

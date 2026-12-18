@@ -2124,6 +2124,31 @@ td.col-action { text-align: right; white-space: nowrap; }
   font-weight: 650;
 }
 
+.swarm-overview-panes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swarm-overview-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.swarm-overview-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.swarm-stale {
+  color: var(--warn, #b45309);
+}
+
 .swarm-quick-actions {
   display: flex;
   gap: 6px;

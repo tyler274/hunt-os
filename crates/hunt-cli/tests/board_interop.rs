@@ -1,9 +1,44 @@
 #![forbid(unsafe_code)]
 
 use std::process::Command;
+use std::sync::OnceLock;
 
 use hunt_mcp::McpServer;
 use serde_json::{json, Value};
+
+/// The `agent-board` binary lives in `agent-board-cli`, so an integration test
+/// in this crate never sees `CARGO_BIN_EXE_agent-board`. Build it once, into a
+/// target dir of its own so the build cannot deadlock on this test's file lock.
+fn agent_board_bin() -> &'static str {
+    static BIN: OnceLock<String> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let target = std::env::temp_dir().join(format!("board-interop-bin-{}", std::process::id()));
+        let out = Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest.to_str().expect("utf-8 path"),
+                "-p",
+                "agent-board-cli",
+                "--bin",
+                "agent-board",
+            ])
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .expect("cargo on PATH");
+        assert!(
+            out.status.success(),
+            "building agent-board failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        target
+            .join("debug/agent-board")
+            .to_str()
+            .expect("utf-8 path")
+            .to_owned()
+    })
+}
 
 fn call(server: &mut McpServer, tool: &str, arguments: Value) -> Value {
     let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
@@ -131,4 +166,551 @@ fn shell_and_mcp_return_the_same_mention_graph() {
         })
         .collect();
     assert_eq!(edges, [("alpha", "beta", 2), ("beta", "alpha", 1)]);
+}
+
+/// `agent-board` against one disposable board. `HOME` and `HUNT_BOARD_DB` are
+/// removed so the test never touches a real board or the user's home.
+fn agent_board(db: &std::path::Path, args: &[&str]) -> Value {
+    let out = Command::new(agent_board_bin())
+        .args(args)
+        .args(["--board-db", db.to_str().expect("utf-8 path")])
+        .env_remove("HOME")
+        .env_remove("HUNT_BOARD_DB")
+        .output()
+        .expect("spawn agent-board");
+    assert!(
+        out.status.success(),
+        "agent-board {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "agent-board {args:?} did not print JSON: {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+fn init_git_repo(dir: &std::path::Path) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "board@example.test"]);
+    git(&["config", "user.name", "Board Test"]);
+    std::fs::write(dir.join("README.md"), "temp repo\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "init"]);
+}
+
+/// Two worktrees of one disposable repo write the same board at once.
+#[test]
+fn concurrent_writers_across_worktrees_share_one_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let worktree = dir.path().join("worker-tree");
+    let added = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worker",
+            worktree.to_str().unwrap(),
+        ])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+
+    let board = dir.path().join("shared.db");
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "lead",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "worker",
+            "--harness",
+            "shell",
+            "--role",
+            "worker",
+        ],
+    );
+
+    let post = |cwd: &std::path::Path, from: &str, body: &str, board: &std::path::Path| {
+        let out = Command::new(agent_board_bin())
+            .args([
+                "post",
+                "--from",
+                from,
+                "--topic",
+                "work",
+                "--body",
+                body,
+                "--board-db",
+                board.to_str().unwrap(),
+            ])
+            .current_dir(cwd)
+            .env_remove("HOME")
+            .env_remove("HUNT_BOARD_DB")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let repo_thread = std::thread::spawn({
+        let repo = repo.clone();
+        let board = board.clone();
+        move || {
+            for n in 0..8 {
+                post(&repo, "lead", &format!("lead {n}"), &board);
+            }
+        }
+    });
+    for n in 0..8 {
+        post(&worktree, "worker", &format!("worker {n}"), &board);
+    }
+    repo_thread.join().unwrap();
+
+    let export = agent_board(&board, &["export"]);
+    let messages = export["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 16, "every post lands once");
+    let seqs: Vec<i64> = messages
+        .iter()
+        .map(|m| m["seq"].as_i64().unwrap())
+        .collect();
+    let mut sorted = seqs.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 16, "concurrent writers keep unique sequences");
+}
+
+/// `wait` returns when a post names the parked agent or the whole board.
+#[test]
+fn wait_wakes_on_mention_and_on_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    for (agent, role) in [("lead", "lead"), ("sleeper", "worker")] {
+        agent_board(
+            &board,
+            &[
+                "join",
+                "--agent",
+                agent,
+                "--harness",
+                "shell",
+                "--role",
+                role,
+            ],
+        );
+    }
+
+    // Sequences start at 1, so seed one post and wait strictly after it.
+    let seed = agent_board(
+        &board,
+        &[
+            "post", "--from", "lead", "--topic", "work", "--body", "seed",
+        ],
+    );
+    let since = seed["seq"].to_string();
+
+    let park = |filter: &[&str]| {
+        Command::new(agent_board_bin())
+            .args([
+                "wait",
+                "--agent",
+                "sleeper",
+                "--since",
+                since.trim_matches('"'),
+            ])
+            .args(filter)
+            .args(["--timeout-secs", "15", "--board-db"])
+            .arg(&board)
+            .env_remove("HOME")
+            .env_remove("HUNT_BOARD_DB")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mention_wait = park(&["--mentions-only", "true"]);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    // A broadcast that names nobody must not wake a mention wait.
+    agent_board(
+        &board,
+        &[
+            "post",
+            "--from",
+            "lead",
+            "--topic",
+            "work",
+            "--body",
+            "no names here",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "post",
+            "--from",
+            "lead",
+            "--topic",
+            "work",
+            "--body",
+            "@sleeper your turn",
+        ],
+    );
+    let out = mention_wait.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let woke: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let bodies: Vec<&str> = woke["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(bodies, ["@sleeper your turn"]);
+
+    let head = agent_board(&board, &["export"])["head"].to_string();
+    let all_wait = Command::new(agent_board_bin())
+        .args([
+            "wait",
+            "--agent",
+            "sleeper",
+            "--since",
+            head.trim_matches('"'),
+            "--all",
+            "true",
+            "--timeout-secs",
+            "15",
+            "--board-db",
+        ])
+        .arg(&board)
+        .env_remove("HOME")
+        .env_remove("HUNT_BOARD_DB")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    agent_board(
+        &board,
+        &[
+            "post",
+            "--from",
+            "lead",
+            "--topic",
+            "work",
+            "--body",
+            "@all status check",
+        ],
+    );
+    let out = all_wait.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let woke: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(woke["messages"][0]["body"], "@all status check");
+}
+
+/// Finishing a task unblocks its dependents, and a cycle is refused.
+#[test]
+fn task_dag_unblocks_dependents_and_rejects_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "lead",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "task", "--op", "create", "--agent", "lead", "--id", "base", "--title", "Base",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "task",
+            "--op",
+            "create",
+            "--agent",
+            "lead",
+            "--id",
+            "next",
+            "--title",
+            "Next",
+            "--depends-on",
+            "base",
+        ],
+    );
+    let blocked = agent_board(&board, &["task", "--op", "list"]);
+    let next = blocked["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "next")
+        .unwrap();
+    assert_eq!(next["status"], "blocked");
+
+    let saved = agent_board(
+        &board,
+        &[
+            "task", "--op", "update", "--agent", "lead", "--id", "base", "--status", "done",
+        ],
+    );
+    assert_eq!(saved["unblocked"], json!(["next"]));
+    let after = agent_board(&board, &["task", "--op", "list"]);
+    let next = after["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "next")
+        .unwrap();
+    assert_eq!(next["status"], "pending");
+
+    let cycle = Command::new(agent_board_bin())
+        .args([
+            "task",
+            "--op",
+            "create",
+            "--agent",
+            "lead",
+            "--id",
+            "base",
+            "--title",
+            "Base",
+            "--depends-on",
+            "next",
+            "--board-db",
+        ])
+        .arg(&board)
+        .env_remove("HOME")
+        .env_remove("HUNT_BOARD_DB")
+        .output()
+        .unwrap();
+    assert!(!cycle.status.success(), "a cycle must be rejected");
+    assert!(
+        String::from_utf8_lossy(&cycle.stderr).contains("cycle"),
+        "{cycle:?}"
+    );
+}
+
+/// Only the coordinator, the target, or the spawning agent may kill a member.
+#[test]
+fn kill_enforces_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "lead",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "worker",
+            "--harness",
+            "shell",
+            "--role",
+            "worker",
+            "--spawned-by",
+            "lead",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "bystander",
+            "--harness",
+            "shell",
+            "--role",
+            "worker",
+        ],
+    );
+
+    let refused = Command::new(agent_board_bin())
+        .args([
+            "kill",
+            "--authority",
+            "bystander",
+            "--target",
+            "worker",
+            "--board-db",
+        ])
+        .arg(&board)
+        .env_remove("HOME")
+        .env_remove("HUNT_BOARD_DB")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "a bystander cannot kill");
+    let still = agent_board(&board, &["roster"]);
+    let worker = still["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "worker")
+        .unwrap();
+    assert_ne!(worker["state"], "killed");
+
+    let killed = agent_board(
+        &board,
+        &["kill", "--authority", "lead", "--target", "worker"],
+    );
+    assert_eq!(killed["agent"], "worker");
+    let after = agent_board(&board, &["roster"]);
+    let worker = after["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "worker")
+        .unwrap();
+    assert_eq!(worker["state"], "killed");
+}
+
+/// A silent board with an expired lease is reported as stalled.
+#[test]
+fn check_stall_reports_silence_and_stale_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "lead",
+        ],
+    );
+    agent_board(
+        &board,
+        &[
+            "claim",
+            "--agent",
+            "lead",
+            "--resource",
+            "task:schema",
+            "--ttl-secs",
+            "1",
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let report = agent_board(
+        &board,
+        &["monitor", "--silence-secs", "1", "--mention-secs", "1"],
+    );
+    let stall = &report["report"];
+    assert_eq!(stall["silent"], true);
+    assert_eq!(stall["stale_claims"][0]["resource"], "task:schema");
+    assert!(stall["recommendation"].is_object(), "{report}");
+}
+
+/// The standalone `agent-board mcp` server answers one stdio JSON-RPC call.
+#[test]
+fn standalone_mcp_stdio_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    agent_board(
+        &board,
+        &[
+            "join",
+            "--agent",
+            "lead",
+            "--harness",
+            "mcp",
+            "--role",
+            "lead",
+        ],
+    );
+    let mut child = Command::new(agent_board_bin())
+        .args(["mcp", "--board-db", board.to_str().unwrap()])
+        .env_remove("HOME")
+        .env_remove("HUNT_BOARD_DB")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "board_status", "arguments": {}}
+    });
+    std::io::Write::write_all(&mut stdin, format!("{request}\n").as_bytes()).unwrap();
+    drop(stdin);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["isError"], false);
+    let payload: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["agents"][0]["agent"], "lead");
+    let _ = child.wait();
+}
+
+/// The protocol crate builds for wasm32 with the store compiled out.
+#[test]
+fn protocol_crate_builds_for_wasm32_without_default_features() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let target = std::env::temp_dir().join(format!("board-interop-wasm-{}", std::process::id()));
+    let out = Command::new("cargo")
+        .args([
+            "build",
+            "--manifest-path",
+            manifest.to_str().expect("utf-8 path"),
+            "-p",
+            "agent-board",
+            "--no-default-features",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .expect("cargo on PATH");
+    assert!(
+        out.status.success(),
+        "wasm32 build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

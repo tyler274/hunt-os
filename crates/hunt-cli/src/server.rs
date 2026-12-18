@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use agent_board::{board_db_path, BoardCommand, BoardStore};
 use hunt_ats::{
     discover_opportunities, inspect_pdf_file, sha256_file, sha256_hex, verify_one_page_resume,
     AtsError, DiscoveryFilter, DiscoveryTarget, HttpTransport, ResumeArtifactReport,
@@ -610,6 +611,11 @@ fn route_request(req: &ParsedRequest, config: &LocalServerConfig) -> HttpRespons
 
     if raw_path == "/api/swarm/status" && req.method == "GET" {
         return api_swarm_status(config);
+    }
+
+    // Read-only view of the local agent board. The board file stays authoritative.
+    if raw_path == "/api/swarm/overview" && req.method == "GET" {
+        return api_swarm_overview();
     }
 
     if raw_path == "/api/swarm/chat" && req.method == "POST" {
@@ -4044,6 +4050,24 @@ fn api_swarm_status(config: &LocalServerConfig) -> HttpResponse {
         "messages": messages,
         "proposals": proposals
     }))
+}
+
+/// One read of the local agent board for the Swarm Overview panel.
+/// The panel renders this document and never opens the database itself.
+fn api_swarm_overview() -> HttpResponse {
+    let path = board_db_path(None);
+    let store = match BoardStore::open(&path) {
+        Ok(store) => store,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    let reply = match store.execute(BoardCommand::Export) {
+        Ok(reply) => reply,
+        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    };
+    match serde_json::to_value(&reply) {
+        Ok(payload) => HttpResponse::json_ok(&payload),
+        Err(err) => HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
+    }
 }
 
 fn api_swarm_chat(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
