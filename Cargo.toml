@@ -52,6 +52,8 @@ wasm-bindgen = "=0.2.130"
 # Leptos CSR only: never enable `ssr` or `hydrate` (docs/leptos-m6-architecture.md).
 leptos = { version = "=0.8.23", default-features = false }
 web-sys = "0.3"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
 libm = "0.2.16"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 

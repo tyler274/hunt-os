@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod action_needed;
 pub mod assessment;
 pub mod calendar;
 pub mod credentials;
@@ -10,7 +11,10 @@ pub mod ids;
 pub mod opportunity;
 pub mod policy;
 
-pub use calendar::{CalendarDate, CampaignTimeZone};
+pub use action_needed::{
+    mark_answered, needs_input_question, ActionNeededReason, ANSWERED_MARKER, NEEDS_INPUT_MARKER,
+};
+pub use calendar::{parse_utc_timestamp, CalendarDate, CampaignTimeZone};
 pub use credentials::{
     AgentId, CredentialAction, CredentialAuditEvent, CredentialIdError, CredentialOutcome,
     SiteDomain,

@@ -34,27 +34,40 @@ impl CampaignTimeZone {
         CalendarDate::from_days_since_epoch(local_days)
     }
 
+    /// Returns the local date and `(hour, minute)` in this zone at `unix_secs`.
+    pub fn local_clock(self, unix_secs: i64) -> (CalendarDate, u8, u8) {
+        let local = unix_secs + self.utc_offset_secs();
+        let secs_of_day = local.rem_euclid(SECS_PER_DAY);
+        let hour = u8::try_from(secs_of_day / 3_600).unwrap_or(0);
+        let minute = u8::try_from((secs_of_day % 3_600) / 60).unwrap_or(0);
+        (self.date_at(unix_secs), hour, minute)
+    }
+
     /// Returns the local calendar date of a UTC `YYYY-MM-DDTHH:MM:SSZ` audit timestamp.
     pub fn date_of_utc_timestamp(self, raw: &str) -> Result<CalendarDate, DomainError> {
-        let invalid = || DomainError::InvalidTimestamp {
-            value: raw.to_owned(),
-        };
-        let trimmed = raw.trim();
-        let (date, time) = trimmed.split_once('T').ok_or_else(invalid)?;
-        let time = time.strip_suffix('Z').ok_or_else(invalid)?;
-        let date = CalendarDate::parse(date)?;
-        let mut parts = time.split(':').map(|part| part.parse::<i64>().ok());
-        let (Some(Some(hour)), Some(Some(minute)), Some(Some(second)), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(invalid());
-        };
-        if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..61).contains(&second) {
-            return Err(invalid());
-        }
-        let secs = date.days_since_epoch() * SECS_PER_DAY + hour * 3_600 + minute * 60 + second;
-        Ok(self.date_at(secs))
+        Ok(self.date_at(parse_utc_timestamp(raw)?))
     }
+}
+
+/// Parses a UTC `YYYY-MM-DDTHH:MM:SSZ` timestamp into seconds since the Unix epoch.
+pub fn parse_utc_timestamp(raw: &str) -> Result<i64, DomainError> {
+    let invalid = || DomainError::InvalidTimestamp {
+        value: raw.to_owned(),
+    };
+    let trimmed = raw.trim();
+    let (date, time) = trimmed.split_once('T').ok_or_else(invalid)?;
+    let time = time.strip_suffix('Z').ok_or_else(invalid)?;
+    let date = CalendarDate::parse(date)?;
+    let mut parts = time.split(':').map(|part| part.parse::<i64>().ok());
+    let (Some(Some(hour)), Some(Some(minute)), Some(Some(second)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(invalid());
+    };
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..61).contains(&second) {
+        return Err(invalid());
+    }
+    Ok(date.days_since_epoch() * SECS_PER_DAY + hour * 3_600 + minute * 60 + second)
 }
 
 /// Validated `YYYY-MM-DD` calendar date.
@@ -164,6 +177,11 @@ mod tests {
         assert_eq!(
             zone.date_at(utc("2026-12-16", 6, 59)).to_string(),
             "2026-12-15"
+        );
+        let (date, hour, minute) = zone.local_clock(utc("2026-12-16", 6, 30));
+        assert_eq!(
+            (date.to_string(), hour, minute),
+            ("2026-12-15".to_owned(), 23, 30)
         );
         // Midnight MST starts the next campaign day.
         assert_eq!(

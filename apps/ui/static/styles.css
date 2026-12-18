@@ -4566,3 +4566,38 @@ body.tv-mode .deadline-card:focus-visible {
   .wsa-history-row { grid-template-columns: 1fr 1fr; }
   .wsa-card { padding: 16px; }
 }
+
+/* ---------- Leptos Today view ---------- */
+.today-view { display: flex; flex-direction: column; gap: 16px; }
+.today-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.today-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.today-panel { margin: 0; }
+.today-cap-value { font-size: 2rem; font-weight: 700; margin: 4px 0 8px; }
+.today-bar { width: 100%; height: 10px; border-radius: 6px; overflow: hidden; appearance: none; border: 0; background: var(--surface-alt); accent-color: var(--border-strong); }
+.today-bar::-webkit-progress-bar { background: var(--surface-alt); border-radius: 6px; }
+.today-bar::-webkit-progress-value { background: var(--border-strong); border-radius: 6px; }
+.today-bar::-moz-progress-bar { background: var(--border-strong); border-radius: 6px; }
+.today-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.today-queue { display: flex; flex-direction: column; gap: 6px; }
+.today-queue-row { display: grid; grid-template-columns: 9rem 1fr 3rem; align-items: center; gap: 10px; }
+.today-count { text-align: right; font-variant-numeric: tabular-nums; }
+.today-inbox { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.today-inbox-card { display: flex; flex-direction: column; gap: 8px; }
+.today-inbox-card.is-question { border-color: var(--border-strong); }
+.today-inbox-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.today-inbox-head h4 { margin: 0; }
+.today-inbox-apps { margin: 0; padding-left: 18px; color: var(--muted); }
+.today-answer-form { display: flex; flex-direction: column; gap: 6px; }
+.today-answer-form textarea { width: 100%; resize: vertical; }
+.today-error { color: #ff6b6b; }
+.today-deadlines, .today-runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.today-deadline { display: grid; grid-template-columns: 11rem 1fr; gap: 10px; padding: 8px 10px; border-left: 3px solid var(--border); border-radius: 4px; background: var(--surface-alt); }
+.today-deadline.is-missed { border-left-color: #ff6b6b; }
+.today-deadline.is-urgent { border-left-color: #f5c451; }
+.today-deadline-when { display: flex; flex-direction: column; }
+.today-run { padding: 8px 10px; border-radius: 4px; background: var(--surface-alt); }
+.today-last-step { margin: 4px 0 0; font-size: 0.85rem; }
+@media (max-width: 720px) {
+  .today-queue-row { grid-template-columns: 7rem 1fr 2.5rem; }
+  .today-deadline { grid-template-columns: 1fr; }
+}
