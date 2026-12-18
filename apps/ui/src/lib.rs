@@ -17,6 +17,7 @@ pub mod today;
 #[cfg(target_arch = "wasm32")]
 pub mod views;
 pub mod watchlist;
+pub mod workstyle;
 
 use std::fmt::Write as _;
 
