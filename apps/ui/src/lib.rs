@@ -7,6 +7,7 @@ pub mod browser;
 pub mod charts;
 pub mod client;
 pub mod nav;
+pub mod swarm;
 pub mod today;
 #[cfg(target_arch = "wasm32")]
 pub mod views;

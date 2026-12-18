@@ -128,6 +128,7 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
         },
         "status" => BoardCommand::Status,
         "graph" => BoardCommand::Graph,
+        "export" => BoardCommand::Export,
         _ => {
             return Err(CliError::InvalidArgs(format!(
                 "unknown board action {action}"

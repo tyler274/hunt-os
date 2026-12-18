@@ -130,5 +130,15 @@ board_cli join --agent mcp-b --harness mcp --role verify --state active >/dev/nu
 status=$(board_cli status)
 expect '(.agents[] | select(.agent == "mcp-b") | .state) == "active" and (.claims | length) == 1' "$status" "B rejoined active with its claim"
 
+# The export is one document. The CLI and MCP copies match, and the host
+# UI model parses the same bytes without opening the board file.
+cli_export=$(board_cli export)
+mcp_export=$(mcp_call 18 board_export '{}')
+[ "$(jq -cS . <<<"$cli_export")" = "$(jq -cS . <<<"$mcp_export")" ] || fail "CLI export $cli_export differs from MCP export $mcp_export"
+expect '.status == "export" and (.agents | length) == 3 and (.claims | length) == 1 and (.stale_claims | length) == 0 and (.messages | length) >= 3 and ([.edges[] | select(.from == "cli-a" and .to == "mcp-b")] | length) == 1' "$cli_export" "export carries roster, claim, posts, and the mention edge"
+printf '%s' "$cli_export" >"$work/export.json"
+jq -e '.agents[0].agent and .claims[0].resource and .messages[0].seq and .messages[0].created_at and .edges[0].count' "$work/export.json" >/dev/null
+echo "board-swarm-scenario: CLI and MCP wrote the same export"
+
 echo "board-swarm-scenario: final status $status"
 echo "board-swarm-scenario: hunt and hunt-mcp shared one board"

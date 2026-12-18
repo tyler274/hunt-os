@@ -193,6 +193,9 @@ pub enum BoardCommand {
     Status,
     /// Return who mentioned whom, weighted by distinct posts.
     Graph,
+    /// Return the roster, leases, every message and the mention graph as one
+    /// document. It contains no path to the database.
+    Export,
 }
 
 /// One directed mention, weighted by the posts that created it.
@@ -270,7 +273,7 @@ impl BoardCommand {
                     }
                 }
             }
-            Self::Status | Self::Graph => {}
+            Self::Status | Self::Graph | Self::Export => {}
         }
         Ok(())
     }
@@ -340,6 +343,15 @@ pub enum BoardReply {
     },
     /// Mention edges ordered by sender, then mentioned agent.
     Graph {
+        edges: Vec<BoardEdge>,
+    },
+    /// The whole board as one document: the status roster and leases, every
+    /// message in sequence order, and the mention graph. No database path.
+    Export {
+        agents: Vec<BoardAgent>,
+        claims: Vec<BoardClaim>,
+        stale_claims: Vec<BoardClaim>,
+        messages: Vec<BoardMessage>,
         edges: Vec<BoardEdge>,
     },
 }

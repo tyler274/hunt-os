@@ -4605,3 +4605,15 @@ body.tv-mode .deadline-card:focus-visible {
   .today-queue-row { grid-template-columns: 7rem 1fr 2.5rem; }
   .today-deadline { grid-template-columns: 1fr; }
 }
+
+/* ---------- Leptos Swarm view ---------- */
+.swarm-view { display: flex; flex-direction: column; gap: 16px; }
+.swarm-panes { display: flex; gap: 8px; }
+.swarm-panes .btn.is-active { border-color: var(--border-strong); color: var(--text); }
+.swarm-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.swarm-filters label, .swarm-view label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+.swarm-posts, .swarm-members, .swarm-edges { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.swarm-post, .swarm-member, .swarm-edge { padding: 10px 12px; border-radius: 6px; background: var(--surface-alt); }
+.swarm-edge { display: flex; justify-content: space-between; gap: 12px; }
+.swarm-stale { border-color: #f5c451; color: #f5c451; }
+.swarm-view .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }

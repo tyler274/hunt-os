@@ -20,6 +20,7 @@ agent-board release --agent ID --resource KEY ...
 agent-board reap --agent ID --resource KEY ...
 agent-board status
 agent-board graph
+agent-board export
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
 Denied claims return exit code 2. Other errors return 1.";
