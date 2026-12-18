@@ -28,7 +28,7 @@ fn main() -> ExitCode {
             println!("{output}");
             ExitCode::from(3)
         }
-        Err(hunt_cli::CliError::Csp { message }) => {
+        Err(hunt_cli::CliError::Csp { message } | hunt_cli::CliError::Pii { message }) => {
             // Gate lines were already written. A read failure still needs its text.
             if !message.is_empty() {
                 eprintln!("{message}");
