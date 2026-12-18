@@ -18,7 +18,7 @@ Use [hunt-os-dev](.agents/skills/hunt-os-dev/SKILL.md) for the engineering and v
 - **`crates/hunt-store`**: Persistence boundary traits and zero-PII public export validation. Local private state stays local; public dashboard exports pass through the zero-PII gate.
 - **`crates/hunt-ats`**: Read-only public ATS connector contracts and single-page ATS-clean resume verification gates.
 - **`crates/hunt-mcp`**: Typed MCP tool registry exposing structured capabilities to the agent orchestrator.
-- **`apps/ui`**: WASM-compilable UI shell depending on `hunt-domain` only; never holds a second authoritative store.
+- **`apps/ui`**: WASM-compilable UI shell depending on `hunt-domain`, `hunt-api`, and `hunt-ledger`; never holds a second authoritative store.
 - **`orchestrator/`**: Python sidecar wiring multi-agent workflows over the `hunt-mcp` boundary.
 
 ## Writing Rust code
