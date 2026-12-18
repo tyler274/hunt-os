@@ -5,9 +5,11 @@
 #   scripts/dev-check.sh [--tier touched|pre-commit|full]
 #
 # Tiers:
-#   touched     (default) Format check, Clippy & tests for changed crates, Python & zero-PII checks.
-#   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), Python & zero-PII checks.
-#   full        Full workspace fmt, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, Python & zero-PII checks.
+#   touched     (default) Format check, Clippy & tests for changed crates, static UI gate when apps/ui/static changed, Python & zero-PII checks.
+#   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), static UI gate when apps/ui/static is staged, Python & zero-PII checks.
+#   full        Full workspace fmt, static UI gate, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, Python & zero-PII checks.
+#
+# Run inside the dev shell (`nix develop .#agent --command scripts/dev-check.sh ...`) so every tool CI uses is on PATH.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -24,7 +26,7 @@ while [ "$#" -gt 0 ]; do
       tier="${1#--tier=}"
       ;;
     -h|--help)
-      sed -n '2,10p' "$0"
+      sed -n '2,12p' "$0"
       exit 0
       ;;
     *)
@@ -140,14 +142,23 @@ run_wasm_clippy() {
   fi
 }
 
+run_node() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "dev-check.sh: node not on PATH (run inside nix develop .#agent --command scripts/dev-check.sh)" >&2
+    return 1
+  fi
+  node "$@"
+}
+
 # Runs the committed browser WASM bundle on the demo ledger fixture against the native golden.
 # CI additionally rebuilds the bundle and requires a clean diff (`wasm-bundle` job).
 run_wasm_parity() {
-  if ! command -v node >/dev/null 2>&1; then
-    echo "dev-check.sh: node not on PATH (run inside nix develop)" >&2
-    return 1
-  fi
-  node scripts/check-wasm-parity.mjs
+  run_node scripts/check-wasm-parity.mjs
+}
+
+# Same gate as the CI `ui-static` job: app.js syntax, strict CSP, DOM IDs, innerHTML guard, zero-PII.
+run_ui_static() {
+  run_node scripts/check-ui-static.mjs
 }
 
 run_orchestrator_checks() {
@@ -217,6 +228,7 @@ run_stage "orchestrator-python" run_orchestrator_checks
 run_stage "zero-pii" run_zero_pii_check
 
 if [ "$tier" = "full" ]; then
+  run_stage "ui-static" run_ui_static
   run_stage "clippy-host" cargo clippy --workspace --all-targets -- -D warnings
   run_stage "clippy-wasm" run_wasm_clippy
   run_stage "cargo-test" cargo test --workspace
@@ -233,6 +245,10 @@ else
   if [ -z "$changed_files" ]; then
     changed_files=$(git diff --name-only --diff-filter=ACMR HEAD~1..HEAD 2>/dev/null || true)
   fi
+fi
+
+if grep -qE '^(apps/ui/static/|scripts/check-ui-static\.mjs$)' <<<"$changed_files"; then
+  run_stage "ui-static" run_ui_static
 fi
 
 needs_workspace=0

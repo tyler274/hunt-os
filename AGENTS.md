@@ -36,15 +36,15 @@ Use [hunt-os-dev](.agents/skills/hunt-os-dev/SKILL.md) for the engineering and v
 
 ## Local verification and CI
 
-Run the single local check entry point that matches CI before pushing:
+Run the single local check entry point that matches CI before pushing, inside the dev shell:
 
 ```sh
-scripts/dev-check.sh --tier touched      # changed crates + Python/PII checks (default)
-scripts/dev-check.sh --tier pre-commit   # staged fmt, Clippy, Python/PII checks
-scripts/dev-check.sh --tier full         # full workspace fmt, host + wasm32 Clippy, tests, Python & PII checks
+nix develop .#agent --command scripts/dev-check.sh --tier touched     # changed crates, static UI gate if UI changed, Python/PII checks (default)
+nix develop .#agent --command scripts/dev-check.sh --tier pre-commit  # staged fmt, Clippy, static UI gate if UI staged, Python/PII checks
+nix develop .#agent --command scripts/dev-check.sh --tier full        # everything CI runs: fmt, static UI gate, host + wasm32 Clippy, tests, WASM parity, Leptos UI build, Python & PII checks
 ```
 
-Inside Nix, `nix develop` (or `nix develop .#agent --command <cmd>`) provides the pinned Rust toolchain (`rust-toolchain.toml`), `wasm32-unknown-unknown`, `clang`, `lld`, `cargo-deny`, `python3`, `wasm-bindgen-cli`, `binaryen`, and `poppler-utils`.
+The Nix dev shells (`nix develop`, `nix develop .#agent`) provide every tool `scripts/dev-check.sh` and CI use: the pinned Rust toolchain (`rust-toolchain.toml`) with `wasm32-unknown-unknown`, `clang`, `lld`, `cargo-deny`, `cargo-leptos`, `wasm-bindgen-cli`, `binaryen`, `nodejs`, `python3`, `tectonic`, and `poppler-utils`. When a tool is missing on the host, run the command through `nix develop .#agent --command <cmd>`. Never skip a check because the host lacks a tool; if the dev shell lacks it too, add it to `flake.nix`.
 
 ## Documentation
 
