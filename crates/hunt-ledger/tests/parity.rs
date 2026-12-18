@@ -140,7 +140,8 @@ fn dashboard_stats_agree_with_pipeline_stats() {
         + pills.action_needed
         + pills.already_applied_prior
         + pills.queued
-        + pills.declined;
+        + pills.declined
+        + pills.closed;
     assert_eq!(pill_sum, stats.totals.all);
     assert_eq!(pills.interview, stats.totals.interviews);
 
@@ -159,6 +160,44 @@ fn dashboard_stats_agree_with_pipeline_stats() {
             "{ats:?}"
         );
     }
+}
+
+#[test]
+fn closed_postings_are_counted_apart_from_declines_and_submissions() {
+    let raw = fs::read_to_string(fixture_dir().join("demo-ledger.json")).expect("read fixture");
+    let base = Ledger::from_tracker_json(&raw).expect("fixture is a valid ledger");
+    let before = base.stats(&parity_today()).totals;
+
+    let mut doc: Value = serde_json::from_str(&raw).expect("json");
+    let template = doc["applications"][0].clone();
+    let closed_row = |id: &str, submitted_via: &str| {
+        let mut row = template.clone();
+        row["id"] = json!(id);
+        row["status"] = json!("closed");
+        row["appliedDate"] = json!(PARITY_TODAY);
+        row["submittedVia"] = json!(submitted_via);
+        row["notes"] = json!("This position has been filled");
+        row
+    };
+    let apps = doc["applications"].as_array_mut().expect("applications");
+    apps.push(closed_row("closed-before-submit", "pending"));
+    apps.push(closed_row("closed-after-submit", "user_submitted"));
+    let ledger = Ledger::from_tracker_json(&doc.to_string()).expect("closed rows import");
+    let after = ledger.stats(&parity_today()).totals;
+
+    assert_eq!(after.all, before.all + 2);
+    assert_eq!(after.closed, before.closed + 2);
+    assert_eq!(after.declined, before.declined);
+    // Only the posting that closed after submission keeps its campaign submission.
+    assert_eq!(after.submitted_campaign, before.submitted_campaign + 1);
+    assert_eq!(after.submitted_today, before.submitted_today + 1);
+
+    let charts = ledger.dashboard_charts(&parity_today());
+    let reachable = after.all - after.declined - after.closed;
+    assert_eq!(
+        charts.kpis.pipeline_pct,
+        (after.submitted_campaign * 200 + reachable) / (2 * reachable)
+    );
 }
 
 #[test]

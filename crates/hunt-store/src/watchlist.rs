@@ -565,16 +565,6 @@ fn decode_discovered_posting(
     }
 }
 
-fn is_applied_opportunity_status(status: ApplicationStatus) -> bool {
-    matches!(
-        status,
-        ApplicationStatus::Submitted
-            | ApplicationStatus::Interview
-            | ApplicationStatus::PriorActive
-            | ApplicationStatus::Declined
-    )
-}
-
 impl SqliteStore {
     /// Lists all watched companies ordered by `new_count DESC`, priority (`high > normal > low`),
     /// `applied_count DESC`, then alphabetical name.
@@ -956,14 +946,14 @@ impl SqliteStore {
             let same_company = opp.company_slug.as_str() == company.slug;
             if !opp.req_id.trim().is_empty() && same_company {
                 let key = normalize_req_key(&opp.req_id);
-                if is_applied_opportunity_status(opp.status) {
+                if opp.reached_employer() {
                     applied_reqs.insert(key);
                 } else {
                     queued_reqs.insert(key);
                 }
             }
             let url_norm = opp.url.trim().to_ascii_lowercase();
-            if !url_norm.is_empty() && same_company && is_applied_opportunity_status(opp.status) {
+            if !url_norm.is_empty() && same_company && opp.reached_employer() {
                 applied_urls.insert(url_norm);
             }
         }
@@ -1109,7 +1099,7 @@ impl SqliteStore {
             let domain_ats = WatchAts::from_domain_platform(opp.ats);
             let (inferred_ats, inferred_token, inferred_url) =
                 infer_ats_and_board_token(&opp.url, Some(domain_ats));
-            let is_applied = is_applied_opportunity_status(opp.status);
+            let is_applied = opp.reached_employer();
             let is_interview = matches!(opp.status, ApplicationStatus::Interview);
 
             let entry = grouped.entry(slug).or_insert_with(|| Agg {

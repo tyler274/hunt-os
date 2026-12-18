@@ -211,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             EmailEvent::ReqClosed.suggested_status(),
-            Some(ApplicationStatus::Declined)
+            Some(ApplicationStatus::Closed)
         );
         assert_eq!(
             EmailEvent::VerificationCode {
@@ -232,6 +232,77 @@ mod tests {
         assert!(!ApplicationStatus::ReadyToSubmit.counts_toward_rolling_cap());
         assert!(!ApplicationStatus::ActionNeeded.counts_toward_rolling_cap());
         assert!(!ApplicationStatus::Declined.counts_toward_rolling_cap());
+        assert!(!ApplicationStatus::Closed.counts_toward_rolling_cap());
+    }
+
+    #[test]
+    fn closed_status_is_reachable_before_a_decision_and_terminal() {
+        use ApplicationStatus::*;
+        for from in [Queued, ReadyToSubmit, ActionNeeded, Submitted, PriorActive] {
+            assert_eq!(from.transition_to(Closed), Ok(Closed), "{from:?} -> closed");
+        }
+        for from in [Interview, Declined] {
+            assert_eq!(
+                from.transition_to(Closed),
+                Err(DomainError::InvalidStatusTransition {
+                    from: from.as_tracker_str(),
+                    to: "closed",
+                })
+            );
+        }
+        for to in ApplicationStatus::ALL {
+            assert_eq!(
+                Closed.can_transition_to(to),
+                to == Closed,
+                "closed -> {to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_status_round_trips_through_serde_and_tracker_strings() {
+        let json = serde_json::to_string(&ApplicationStatus::Closed).expect("serialize");
+        assert_eq!(json, "\"closed\"");
+        let parsed: ApplicationStatus = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, ApplicationStatus::Closed);
+        for status in ApplicationStatus::ALL {
+            assert_eq!(
+                ApplicationStatus::parse_tracker_str(status.as_tracker_str()),
+                Ok(status)
+            );
+        }
+    }
+
+    #[test]
+    fn closed_posting_counts_as_a_submission_only_when_it_was_submitted() {
+        let mut opp = Opportunity {
+            id: OpportunityId::parse("yacht-club-games-gameplay").expect("valid id"),
+            company_slug: CompanySlug::parse("yacht-club-games").expect("valid slug"),
+            company_name: "Yacht Club Games".to_owned(),
+            role: "Gameplay Programmer".to_owned(),
+            req_id: "1".to_owned(),
+            ats: AtsPlatform::Ashby,
+            track: RoleTrack::RustAndSystems,
+            kind: OpportunityKind::FullTime {
+                level: None,
+                compensation_range: None,
+            },
+            location: "Remote".to_owned(),
+            remote_eligible: true,
+            resume: "resume.pdf".to_owned(),
+            url: "https://example.com/job".to_owned(),
+            wave: "Wave 1".to_owned(),
+            status: ApplicationStatus::Closed,
+            applied_date: Some("2026-12-17".to_owned()),
+            submitted_via: SubmittedVia::Pending,
+            notes: "This position has been filled".to_owned(),
+        };
+        assert!(!opp.reached_employer());
+        assert!(!opp.is_campaign_submission_event("2026-12-01"));
+
+        opp.submitted_via = SubmittedVia::UserSubmitted;
+        assert!(opp.reached_employer());
+        assert!(opp.is_campaign_submission_event("2026-12-01"));
     }
 
     #[test]

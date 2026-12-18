@@ -54,6 +54,23 @@ flowchart LR
 | `apps/ui` | Desktop + `wasm32-unknown-unknown` + Mobile | `#[forbid(unsafe_code)]` | Single Rust UI crate built with Leptos and Tauri v2. Renders pipeline telemetry, fact-graph controls, approval prompts, and offline-ready interview prep packs without maintaining a second authoritative store. |
 | `orchestrator/` | Desktop Sidecar (Python 3.11+) | N/A | Thin Google Antigravity SDK (`google-antigravity`) multi-agent runner connecting to `hunt-mcp` over stdio for Discovery, Fact-Checked Tailoring, Safe Drafting, Email Reconciliation, and Interview Prep. |
 
+## Application Lifecycle Statuses
+
+`ApplicationStatus` in `crates/hunt-domain` is the single status set shared by the tracker JSON, SQLite, `hunt stats`, MCP tools, WASM bindings and the UI:
+
+| Status | Meaning |
+| --- | --- |
+| `queued` | Discovered and waiting for drafting. |
+| `ready_to_submit` | Draft complete and waiting for approval to submit. |
+| `action_needed` | Blocked on the operator (login, MFA, CAPTCHA, missing answer). |
+| `submitted` | Application reached the employer. |
+| `interview` | Employer invited the candidate to interview. |
+| `already_applied_prior` | Active application from before this campaign. |
+| `declined` | The employer rejected the candidate. |
+| `closed` | The employer closed, filled or removed the posting. Not a rejection. |
+
+`closed` is reachable from `queued`, `ready_to_submit`, `action_needed`, `submitted` and `already_applied_prior`, and is terminal. `ApplicationStatus::can_transition_to` owns that rule; the SQLite store, email reconciler and MCP tools all delegate to it. A posting that closed before submission (`submittedVia: pending`) never counts as submitted or toward the daily goal. A posting that closed after submission keeps its original campaign submission. `hunt stats` reports `closed` separately from `declined`, and the dashboard pipeline percentage excludes both from its denominator.
+
 ## Dual W-2 Employment & B2B Contracting Pipeline
 
 HuntOS models full-time employment and independent B2B consulting in one unified ledger through `OpportunityKind`:

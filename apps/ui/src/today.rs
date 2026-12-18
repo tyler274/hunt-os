@@ -214,6 +214,7 @@ pub fn status_label(status: ApplicationStatus) -> &'static str {
         ApplicationStatus::Interview => "Interview",
         ApplicationStatus::PriorActive => "Applied before",
         ApplicationStatus::Declined => "Declined",
+        ApplicationStatus::Closed => "Closed",
     }
 }
 
@@ -227,6 +228,7 @@ fn queue_order(status: ApplicationStatus) -> u8 {
         ApplicationStatus::Interview => 4,
         ApplicationStatus::PriorActive => 5,
         ApplicationStatus::Declined => 6,
+        ApplicationStatus::Closed => 7,
     }
 }
 
@@ -429,7 +431,7 @@ mod tests {
             "totals": {
                 "all": 0, "submitted": 0, "submittedCampaign": 0, "submittedToday": submitted_today,
                 "interviews": 0, "readyToSubmit": 0, "actionNeeded": 0, "alreadyAppliedPrior": 0,
-                "queued": 0, "declined": 0, "uniqueCompaniesTotal": 0, "uniqueCompaniesSubmitted": 0,
+                "queued": 0, "declined": 0, "closed": 0, "uniqueCompaniesTotal": 0, "uniqueCompaniesSubmitted": 0,
                 "dailyGoal": 100, "todayDate": "2026-12-17"
             },
             "byKind": {"fullTimeTotal":0,"fullTimeSubmitted":0,"contractB2bTotal":0,"contractB2bSubmitted":0},
@@ -600,7 +602,9 @@ mod tests {
             &stats(
                 0,
                 &[
+                    ("closed", 3),
                     ("submitted", 40),
+                    ("declined", 2),
                     ("queued", 9),
                     ("action_needed", 4),
                     ("bogus", 1),
@@ -616,8 +620,11 @@ mod tests {
                 (ApplicationStatus::ActionNeeded, 4),
                 (ApplicationStatus::Queued, 9),
                 (ApplicationStatus::Submitted, 40),
+                (ApplicationStatus::Declined, 2),
+                (ApplicationStatus::Closed, 3),
             ]
         );
+        assert_eq!(status_label(ApplicationStatus::Closed), "Closed");
     }
 
     #[test]

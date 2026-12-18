@@ -225,7 +225,7 @@ mod tests {
             EmailEvent::SubmissionReceipt { .. }
         ));
 
-        // Workday requisition closure -> reconciles once, ignores duplicate re-ingestion
+        // Workday requisition closure -> `closed`, reconciles once, ignores duplicate re-ingestion
         let wd_closed = RawInboundMessage {
             message_id: "msg-wd-close-1".to_owned(),
             from_address: synthetic_addr("workday-noreply", "example.com"),
@@ -243,7 +243,7 @@ mod tests {
         assert!(matches!(
             first,
             ReconcileOutcome::Reconciled {
-                updated_status: Some(ApplicationStatus::Declined),
+                updated_status: Some(ApplicationStatus::Closed),
                 preserved_applied_date: Some(ref d),
                 ..
             } if d == "2026-12-13"

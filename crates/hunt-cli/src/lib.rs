@@ -1262,14 +1262,15 @@ pub fn execute_with_transport(
             );
             let _ = writeln!(
                 out,
-                "Statuses: interview={} submitted={} ready_to_submit={} action_needed={} already_applied_prior={} queued={} declined={}",
+                "Statuses: interview={} submitted={} ready_to_submit={} action_needed={} already_applied_prior={} queued={} declined={} closed={}",
                 stats.totals.interviews,
                 stats.totals.submitted.saturating_sub(stats.totals.interviews),
                 stats.totals.ready_to_submit,
                 stats.totals.action_needed,
                 stats.totals.already_applied_prior,
                 stats.totals.queued,
-                stats.totals.declined
+                stats.totals.declined,
+                stats.totals.closed
             );
             let _ = writeln!(out, "Tracks:");
             for track in &stats.by_track {

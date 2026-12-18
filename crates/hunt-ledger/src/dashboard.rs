@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use hunt_domain::ApplicationStatus;
 use serde::Serialize;
 
 use crate::tracker_io::{DateCount, KindSplitStats, PipelineStats, TotalsStats, TrackCount};
@@ -58,21 +59,25 @@ pub struct StatusCounts {
     pub already_applied_prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
 }
 
 impl From<PipelineStats> for DashboardStats {
     fn from(stats: PipelineStats) -> Self {
         let mut status_counts = StatusCounts::default();
         for entry in &stats.by_status {
-            let slot = match entry.status.as_str() {
-                "interview" => &mut status_counts.interview,
-                "submitted" => &mut status_counts.submitted,
-                "ready_to_submit" => &mut status_counts.ready_to_submit,
-                "action_needed" => &mut status_counts.action_needed,
-                "already_applied_prior" => &mut status_counts.already_applied_prior,
-                "queued" => &mut status_counts.queued,
-                "declined" => &mut status_counts.declined,
-                _ => continue,
+            let Ok(status) = ApplicationStatus::parse_tracker_str(&entry.status) else {
+                continue;
+            };
+            let slot = match status {
+                ApplicationStatus::Interview => &mut status_counts.interview,
+                ApplicationStatus::Submitted => &mut status_counts.submitted,
+                ApplicationStatus::ReadyToSubmit => &mut status_counts.ready_to_submit,
+                ApplicationStatus::ActionNeeded => &mut status_counts.action_needed,
+                ApplicationStatus::PriorActive => &mut status_counts.already_applied_prior,
+                ApplicationStatus::Queued => &mut status_counts.queued,
+                ApplicationStatus::Declined => &mut status_counts.declined,
+                ApplicationStatus::Closed => &mut status_counts.closed,
             };
             *slot = entry.count;
         }

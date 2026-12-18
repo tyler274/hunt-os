@@ -916,6 +916,7 @@
     "byTrack": [
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -927,6 +928,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 1,
         "interviews": 0,
         "prior": 0,
@@ -938,6 +940,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -949,6 +952,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -960,6 +964,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -971,6 +976,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -982,6 +988,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -993,6 +1000,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1006,6 +1014,7 @@
     "statusCounts": {
       "action_needed": 0,
       "already_applied_prior": 0,
+      "closed": 0,
       "declined": 1,
       "interview": 2,
       "queued": 2,
@@ -1016,6 +1025,7 @@
       "actionNeeded": 0,
       "all": 18,
       "alreadyAppliedPrior": 0,
+      "closed": 0,
       "dailyGoal": 10,
       "declined": 1,
       "interviews": 2,
@@ -1603,6 +1613,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Greenhouse",
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1616,6 +1627,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Ashby",
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -1629,6 +1641,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Custom",
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1642,6 +1655,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Lever",
+        "closed": 0,
         "declined": 1,
         "interviews": 0,
         "prior": 0,
@@ -1655,6 +1669,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Workday",
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -1668,6 +1683,7 @@
         "actionNeeded": 0,
         "agentAuto": 0,
         "ats": "Amazon",
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1681,6 +1697,7 @@
     "byCompany": [
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Nimbus Cloud",
         "declined": 0,
         "interviews": 0,
@@ -1692,6 +1709,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Aegis Systems",
         "declined": 0,
         "interviews": 0,
@@ -1703,6 +1721,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Apex Quant Labs",
         "declined": 0,
         "interviews": 0,
@@ -1714,6 +1733,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Cinder Storage",
         "declined": 0,
         "interviews": 0,
@@ -1725,6 +1745,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Cobalt Runtime",
         "declined": 0,
         "interviews": 0,
@@ -1736,6 +1757,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Helios Silicon",
         "declined": 0,
         "interviews": 1,
@@ -1747,6 +1769,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Kestrel AI",
         "declined": 0,
         "interviews": 0,
@@ -1758,6 +1781,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Solstice ML",
         "declined": 0,
         "interviews": 0,
@@ -1769,6 +1793,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Stratos FPGA",
         "declined": 0,
         "interviews": 0,
@@ -1780,6 +1805,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Vanguard Compute",
         "declined": 0,
         "interviews": 0,
@@ -1791,6 +1817,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Veritas Genomics",
         "declined": 0,
         "interviews": 1,
@@ -1802,6 +1829,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Aurora Photonics",
         "declined": 0,
         "interviews": 0,
@@ -1813,6 +1841,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Civic Mesh",
         "declined": 0,
         "interviews": 0,
@@ -1824,6 +1853,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Forge Infra",
         "declined": 0,
         "interviews": 0,
@@ -1835,6 +1865,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Lumen Health",
         "declined": 0,
         "interviews": 0,
@@ -1846,6 +1877,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "company": "Meridian DB",
         "declined": 1,
         "interviews": 0,
@@ -1950,11 +1982,16 @@
       {
         "count": 1,
         "status": "declined"
+      },
+      {
+        "count": 0,
+        "status": "closed"
       }
     ],
     "byTrack": [
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1966,6 +2003,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 1,
         "interviews": 0,
         "prior": 0,
@@ -1977,6 +2015,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -1988,6 +2027,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -1999,6 +2039,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -2010,6 +2051,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -2021,6 +2063,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 1,
         "prior": 0,
@@ -2032,6 +2075,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -2045,6 +2089,7 @@
     "byWave": [
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 1,
         "interviews": 2,
         "prior": 0,
@@ -2056,6 +2101,7 @@
       },
       {
         "actionNeeded": 0,
+        "closed": 0,
         "declined": 0,
         "interviews": 0,
         "prior": 0,
@@ -2072,6 +2118,7 @@
       "actionNeeded": 0,
       "all": 18,
       "alreadyAppliedPrior": 0,
+      "closed": 0,
       "dailyGoal": 10,
       "declined": 1,
       "interviews": 2,

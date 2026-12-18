@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use hunt_ats::{verify_one_page_resume, ResumeArtifactReport, ResumeGateError};
-use hunt_domain::{CompanyPolicy, OpportunityId, PolicyViolation};
+use hunt_domain::{ApplicationStatus, CompanyPolicy, OpportunityId, PolicyViolation};
 use hunt_store::{validate_public_record, LedgerRecord, PiiViolation};
 use serde_json::{json, Value};
 
@@ -125,7 +125,10 @@ fn canonical_tool_specs() -> Vec<McpToolSpec> {
                 "type": "object",
                 "properties": {
                     "company_slug": { "type": "string" },
-                    "status": { "type": "string" },
+                    "status": {
+                        "type": "string",
+                        "enum": ApplicationStatus::ALL.map(ApplicationStatus::as_tracker_str)
+                    },
                     "limit": { "type": "integer", "minimum": 1 }
                 },
                 "additionalProperties": false

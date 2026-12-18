@@ -31,6 +31,11 @@ pub enum DomainError {
     InvalidReplyApprovalTransition { state: &'static str },
     #[error("timestamp must not be empty")]
     EmptyTimestamp,
+    #[error("cannot move an application from {from} to {to}")]
+    InvalidStatusTransition {
+        from: &'static str,
+        to: &'static str,
+    },
 }
 
 fn is_valid_slug_char(ch: char) -> bool {

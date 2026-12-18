@@ -196,6 +196,7 @@ pub struct TotalsStats {
     pub already_applied_prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
     pub unique_companies_total: usize,
     pub unique_companies_submitted: usize,
     pub daily_goal: u16,
@@ -230,6 +231,7 @@ pub struct CompanyCount {
     pub prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
     pub total: usize,
 }
 
@@ -244,6 +246,7 @@ pub struct TrackCount {
     pub prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
     pub total: usize,
 }
 
@@ -260,6 +263,7 @@ pub struct AtsCount {
     pub prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
     pub total: usize,
 }
 
@@ -290,6 +294,7 @@ pub struct WaveCount {
     pub prior: usize,
     pub queued: usize,
     pub declined: usize,
+    pub closed: usize,
     pub total: usize,
 }
 
@@ -373,6 +378,7 @@ pub fn compute_pipeline_stats(
                 prior: 0,
                 queued: 0,
                 declined: 0,
+                closed: 0,
                 total: 0,
             });
         comp.total += 1;
@@ -385,6 +391,7 @@ pub fn compute_pipeline_stats(
             &mut comp.prior,
             &mut comp.queued,
             &mut comp.declined,
+            &mut comp.closed,
         );
 
         // byTrack
@@ -400,6 +407,7 @@ pub fn compute_pipeline_stats(
                 prior: 0,
                 queued: 0,
                 declined: 0,
+                closed: 0,
                 total: 0,
             });
         trk.total += 1;
@@ -412,6 +420,7 @@ pub fn compute_pipeline_stats(
             &mut trk.prior,
             &mut trk.queued,
             &mut trk.declined,
+            &mut trk.closed,
         );
 
         // byAts
@@ -427,6 +436,7 @@ pub fn compute_pipeline_stats(
             prior: 0,
             queued: 0,
             declined: 0,
+            closed: 0,
             total: 0,
         });
         ats.total += 1;
@@ -439,6 +449,7 @@ pub fn compute_pipeline_stats(
             &mut ats.prior,
             &mut ats.queued,
             &mut ats.declined,
+            &mut ats.closed,
         );
         if matches!(
             app.status,
@@ -482,6 +493,7 @@ pub fn compute_pipeline_stats(
                 prior: 0,
                 queued: 0,
                 declined: 0,
+                closed: 0,
                 total: 0,
             });
         wave.total += 1;
@@ -494,6 +506,7 @@ pub fn compute_pipeline_stats(
             &mut wave.prior,
             &mut wave.queued,
             &mut wave.declined,
+            &mut wave.closed,
         );
     }
 
@@ -571,16 +584,7 @@ pub fn compute_pipeline_stats(
             })
     });
 
-    let canonical_statuses = [
-        ApplicationStatus::Interview,
-        ApplicationStatus::Submitted,
-        ApplicationStatus::ReadyToSubmit,
-        ApplicationStatus::ActionNeeded,
-        ApplicationStatus::PriorActive,
-        ApplicationStatus::Queued,
-        ApplicationStatus::Declined,
-    ];
-    let by_status = canonical_statuses
+    let by_status = ApplicationStatus::ALL
         .into_iter()
         .map(|st| StatusCount {
             status: st.as_tracker_str().to_owned(),
@@ -611,6 +615,7 @@ pub fn compute_pipeline_stats(
             declined: *status_counts
                 .get(&ApplicationStatus::Declined)
                 .unwrap_or(&0),
+            closed: *status_counts.get(&ApplicationStatus::Closed).unwrap_or(&0),
             unique_companies_total: companies_all.len(),
             unique_companies_submitted: companies_submitted.len(),
             daily_goal,
@@ -637,6 +642,7 @@ fn tally_status(
     prior: &mut usize,
     queued: &mut usize,
     declined: &mut usize,
+    closed: &mut usize,
 ) {
     match status {
         ApplicationStatus::Interview => {
@@ -649,5 +655,6 @@ fn tally_status(
         ApplicationStatus::PriorActive => *prior += 1,
         ApplicationStatus::Queued => *queued += 1,
         ApplicationStatus::Declined => *declined += 1,
+        ApplicationStatus::Closed => *closed += 1,
     }
 }

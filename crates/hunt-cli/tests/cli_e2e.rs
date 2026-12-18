@@ -47,6 +47,126 @@ fn hunt_bin() -> Command {
 }
 
 #[test]
+fn hunt_cli_imports_closed_rows_and_counts_them_apart_from_declines() {
+    let tmp = TempDirGuard::new("hunt-cli-closed");
+    let db_path = tmp.path.join("hunt.db");
+    let input_json = tmp.path.join("applications.json");
+    let row = |id: &str, status: &str, submitted_via: &str| {
+        serde_json::json!({
+            "id": id,
+            "company": "Yacht Club Games",
+            "role": "Gameplay Programmer",
+            "reqId": id,
+            "ats": "Ashby",
+            "track": "Rust & Systems",
+            "location": "Remote",
+            "remoteEligible": true,
+            "compensation": "",
+            "resume": "resume.pdf",
+            "url": format!("https://example.org/jobs/{id}"),
+            "wave": "Wave 1",
+            "status": status,
+            "appliedDate": "2026-12-17",
+            "submittedVia": submitted_via,
+            "notes": "This position has been filled"
+        })
+    };
+    let fixture = serde_json::json!({
+        "schemaVersion": 1,
+        "updatedAt": "2026-12-17T23:59:00Z",
+        "dailyGoal": 100,
+        "campaignName": "Closed Status",
+        "applications": [
+            row("ycg-closed-before-submit", "closed", "pending"),
+            row("ycg-closed-after-submit", "closed", "user_submitted"),
+            row("ycg-declined", "declined", "user_submitted"),
+        ]
+    });
+    fs::write(&input_json, fixture.to_string()).expect("write fixture json");
+
+    let import_out = hunt_bin()
+        .arg("import")
+        .arg(&input_json)
+        .arg("--db")
+        .arg(&db_path)
+        .output()
+        .expect("run hunt import");
+    assert!(
+        import_out.status.success(),
+        "import failed: {}",
+        String::from_utf8_lossy(&import_out.stderr)
+    );
+
+    let store = SqliteStore::open(&db_path).expect("open db");
+    let closed = store
+        .get_opportunity(&OpportunityId::parse("ycg-closed-before-submit").expect("valid id"))
+        .expect("closed row imported");
+    assert_eq!(closed.status, ApplicationStatus::Closed);
+    drop(store);
+
+    let stats_out = hunt_bin()
+        .args(["stats", "--today", "2026-12-17", "--db"])
+        .arg(&db_path)
+        .output()
+        .expect("run hunt stats");
+    let stats_stdout = String::from_utf8_lossy(&stats_out.stdout);
+    assert!(stats_out.status.success(), "stdout: {stats_stdout}");
+    assert!(
+        stats_stdout.contains("declined=1 closed=2"),
+        "stdout: {stats_stdout}"
+    );
+    // The posting that closed before submission never counts as submitted.
+    assert!(
+        stats_stdout.contains("Campaign Progress: submitted=2 active_submitted=0"),
+        "stdout: {stats_stdout}"
+    );
+
+    // The live JSON API loads `closed` rows instead of failing the whole ledger.
+    let handle = start_local_server(LocalServerConfig::new(db_path.clone(), None, 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    let (s_apps, b_apps) = tcp_http_request(
+        addr,
+        "GET /api/applications HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_apps, 200, "body: {b_apps}");
+    let apps: serde_json::Value = serde_json::from_str(&b_apps).expect("apps json");
+    let statuses: BTreeMap<String, String> = apps["applications"]
+        .as_array()
+        .expect("applications array")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().expect("id").to_owned(),
+                row["status"].as_str().expect("status").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(statuses["ycg-closed-before-submit"], "closed");
+    assert_eq!(statuses["ycg-closed-after-submit"], "closed");
+    assert_eq!(statuses["ycg-declined"], "declined");
+
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200, "body: {b_stats}");
+    let stats: serde_json::Value = serde_json::from_str(&b_stats).expect("stats json");
+    assert_eq!(stats["totals"]["all"], serde_json::json!(3));
+    assert_eq!(stats["totals"]["closed"], serde_json::json!(2));
+    assert_eq!(stats["totals"]["declined"], serde_json::json!(1));
+    // The declined and closed-after-submission rows were campaign submissions today;
+    // the posting that closed before submission was not.
+    assert_eq!(stats["totals"]["submittedToday"], serde_json::json!(2));
+    let closed_bucket = stats["byStatus"]
+        .as_array()
+        .expect("byStatus array")
+        .iter()
+        .find(|row| row["status"] == "closed")
+        .expect("closed status bucket");
+    assert_eq!(closed_bucket["count"], serde_json::json!(2));
+}
+
+#[test]
 fn hunt_cli_import_stats_contracts_policy_and_publish_end_to_end() {
     let tmp = TempDirGuard::new("hunt-cli-e2e");
     let db_path = tmp.path.join("hunt.db");

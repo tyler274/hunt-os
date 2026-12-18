@@ -36,6 +36,8 @@
   --c-queued-soft: rgba(100, 116, 139, 0.18);
   --c-declined: #f43f5e;
   --c-declined-soft: rgba(244, 63, 94, 0.16);
+  --c-closed: #94a3b8;
+  --c-closed-soft: rgba(148, 163, 184, 0.16);
   --c-b2b: #38e8ff;
   --c-b2b-soft: rgba(56, 232, 255, 0.16);
 
@@ -68,6 +70,7 @@
   --c-action: #ea580c;
   --c-prior: #4f46e5;
   --c-declined: #e11d48;
+  --c-closed: #64748b;
   --c-b2b: #0d9488;
 }
 
@@ -885,6 +888,7 @@ tbody tr:hover { background: var(--hover); }
 .status-queued { background: var(--c-queued-soft); color: var(--c-queued); }
 .status-offer { background: var(--c-cyan-soft); color: var(--c-cyan); border: 1px solid rgba(56, 232, 255, 0.45); }
 .status-declined { background: var(--c-declined-soft); color: var(--c-declined); }
+.status-closed { background: var(--c-closed-soft); color: var(--c-closed); }
 .status-withdrawn { background: var(--c-queued-soft); color: var(--muted); border: 1px solid var(--border); }
 
 .app-editor-panel {

@@ -783,7 +783,10 @@ impl McpServer {
             .store
             .get_opportunity(&opportunity_id)
             .map_err(|e| e.to_string())?;
-        opp.status = ApplicationStatus::Submitted;
+        opp.status = opp
+            .status
+            .transition_to(ApplicationStatus::Submitted)
+            .map_err(|e| e.to_string())?;
         opp.applied_date = Some(applied_date.to_owned());
         if let Some(via_raw) = args.get("submitted_via").and_then(Value::as_str) {
             opp.submitted_via = SubmittedVia::parse(via_raw).map_err(|e| e.to_string())?;
@@ -827,11 +830,13 @@ impl McpServer {
                 record.event.suggested_status(),
             ) {
                 if let Ok(mut opp) = self.store.get_opportunity(opp_id) {
-                    opp.status = next_status;
-                    self.store
-                        .upsert_opportunity(&opp)
-                        .map_err(|e| e.to_string())?;
-                    updated_status = Some(next_status.as_tracker_str());
+                    if opp.status.can_transition_to(next_status) {
+                        opp.status = next_status;
+                        self.store
+                            .upsert_opportunity(&opp)
+                            .map_err(|e| e.to_string())?;
+                        updated_status = Some(next_status.as_tracker_str());
+                    }
                 }
             }
         }

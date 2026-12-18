@@ -128,7 +128,13 @@ pub fn reconcile_inbound_message_with_config(
 
     if let Some(opp) = &matched_opp {
         preserved_applied_date = opp.applied_date.clone();
-        if let Some(next_status) = classified.event.suggested_status() {
+        // A signal the lifecycle forbids (a req-closed notice after an interview or rejection)
+        // is recorded as an event but leaves the opportunity's status unchanged.
+        if let Some(next_status) = classified
+            .event
+            .suggested_status()
+            .filter(|&next| opp.status.can_transition_to(next))
+        {
             let note = format!(
                 "Reconciled {} ({})",
                 classified.event.kind_str(),
