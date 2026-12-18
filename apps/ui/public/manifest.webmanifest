@@ -1,0 +1,20 @@
+{
+  "name": "HuntOS — Path of the Hunt",
+  "short_name": "HuntOS",
+  "description": "Local-first multi-ATS job search command center.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./assets/brand/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

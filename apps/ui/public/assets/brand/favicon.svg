@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="HuntOS Favicon">
+  <defs>
+    <linearGradient id="fgGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="50%" stop-color="#f5c451"/>
+      <stop offset="100%" stop-color="#d99b26"/>
+    </linearGradient>
+    <linearGradient id="fgPrism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38e8ff"/>
+      <stop offset="40%" stop-color="#818cf8"/>
+      <stop offset="72%" stop-color="#e879f9"/>
+      <stop offset="100%" stop-color="#f5c451"/>
+    </linearGradient>
+    <linearGradient id="fgCyan" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#7df9ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#070b14"/>
+  <rect x="3.5" y="3.5" width="57" height="57" rx="12.5" fill="none" stroke="url(#fgPrism)" stroke-opacity="0.45" stroke-width="1.5"/>
+  <path d="M 19 16 A 21 21 0 0 1 48 45" fill="none" stroke="url(#fgPrism)" stroke-width="3.2" stroke-linecap="round"/>
+  <polyline points="17,17 22,42 47,47" fill="none" stroke="#f5c451" stroke-opacity="0.85" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M 15 14 C 24 22 31 20 36 28 C 44 33 42 40 50 49 L 45 48 C 39 41 39 35 33 31 C 29 25 23 25 16 19 Z" fill="url(#fgGold)"/>
+  <line x1="17" y1="47" x2="46" y2="18" stroke="url(#fgCyan)" stroke-width="4.2" stroke-linecap="round"/>
+  <polygon points="51,13 38,17 44,20 47,26" fill="#7df9ff"/>
+</svg>

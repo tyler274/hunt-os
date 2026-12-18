@@ -7,7 +7,7 @@
 # Tiers:
 #   touched     (default) Format check, Clippy & tests for changed crates, Python & zero-PII checks.
 #   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), Python & zero-PII checks.
-#   full        Full workspace fmt, host + wasm32 Clippy, cargo test --workspace, WASM parity, Python & zero-PII checks.
+#   full        Full workspace fmt, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, Python & zero-PII checks.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -221,6 +221,7 @@ if [ "$tier" = "full" ]; then
   run_stage "clippy-wasm" run_wasm_clippy
   run_stage "cargo-test" cargo test --workspace
   run_stage "wasm-parity" run_wasm_parity
+  run_stage "leptos-ui" scripts/build-ui.sh
   exit "$overall_rc"
 fi
 

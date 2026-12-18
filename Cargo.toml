@@ -49,6 +49,9 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 wasm-bindgen = "=0.2.130"
+# Leptos CSR only: never enable `ssr` or `hydrate` (docs/leptos-m6-architecture.md).
+leptos = { version = "=0.8.23", default-features = false }
+web-sys = "0.3"
 libm = "0.2.16"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
@@ -79,3 +82,29 @@ debug = false
 [profile.release]
 strip = "symbols"
 lto = "thin"
+
+# Size-optimized browser bundle built by cargo-leptos (`lib-profile-release`).
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# cargo-leptos: CSR-only browser bundle for `apps/ui`, built with
+# `cargo leptos build --frontend-only --release`. The bin package is the `hunt`
+# CLI that serves the bundle (`hunt serve --ui-dir`); cargo-leptos requires one
+# but `--frontend-only` never builds it, and `hunt-ui` declares no server binary.
+[[workspace.metadata.leptos]]
+name = "hunt-ui"
+lib-package = "hunt-ui"
+bin-package = "hunt-cli"
+bin-target = "hunt"
+output-name = "hunt_ui"
+site-root = "target/hunt-ui-web"
+site-pkg-dir = "pkg"
+style-file = "apps/ui/static/styles.css"
+assets-dir = "apps/ui/public"
+lib-features = ["csr"]
+lib-default-features = false
+lib-profile-release = "wasm-release"

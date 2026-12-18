@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+pub mod app;
 pub mod charts;
 pub mod client;
+pub mod nav;
 
 use std::fmt::Write as _;
 
@@ -13,57 +16,13 @@ pub use charts::{
     TrackMetric,
 };
 pub use client::{UiClient, Wire};
+pub use nav::{DashboardView, DisplayMode, NavGroup, Theme};
 
-/// Active top-level navigation surface in the HuntOS UI shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DashboardView {
-    Overview,
-    Ledger,
-    ContractsB2B,
-    Threads,
-    InterviewPrep,
-    Agents,
-    ResumeGate,
-    EncryptedVault,
-}
-
-impl DashboardView {
-    pub const ALL: [Self; 8] = [
-        Self::Overview,
-        Self::Ledger,
-        Self::ContractsB2B,
-        Self::Threads,
-        Self::InterviewPrep,
-        Self::Agents,
-        Self::ResumeGate,
-        Self::EncryptedVault,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Ledger => "Ledger",
-            Self::ContractsB2B => "B2B Contracts",
-            Self::Threads => "Recruiter Threads",
-            Self::InterviewPrep => "Interview Prep",
-            Self::Agents => "Agents",
-            Self::ResumeGate => "Resume Gate",
-            Self::EncryptedVault => "Encrypted Vault",
-        }
-    }
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::Overview => "overview",
-            Self::Ledger => "ledger",
-            Self::ContractsB2B => "contracts-b2b",
-            Self::Threads => "threads",
-            Self::InterviewPrep => "interview-prep",
-            Self::Agents => "agents",
-            Self::ResumeGate => "resume-gate",
-            Self::EncryptedVault => "encrypted-vault",
-        }
-    }
+/// Browser entry point: cargo-leptos loads the bundle and wasm-bindgen runs this once.
+#[cfg(all(target_arch = "wasm32", feature = "csr"))]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    app::mount();
 }
 
 /// Client-side state for the optional WebCrypto AES-256-GCM encrypted sync vault.
@@ -318,7 +277,7 @@ mod tests {
             assert!(!view.slug().is_empty());
         }
 
-        shell.select_view(DashboardView::ContractsB2B);
+        shell.select_view(DashboardView::Contracts);
         shell.filter_status(Some(ApplicationStatus::Interview));
         shell.filter_track(Some(RoleTrack::B2bConsulting));
         shell.filter_ats(Some(AtsPlatform::Ashby));
@@ -348,7 +307,7 @@ mod tests {
     #[test]
     fn charts_and_dashboard_html_escape_untrusted_input_and_render_deterministically() {
         let mut shell = UiShellState::new(100);
-        shell.select_view(DashboardView::EncryptedVault);
+        shell.select_view(DashboardView::Vault);
         shell.set_search_query("<img src=x onerror='pwn'>");
 
         let snap = sample_snapshot();
@@ -361,7 +320,7 @@ mod tests {
         assert!(!html1.contains("<img src=x"));
         assert!(html1.contains("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"));
         assert!(html1.contains("&lt;img src=x onerror=&#39;pwn&#39;&gt;"));
-        assert!(html1.contains(r#"data-active-view="encrypted-vault""#));
+        assert!(html1.contains(r#"data-active-view="vault""#));
         assert!(html1.contains("Goal: 100/day"));
         assert!(html1.contains("GPU &amp; Silicon"));
         assert!(html1.contains("Workday"));

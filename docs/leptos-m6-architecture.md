@@ -38,6 +38,30 @@ The CSR shell build pins these versions; `wasm-bindgen` and the CLI must always 
 | `wasm-bindgen` / `wasm-bindgen-cli` | `=0.2.130` | `Cargo.toml` and `flake.nix` (must match) |
 | Rust toolchain | `rust-toolchain.toml` | shared by Nix, CI and local builds |
 
+## Building and serving
+
+`scripts/build-ui.sh` (inside `nix develop`) runs
+`cargo leptos build --frontend-only --release -p hunt-ui` with the `wasm-release` profile and
+writes one static directory, `target/hunt-ui-dist/`:
+
+```text
+index.html            strict CSP <meta>, no inline script or style
+boot.js               external ES module that instantiates the wasm bundle
+pkg/hunt_ui.js        wasm-bindgen glue
+pkg/hunt_ui.wasm      the Leptos application
+pkg/hunt_ui.css       apps/ui/static/styles.css
+assets/brand/...      logo and hero image
+```
+
+The script then runs `scripts/check-ui-csp.sh`, which fails when `script-src` or `style-src`
+allows `'unsafe-inline'` or `'unsafe-eval'`, or when `index.html` carries an inline script body,
+a `<style>` block, a `style=` attribute or an `on*=` handler, and prints the raw and gzipped wasm
+size. `scripts/dev-check.sh --tier full` and the CI `wasm-bundle` job both run it.
+
+Serve the build with `hunt serve --ui-dir target/hunt-ui-dist`. Views are addressed by the same
+`#tab=<slug>` fragments as the static dashboard, and theme, display mode and sidebar state persist
+under the same `localStorage` keys.
+
 ## Crate layout
 
 ```text

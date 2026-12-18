@@ -374,6 +374,9 @@ jobs:
           git diff --exit-code -- apps/ui/static/assets/wasm \
             || { echo "::error::apps/ui/static/assets/wasm is stale; run nix develop --command scripts/build-wasm.sh"; exit 1; }
 
+      - name: Build the Leptos CSR dashboard under the strict CSP gate
+        run: nix develop --command scripts/build-ui.sh
+
       - name: Native/WASM parity on the demo ledger fixture
         run: |
           nix develop --command cargo test -p hunt-ledger --test parity
