@@ -2,6 +2,7 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod app;
+pub mod apply;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 pub mod charts;
