@@ -222,6 +222,33 @@ async fn dispatch(
                 title: board_title(tx).await?,
             });
         }
+        BoardCommand::SetState {
+            agent: id,
+            state,
+            parked_on,
+        } => {
+            let Some(row) = agent::Entity::find_by_id(id.as_str()).one(tx).await? else {
+                return Err(BoardError::UnknownAgent.into());
+            };
+            if AgentState::parse(&row.state).is_ok_and(AgentState::is_terminal) {
+                return Err(BoardError::Killed.into());
+            }
+            if state.is_terminal() {
+                return Err(BoardError::Invalid("state").into());
+            }
+            let mut update: agent::ActiveModel = row.into();
+            update.state = Set(state.as_str().to_owned());
+            update.parked_on = Set(parked_on.map(Seq::get));
+            update.last_seen = Set(now);
+            update.update(tx).await?;
+            let (agents, claims) = snapshot(tx, now).await?;
+            return Ok(BoardReply::Joined {
+                agents,
+                claims,
+                head: board_head(tx).await?,
+                title: board_title(tx).await?,
+            });
+        }
         BoardCommand::SetTitle { title } => {
             meta::Entity::insert(meta::ActiveModel {
                 key: Set(TITLE_KEY.to_owned()),
@@ -632,6 +659,7 @@ async fn dispatch(
             }
         }
         BoardCommand::Join { .. }
+        | BoardCommand::SetState { .. }
         | BoardCommand::SetTitle { .. }
         | BoardCommand::SetModel { .. }
         | BoardCommand::Kill { .. }

@@ -10,12 +10,19 @@ pub(super) fn parse(args: &[String]) -> Result<Command, CliError> {
     match agent_board_cli::parse(args).map_err(|e| match e {
         agent_board_cli::CliError::InvalidArgs(message) => CliError::InvalidArgs(message),
         agent_board_cli::CliError::Board(error) => CliError::Board(error),
+        agent_board_cli::CliError::Store(error) => CliError::BoardStore(error),
     })? {
         Action::Help => Ok(Command::Help),
         Action::Board { db_path, command } => Ok(Command::Board {
             db_path: board_db_path(db_path),
             command,
         }),
+        Action::Batch { .. }
+        | Action::Wait { .. }
+        | Action::Spawn { .. }
+        | Action::KillWorktree { .. } => Err(CliError::InvalidArgs(
+            "wait, batch, spawn, and worktree kill run through agent-board, not hunt board".into(),
+        )),
     }
 }
 

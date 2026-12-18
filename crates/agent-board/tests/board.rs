@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use agent_board::{
     AgentId, AgentState, ArtifactKind, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
     BoardMessage, BoardReply, GroupId, GroupStatus, MessageKind, ResourceKey, Seq, StallKind,
-    TaskId, TaskPriority, TaskStatus, Topic,
+    TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -35,6 +35,63 @@ fn id(name: &str) -> AgentId {
 
 fn join(store: &BoardStore, name: &str) {
     join_as(store, name, AgentState::Active, 100);
+}
+
+#[test]
+fn set_state_parks_without_rewriting_the_roster_row() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    store
+        .apply(
+            BoardCommand::Join {
+                agent: id("worker"),
+                harness: "claude".into(),
+                role: "review".into(),
+                state: AgentState::Active,
+                model: Some("opus".into()),
+                workspace_mode: Some(WorkspaceMode::Branch),
+                workspace_path: Some("/tmp/wt".into()),
+                spawned_by: None,
+                fork_from: None,
+                parked_on: None,
+            },
+            10,
+        )
+        .unwrap();
+    let BoardReply::Joined { agents, .. } = store
+        .apply(
+            BoardCommand::SetState {
+                agent: id("worker"),
+                state: AgentState::Waiting,
+                parked_on: Some(Seq::try_from(4).unwrap()),
+            },
+            11,
+        )
+        .unwrap()
+    else {
+        panic!("expected joined")
+    };
+    let agent = agents
+        .iter()
+        .find(|a| a.agent.as_str() == "worker")
+        .unwrap();
+    assert_eq!(agent.state, AgentState::Waiting);
+    assert_eq!(agent.harness, "claude");
+    assert_eq!(agent.role, "review");
+    assert_eq!(agent.model.as_deref(), Some("opus"));
+    assert_eq!(agent.workspace_mode, WorkspaceMode::Branch);
+    assert_eq!(agent.parked_on.map(Seq::get), Some(4));
+    assert!(matches!(
+        store.apply(
+            BoardCommand::SetState {
+                agent: id("missing"),
+                state: AgentState::Waiting,
+                parked_on: None,
+            },
+            12,
+        ),
+        Err(StoreError::Board(BoardError::UnknownAgent))
+    ));
 }
 
 fn join_as(store: &BoardStore, name: &str, state: AgentState, now: i64) {
@@ -820,7 +877,7 @@ fn kill_and_set_model_require_the_owner_or_coordinator() {
                 role: "worker".into(),
                 state: AgentState::Active,
                 model: Some("fast".into()),
-                workspace_mode: Some(agent_board::WorkspaceMode::Branch),
+                workspace_mode: Some(WorkspaceMode::Branch),
                 workspace_path: Some("/work/helper".into()),
                 spawned_by: Some(id("lead")),
                 fork_from: None,
@@ -852,10 +909,7 @@ fn kill_and_set_model_require_the_owner_or_coordinator() {
         )
         .unwrap();
     assert_eq!(agents(&store, 102)[0].model.as_deref(), Some("careful"));
-    assert_eq!(
-        agents(&store, 102)[0].workspace_mode,
-        agent_board::WorkspaceMode::Branch
-    );
+    assert_eq!(agents(&store, 102)[0].workspace_mode, WorkspaceMode::Branch);
     store
         .apply(
             BoardCommand::Kill {

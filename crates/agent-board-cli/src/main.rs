@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use agent_board::{BoardReply, BoardStore};
-use agent_board_cli::{parse, Action};
+use agent_board_cli::{parse, runtime, wait, Action};
 use std::{
     env,
     error::Error,
@@ -12,18 +12,29 @@ use std::{
 
 const HELP: &str = "agent-board init [--no-add]  Set up the current Cargo package
 agent-board join --agent ID --harness NAME --role ROLE [--state active|waiting]
-agent-board brief --agent ID --worker ID --role ROLE --body TEXT
+agent-board brief --agent ID (--worker ID | --tasks ID,ID | --worker NAME --n K) --role ROLE --body TEXT
 agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY]
-agent-board read --agent ID [--topic NAME | --ack-through SEQ] [--limit N]
+agent-board read --agent ID [--topic NAME | --ack-through SEQ | --since SEQ | --seqs SEQ,SEQ] [--mentions-only] [--limit N]
+agent-board wait --agent ID --since SEQ [--mentions-only | --all] [--timeout-secs N]
 agent-board claim --agent ID --resource KEY ... [--ttl-secs N] [--note TEXT]
 agent-board release --agent ID --resource KEY ...
 agent-board reap --agent ID --resource KEY ...
+agent-board title --title TEXT
+agent-board model --authority ID --target ID --model NAME
+agent-board kill --authority ID --target ID
+agent-board roster
+agent-board monitor [--silence-secs N] [--mention-secs N]
+agent-board task --op create|claim|update|list|dag ...
+agent-board overview --op set-goal|upsert-group|add-artifact|show ...
+agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch]
+agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base REV] [--force]
 agent-board status
 agent-board graph
 agent-board export
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
-Denied claims return exit code 2. Other errors return 1.";
+Denied claims return exit code 2. Other errors return 1.
+spawn prints a harness command and does not start one. worktree kill refuses a dirty or unmerged worktree unless --force.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -111,6 +122,26 @@ fn locate() -> Result<PathBuf> {
     Err("no board found; run agent-board init or pass --board-db PATH".into())
 }
 
+fn resolve(db_path: Option<PathBuf>) -> Result<PathBuf> {
+    match db_path {
+        Some(path) => Ok(path),
+        None => locate(),
+    }
+}
+
+fn execute(path: &Path, command: agent_board::BoardCommand) -> Result<BoardReply> {
+    Ok(BoardStore::open(path)?.execute(command)?)
+}
+
+fn finish(reply: BoardReply) -> Result<ExitCode> {
+    println!("{}", serde_json::to_string(&reply)?);
+    if matches!(reply, BoardReply::ClaimDenied { .. }) {
+        Ok(ExitCode::from(2))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
 fn run() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -125,15 +156,43 @@ fn run() -> Result<ExitCode> {
         _ => match parse(&args)? {
             Action::Help => println!("{HELP}"),
             Action::Board { db_path, command } => {
-                let path = match db_path {
-                    Some(path) => path,
-                    None => locate()?,
-                };
-                let reply = BoardStore::open(path)?.execute(*command)?;
-                println!("{}", serde_json::to_string(&reply)?);
-                if matches!(reply, BoardReply::ClaimDenied { .. }) {
-                    return Ok(ExitCode::from(2));
+                return finish(execute(&resolve(db_path)?, *command)?);
+            }
+            Action::Batch { db_path, commands } => {
+                let path = resolve(db_path)?;
+                let mut replies = Vec::with_capacity(commands.len());
+                for command in commands {
+                    replies.push(execute(&path, command)?);
                 }
+                println!("{}", serde_json::to_string(&replies)?);
+            }
+            Action::Wait { db_path, request } => {
+                let result = wait::wait(&resolve(db_path)?, &request)?;
+                println!("{}", serde_json::to_string(&result.reply)?);
+            }
+            Action::Spawn { request } => {
+                let plan = runtime::plan_spawn(&request)?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "workspace": request.mode.as_str(),
+                        "path": plan.workspace.path,
+                        "branch": plan.workspace.branch,
+                        "program": plan.launch.program,
+                        "args": plan.launch.args,
+                        "env": plan.launch.env,
+                    })
+                );
+            }
+            Action::KillWorktree {
+                repo,
+                worktree,
+                branch,
+                base,
+                force,
+            } => {
+                runtime::kill_worktree(&repo, &worktree, &branch, &base, force)?;
+                println!("{{\"removed\":true}}");
             }
         },
     }
