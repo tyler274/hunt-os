@@ -8,6 +8,7 @@ use leptos::ev;
 use leptos::prelude::*;
 
 use crate::nav::{storage_keys, DashboardView, DisplayMode, NavGroup, Theme};
+use crate::views::swarm::SwarmView;
 use crate::views::today::TodayView;
 
 /// Mounts the dashboard into `<body>`. Called once by the wasm start function.
@@ -410,6 +411,7 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <TodayView active=active/> }.into_any()
                     }
+                    DashboardView::Swarm => view! { <SwarmView/> }.into_any(),
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
                     }

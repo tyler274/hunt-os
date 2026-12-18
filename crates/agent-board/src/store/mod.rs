@@ -195,6 +195,30 @@ async fn dispatch(
                 edges: graph(tx).await?,
             });
         }
+        BoardCommand::Export => {
+            let (agents, claims) = snapshot(tx, now).await?;
+            let stale_claims = decode_claims(
+                claim::Entity::find()
+                    .filter(claim::Column::ExpiresAt.lte(now))
+                    .order_by_asc(claim::Column::Resource)
+                    .all(tx)
+                    .await?,
+            )?;
+            let messages = message::Entity::find()
+                .order_by_asc(message::Column::Seq)
+                .all(tx)
+                .await?
+                .into_iter()
+                .map(decode_message)
+                .collect::<Result<_, _>>()?;
+            return Ok(BoardReply::Export {
+                agents,
+                claims,
+                stale_claims,
+                messages,
+                edges: graph(tx).await?,
+            });
+        }
         BoardCommand::Post { from, .. } => from,
         BoardCommand::Brief { agent, .. }
         | BoardCommand::Read { agent, .. }
@@ -327,9 +351,10 @@ async fn dispatch(
                 claims: decode_claims(expired)?,
             }
         }
-        BoardCommand::Join { .. } | BoardCommand::Status | BoardCommand::Graph => {
-            unreachable!()
-        }
+        BoardCommand::Join { .. }
+        | BoardCommand::Status
+        | BoardCommand::Graph
+        | BoardCommand::Export => unreachable!(),
     };
     update.update(tx).await?;
     Ok(reply)

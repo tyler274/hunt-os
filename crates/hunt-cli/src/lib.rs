@@ -283,6 +283,7 @@ pub fn usage_text() -> &'static str {
   hunt board reap --agent ID --resource KEY [--resource KEY ...]
   hunt board status
   hunt board graph
+  hunt board export
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
   Board replies are JSON; a denied claim exits 2.
   hunt ashby-readiness --ledger <applications.json> [--db <db_path>] [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
