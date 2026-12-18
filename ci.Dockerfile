@@ -22,6 +22,7 @@ RUN apt-get update \
       clang \
       curl \
       git \
+      jq \
       libayatana-appindicator3-dev \
       libgtk-3-dev \
       librsvg2-dev \

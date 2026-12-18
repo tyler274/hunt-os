@@ -343,6 +343,9 @@ jobs:
       - name: Run CLI E2E and desktop IPC tests
         run: cargo test -p hunt-cli -p hunt-desktop
 
+      - name: Run the headless board swarm scenario (hunt CLI + hunt-mcp stdio)
+        run: scripts/board-swarm-scenario.sh
+
   wasm-bundle:
     name: Rust WASM bundle rebuild & native parity
     needs: [scope, fast-gates]
