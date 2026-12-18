@@ -7,7 +7,9 @@ boundary every view talks through.
 ## Decisions
 
 1. **CSR only.** `cargo-leptos` builds the `hunt-ui` crate into static assets (`index.html`,
-   one `.wasm`, one wasm-bindgen glue module, `styles.css`). There is no SSR or hydration server.
+   one `.wasm`, one wasm-bindgen glue module, `styles.css`). `apps/ui` enables only Leptos's `csr`
+   feature through `[package.metadata.leptos] lib-features`, enables no `ssr` or `hydrate` feature
+   and declares no server binary. There is no SSR or hydration server.
    `hunt serve --ui-dir <dir>` serves those assets unchanged, the Tauri webview loads the same
    directory, and GitHub Pages publishes the same build with a `data/` snapshot beside it.
 2. **Shared wire types live in `crates/hunt-api`.** Request bodies, response envelopes, query
@@ -82,7 +84,8 @@ than an empty dashboard.
 
 ## Route map
 
-All routes are served by `crates/hunt-cli/src/server.rs`. IPC commands are implemented by
+Each endpoint type is one `HuntClient` method: the view calls `client.call(&ListAnswers(filter))`
+and receives `AnswerListResponse`. All routes are served by `crates/hunt-cli/src/server.rs`. IPC commands are implemented by
 `apps/tauri/src-tauri/src/ipc.rs`.
 
 | Area | Endpoint types | HTTP | IPC | Snapshot |
