@@ -5,7 +5,7 @@
 #   scripts/dev-check.sh [--tier touched|pre-commit|full]
 #
 # Tiers:
-#   touched     (default) Format check, Clippy & tests for changed crates, static UI gate when apps/ui/static changed, Python & zero-PII checks.
+#   touched     (default) Format check, Clippy & tests for changed crates, static UI gate when apps/ui/static changed, board swarm scenario when a board client changed, Python & zero-PII checks.
 #   pre-commit  Staged format check, Clippy for staged crates (skips cargo test), static UI gate when apps/ui/static is staged, Python & zero-PII checks.
 #   full        Full workspace fmt, static UI gate, host + wasm32 Clippy, cargo test --workspace, WASM parity, Leptos UI build + CSP gate, board swarm scenario, Python & zero-PII checks.
 #
@@ -250,6 +250,10 @@ fi
 
 if grep -qE '^(apps/ui/static/|scripts/check-ui-static\.mjs$)' <<<"$changed_files"; then
   run_stage "ui-static" run_ui_static
+fi
+
+if [ "$tier" = "touched" ] && grep -qE '^(crates/(agent-board|agent-board-cli|hunt-mcp|hunt-cli)/|scripts/board-swarm-scenario\.sh$)' <<<"$changed_files"; then
+  run_stage "board-swarm" scripts/board-swarm-scenario.sh
 fi
 
 needs_workspace=0

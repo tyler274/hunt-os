@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Two clients share one board file: the hunt CLI and a fresh hunt-mcp process.
-# Neither client is an editor plugin. A denied claim exits 2 and must not take the key.
+# Two clients share one temporary board file: client A is the `hunt` CLI and
+# client B is `hunt-mcp --stdio`, driven by JSON-RPC lines from this script.
+# Neither client is an editor plugin. Every MCP call starts a fresh process.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
 if ! command -v jq >/dev/null 2>&1; then
-  echo "board-swarm-scenario: jq is required" >&2
+  echo "board-swarm-scenario: jq is required (run inside nix develop .#agent)" >&2
   exit 1
 fi
 
@@ -20,45 +21,67 @@ trap 'rm -rf "$work"' EXIT
 board="$work/board.db"
 ledger="$work/ledger.db"
 
+echo "board-swarm-scenario: board $board"
+echo "board-swarm-scenario: client A = hunt board (agent cli-a)"
+echo "board-swarm-scenario: client B = hunt-mcp --stdio (agent mcp-b)"
+
+fail() {
+  echo "board-swarm-scenario: $*" >&2
+  exit 1
+}
+
 board_cli() {
   "$hunt" board "$@" --board-db "$board"
 }
 
+# Prints the tool payload. Exits non-zero when the tool reports an error.
 mcp_call() {
   local id="$1" name="$2" arguments="$3"
   local request response
   request=$(jq -cn --argjson id "$id" --arg name "$name" --argjson arguments "$arguments" \
     '{jsonrpc:"2.0", id:$id, method:"tools/call", params:{name:$name, arguments:$arguments}}')
   response=$(printf '%s\n' "$request" | "$mcp" --stdio --db "$ledger" --board-db "$board")
-  jq -e --argjson id "$id" 'select(.id == $id) | .result | select(.isError == false) | .content[0].text | fromjson' <<<"$response"
+  jq -ce --argjson id "$id" 'select(.id == $id) | .result | select(.isError == false) | .content[0].text | fromjson' <<<"$response"
+}
+
+expect() {
+  local filter="$1" json="$2" label="$3"
+  jq -e "$filter" <<<"$json" >/dev/null || fail "$label: unexpected reply $json"
+  echo "board-swarm-scenario: ok - $label"
 }
 
 joined=$(board_cli join --agent cli-a --harness shell --role worker)
-jq -e '.status == "joined"' <<<"$joined" >/dev/null
+expect '.status == "joined"' "$joined" "A joined"
 held=$(board_cli claim --agent cli-a --resource apply:example --ttl-secs 60)
-jq -e '.status == "claimed" and (.claims | length) == 1' <<<"$held" >/dev/null
+expect '.status == "claimed" and (.claims | length) == 1' "$held" "A claimed apply:example"
 
-mcp_call 1 board_join '{"agent":"mcp-b","harness":"mcp","role":"worker"}' >/dev/null
-if board_cli claim --agent mcp-b --resource apply:example --ttl-secs 60 >/dev/null; then
-  echo "board-swarm-scenario: mcp-b took a held claim" >&2
-  exit 1
-fi
+joined=$(mcp_call 1 board_join '{"agent":"mcp-b","harness":"mcp","role":"worker"}')
+expect '.status == "joined"' "$joined" "B joined"
+denied=$(mcp_call 2 board_claim '{"agent":"mcp-b","resources":["apply:example"],"ttl_secs":60}')
+expect '.status == "claim_denied" and .held[0].agent == "cli-a"' "$denied" "B denied apply:example while A holds it"
 
 posted=$(board_cli post --from cli-a --topic work --to mcp-b --body '@mcp-b check apply:example')
 seq=$(jq -er '.seq' <<<"$posted")
-inbox=$(mcp_call 2 board_read '{"agent":"mcp-b"}')
-jq -e --argjson seq "$seq" '.messages[0].seq == $seq and (.messages[0].body | contains("@mcp-b"))' <<<"$inbox" >/dev/null
+inbox=$(mcp_call 3 board_read '{"agent":"mcp-b"}')
+expect "(.messages[0].seq == $seq) and (.messages[0].body | contains(\"@mcp-b\"))" "$inbox" "B read A's mention"
 reply=$(jq -cn --argjson seq "$seq" '{from:"mcp-b", topic:"work", to:"cli-a", kind:{reply:{to:$seq}}, body:"checked"}')
-mcp_call 3 board_post "$reply" >/dev/null
+replied=$(mcp_call 4 board_post "$reply")
+expect '.status == "posted"' "$replied" "B replied"
+answer=$(board_cli read --agent cli-a)
+expect "(.messages[0].kind.reply.to == $seq) and .messages[0].from == \"mcp-b\"" "$answer" "A read B's reply"
 
 released=$(board_cli release --agent cli-a --resource apply:example)
-jq -e '.status == "released" and .count == 1' <<<"$released" >/dev/null
-taken=$(mcp_call 4 board_claim '{"agent":"mcp-b","resources":["apply:example"],"ttl_secs":60}')
-jq -e '.status == "claimed"' <<<"$taken" >/dev/null
+expect '.status == "released" and .count == 1' "$released" "A released apply:example"
+taken=$(mcp_call 5 board_claim '{"agent":"mcp-b","resources":["apply:example"],"ttl_secs":60}')
+expect '.status == "claimed"' "$taken" "B claimed apply:example after A released"
 
-graph=$(mcp_call 5 board_graph '{}')
-jq -e '.status == "graph" and (.edges | length) == 1 and .edges[0].from == "cli-a" and .edges[0].to == "mcp-b" and .edges[0].count == 1' <<<"$graph" >/dev/null
-status=$(mcp_call 6 board_status '{}')
-jq -e '(.claims | length) == 1 and .claims[0].agent == "mcp-b" and .claims[0].resource == "apply:example"' <<<"$status" >/dev/null
+graph=$(mcp_call 6 board_graph '{}')
+expect '.status == "graph" and (.edges | length) == 1 and .edges[0].from == "cli-a" and .edges[0].to == "mcp-b" and .edges[0].count == 1' "$graph" "graph has cli-a -> mcp-b"
+cli_graph=$(board_cli graph)
+[ "$(jq -cS . <<<"$cli_graph")" = "$(jq -cS . <<<"$graph")" ] || fail "CLI graph $cli_graph differs from MCP graph $graph"
+echo "board-swarm-scenario: ok - CLI and MCP graph JSON match"
+status=$(mcp_call 7 board_status '{}')
+expect '(.claims | length) == 1 and .claims[0].agent == "mcp-b" and .claims[0].resource == "apply:example"' "$status" "B holds apply:example"
 
-echo "board-swarm-scenario: cli and mcp shared one board"
+echo "board-swarm-scenario: final status $status"
+echo "board-swarm-scenario: hunt and hunt-mcp shared one board"
