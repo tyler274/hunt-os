@@ -5,6 +5,7 @@
 //! opportunity search index. Each rule lives here once so the dashboard and the server cannot
 //! disagree.
 
+mod apply_queue;
 mod charts;
 mod dashboard;
 mod search;
@@ -15,6 +16,10 @@ use hunt_domain::{CalendarDate, DomainError, Opportunity};
 use hunt_search::{HybridIndex, SearchError, SearchPage, SearchQuery};
 use thiserror::Error;
 
+pub use apply_queue::{
+    ApplyQueueQuery, ApplyQueueView, BatchSuggestion, BlockedCandidate, GateVerdict,
+    GateVerdictError, Readiness, ReadyCandidate,
+};
 pub use charts::{
     BarSegment, DashboardCharts, FunnelStage, FunnelStageKind, KpiSummary, StackedRow,
     VelocityChart, VelocityDay, TOP_COMPANY_ROWS,

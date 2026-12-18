@@ -103,7 +103,7 @@ pub struct BarSegment {
 impl DashboardCharts {
     pub fn from_stats(stats: &DashboardStats) -> Self {
         let totals = &stats.totals.pipeline;
-        let daily_goal = usize::from(totals.daily_goal).max(1);
+        let daily_goal = totals.effective_daily_goal();
         let ready_action = totals.ready_to_submit + totals.action_needed;
 
         let kpis = KpiSummary {
@@ -119,7 +119,7 @@ impl DashboardCharts {
             submitted_today: totals.submitted_today,
             daily_goal,
             goal_pct: whole_percent(totals.submitted_today, daily_goal).min(100),
-            goal_remaining: daily_goal.saturating_sub(totals.submitted_today),
+            goal_remaining: totals.goal_remaining(),
             ready_to_submit: totals.ready_to_submit,
             action_needed: totals.action_needed,
             full_time: stats.by_kind.full_time_total,

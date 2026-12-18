@@ -11,16 +11,17 @@
 pub mod assessment;
 
 use hunt_domain::CalendarDate;
-use hunt_ledger::{Ledger, LedgerQuery};
+use hunt_ledger::{ApplyQueueQuery, Ledger, LedgerQuery};
 use wasm_bindgen::prelude::*;
 
 /// Capabilities this build exports, so the dashboard can feature-detect new ones.
-pub const CAPABILITIES: [&str; 5] = [
+pub const CAPABILITIES: [&str; 6] = [
     "pipeline_stats",
     "opportunity_search",
     "ledger_view",
     "dashboard_charts",
     "work_style_assessment",
+    "apply_queue_ranking",
 ];
 
 /// Reports the crate version and exported capabilities as JSON.
@@ -98,5 +99,17 @@ impl LedgerEngine {
     pub fn view_json(&self, query_json: &str) -> Result<String, JsError> {
         let query: LedgerQuery = serde_json::from_str(query_json)?;
         Ok(serde_json::to_string(&self.ledger.view(&query))?)
+    }
+
+    /// Ranks the Apply Queue and suggests the next safe batch on campaign day `today`. Takes an
+    /// `ApplyQueueQuery` whose `verdicts` are the `GET /api/apply/queue` roles; returns an
+    /// `ApplyQueueView` whose rows index this engine's application array.
+    #[wasm_bindgen(js_name = applyQueueJson)]
+    pub fn apply_queue_json(&self, query_json: &str, today: &str) -> Result<String, JsError> {
+        let query: ApplyQueueQuery = serde_json::from_str(query_json)?;
+        let today = CalendarDate::parse(today)?;
+        Ok(serde_json::to_string(
+            &self.ledger.apply_queue(&query, &today),
+        )?)
     }
 }

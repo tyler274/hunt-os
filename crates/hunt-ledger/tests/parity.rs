@@ -10,7 +10,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use hunt_domain::CalendarDate;
-use hunt_ledger::{Ledger, LedgerQuery};
+use hunt_ledger::{ApplyQueueQuery, BatchSuggestion, Ledger, LedgerQuery, Readiness};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 /// Queries exercised by both the native test and the WASM parity script.
@@ -41,25 +43,25 @@ fn demo_ledger() -> Ledger {
     Ledger::from_tracker_json(&raw).expect("fixture is a valid ledger")
 }
 
-/// A named ledger-view query shared with the WASM parity script. Each one goes through the same
-/// JSON parsing as the browser, so invalid ones must fail natively exactly as they do in WASM.
+/// A named query shared with the WASM parity script. Each one goes through the same JSON parsing
+/// as the browser, so invalid ones must fail natively exactly as they do in WASM.
 #[derive(Clone)]
-struct ViewCase {
+struct Case {
     name: String,
     raw: String,
     valid: bool,
 }
 
-fn view_cases() -> Vec<ViewCase> {
-    let raw =
-        fs::read_to_string(fixture_dir().join("view-queries.json")).expect("read view queries");
-    let doc: Value = serde_json::from_str(&raw).expect("view queries json");
-    let cases = |group: &str, valid: bool| -> Vec<ViewCase> {
+/// Loads `{ "valid": [{name, query}], "invalid": [{name, raw}] }` from a fixture file.
+fn cases_from(file: &str) -> Vec<Case> {
+    let raw = fs::read_to_string(fixture_dir().join(file)).expect("read cases");
+    let doc: Value = serde_json::from_str(&raw).expect("cases json");
+    let cases = |group: &str, valid: bool| -> Vec<Case> {
         doc[group]
             .as_array()
             .expect("case group")
             .iter()
-            .map(|case| ViewCase {
+            .map(|case| Case {
                 name: case["name"].as_str().expect("name").to_owned(),
                 raw: if valid {
                     case["query"].to_string()
@@ -75,18 +77,45 @@ fn view_cases() -> Vec<ViewCase> {
     all
 }
 
-fn view_result(ledger: &Ledger, query_json: &str) -> Value {
-    match serde_json::from_str::<LedgerQuery>(query_json) {
-        Ok(query) => json!({ "ok": ledger.view(&query) }),
+fn view_cases() -> Vec<Case> {
+    cases_from("view-queries.json")
+}
+
+fn apply_queue_cases() -> Vec<Case> {
+    cases_from("apply-queue-cases.json")
+}
+
+/// `{ "ok": output }` or `{ "error": message }`, the shape the WASM script records for a throw.
+fn outcome<Q: DeserializeOwned, T: Serialize>(raw: &str, run: impl FnOnce(Q) -> T) -> Value {
+    match serde_json::from_str::<Q>(raw) {
+        Ok(query) => json!({ "ok": run(query) }),
         Err(err) => json!({ "error": err.to_string() }),
     }
 }
 
-fn views_in_order(ledger: &Ledger, cases: &[ViewCase]) -> Map<String, Value> {
+fn view_result(ledger: &Ledger, raw: &str) -> Value {
+    outcome(raw, |query: LedgerQuery| ledger.view(&query))
+}
+
+fn apply_queue_result(ledger: &Ledger, raw: &str) -> Value {
+    outcome(raw, |query: ApplyQueueQuery| {
+        ledger.apply_queue(&query, &parity_today())
+    })
+}
+
+fn run_in_order(cases: &[Case], run: impl Fn(&str) -> Value) -> Map<String, Value> {
     cases
         .iter()
-        .map(|case| (case.name.clone(), view_result(ledger, &case.raw)))
+        .map(|case| (case.name.clone(), run(&case.raw)))
         .collect()
+}
+
+fn views_in_order(ledger: &Ledger, cases: &[Case]) -> Map<String, Value> {
+    run_in_order(cases, |raw| view_result(ledger, raw))
+}
+
+fn apply_queues_in_order(ledger: &Ledger, cases: &[Case]) -> Map<String, Value> {
+    run_in_order(cases, |raw| apply_queue_result(ledger, raw))
 }
 
 fn native_output() -> Value {
@@ -104,6 +133,7 @@ fn native_output() -> Value {
         "dashboardStats": ledger.dashboard_stats(&parity_today()),
         "charts": ledger.dashboard_charts(&parity_today()),
         "views": views_in_order(&ledger, &view_cases()),
+        "applyQueue": apply_queues_in_order(&ledger, &apply_queue_cases()),
         "search": search,
     })
 }
@@ -247,14 +277,88 @@ fn view_output_does_not_depend_on_query_order() {
 }
 
 #[test]
-fn invalid_view_queries_are_rejected_whole() {
+fn invalid_queries_are_rejected_whole() {
     let ledger = demo_ledger();
-    for case in view_cases() {
-        let result = view_result(&ledger, &case.raw);
+    let results = view_cases()
+        .into_iter()
+        .map(|case| (view_result(&ledger, &case.raw), case))
+        .chain(
+            apply_queue_cases()
+                .into_iter()
+                .map(|case| (apply_queue_result(&ledger, &case.raw), case)),
+        );
+    for (result, case) in results {
         let keys: Vec<_> = result.as_object().expect("object").keys().collect();
         let expected = if case.valid { "ok" } else { "error" };
         assert_eq!(keys, [expected], "{}: {result}", case.name);
     }
+}
+
+#[test]
+fn apply_queue_output_does_not_depend_on_case_order() {
+    let ledger = demo_ledger();
+    let cases = apply_queue_cases();
+    let reversed: Vec<_> = cases.iter().rev().cloned().collect();
+    assert_eq!(
+        apply_queues_in_order(&ledger, &cases),
+        apply_queues_in_order(&ledger, &reversed)
+    );
+}
+
+#[test]
+fn apply_queue_ranks_selected_then_verified_and_caps_the_batch() {
+    let ledger = demo_ledger();
+    let opps = ledger.opportunities();
+    let query = |raw: &str| serde_json::from_str::<ApplyQueueQuery>(raw).expect("query");
+    let id = |row: usize| opps[row].id.as_str();
+
+    let pending = ledger.apply_queue(&ApplyQueueQuery::default(), &parity_today());
+    assert!(pending.blocked.is_empty());
+    assert!(pending
+        .ready
+        .iter()
+        .all(|c| c.readiness == Readiness::Pending && opps[c.row].status.is_pre_submission()));
+    assert_eq!(pending.matching, pending.ready.len());
+    assert_eq!(pending.suggestion, BatchSuggestion::NoEligibleRoles);
+
+    let mixed = ledger.apply_queue(
+        &query(
+            r#"{"selected":["lumen-health-b2b-04"],"verdicts":[
+                {"opportunity_id":"aurora-photonics-fpga-01","eligible":true,"resume_verified":true},
+                {"opportunity_id":"forge-infra-b2b-05","eligible":true,"resume_verified":false},
+                {"opportunity_id":"civic-mesh-web-01","eligible":false,"resume_verified":false,"reason":"cap"}]}"#,
+        ),
+        &parity_today(),
+    );
+    let order: Vec<_> = mixed.ready.iter().map(|c| id(c.row)).collect();
+    assert_eq!(
+        order,
+        [
+            "lumen-health-b2b-04",
+            "aurora-photonics-fpga-01",
+            "forge-infra-b2b-05"
+        ]
+    );
+    assert_eq!(mixed.blocked.len(), 1);
+    assert_eq!(id(mixed.blocked[0].row), "civic-mesh-web-01");
+    let BatchSuggestion::Batch {
+        rows,
+        verified,
+        remaining,
+        ..
+    } = &mixed.suggestion
+    else {
+        panic!("expected a batch: {:?}", mixed.suggestion);
+    };
+    assert_eq!(
+        *remaining,
+        ledger.stats(&parity_today()).totals.goal_remaining()
+    );
+    assert_eq!(*verified, 1);
+    assert_eq!(
+        rows.iter().map(|&r| id(r)).collect::<Vec<_>>(),
+        ["aurora-photonics-fpga-01"]
+    );
 }
 
 #[test]

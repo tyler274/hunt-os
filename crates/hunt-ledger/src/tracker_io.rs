@@ -203,6 +203,19 @@ pub struct TotalsStats {
     pub today_date: String,
 }
 
+impl TotalsStats {
+    /// The daily goal, never below one.
+    pub fn effective_daily_goal(&self) -> usize {
+        usize::from(self.daily_goal).max(1)
+    }
+
+    /// Submissions still needed today to reach the goal.
+    pub fn goal_remaining(&self) -> usize {
+        self.effective_daily_goal()
+            .saturating_sub(self.submitted_today)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KindSplitStats {

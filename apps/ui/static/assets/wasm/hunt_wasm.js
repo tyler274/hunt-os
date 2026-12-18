@@ -13,6 +13,43 @@ export class LedgerEngine {
         wasm.__wbg_ledgerengine_free(ptr, 0);
     }
     /**
+     * Ranks the Apply Queue and suggests the next safe batch on campaign day `today`. Takes an
+     * `ApplyQueueQuery` whose `verdicts` are the `GET /api/apply/queue` roles; returns an
+     * `ApplyQueueView` whose rows index this engine's application array.
+     * @param {string} query_json
+     * @param {string} today
+     * @returns {string}
+     */
+    applyQueueJson(query_json, today) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(query_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(today, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.ledgerengine_applyQueueJson(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
      * KPI and chart values (`DashboardCharts`) for the overview tab on campaign day `today`.
      * @param {string} today
      * @returns {string}

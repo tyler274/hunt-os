@@ -1,0 +1,64 @@
+{
+  "valid": [
+    {
+      "name": "no-verdicts-yet",
+      "query": {}
+    },
+    {
+      "name": "mixed-verdicts",
+      "query": {
+        "verdicts": [
+          { "opportunity_id": "aurora-photonics-fpga-01", "eligible": true, "resume_verified": true },
+          { "opportunity_id": "forge-infra-b2b-05", "eligible": true, "resume_verified": false },
+          { "opportunity_id": "civic-mesh-web-01", "eligible": false, "resume_verified": false, "reason": "Rolling cap reached for Civic Mesh", "next_action": "Wait for the cap window to roll over" },
+          { "opportunity_id": "lumen-health-b2b-04", "eligible": true, "resume_verified": false, "company": "Lumen Health" }
+        ]
+      }
+    },
+    {
+      "name": "ats-filter-overrides-busiest-origin",
+      "query": {
+        "ats": "Greenhouse",
+        "verdicts": [
+          { "opportunity_id": "aurora-photonics-fpga-01", "eligible": true, "resume_verified": true },
+          { "opportunity_id": "lumen-health-b2b-04", "eligible": true, "resume_verified": false }
+        ]
+      }
+    },
+    {
+      "name": "selection-pinned-outside-filter",
+      "query": {
+        "search": "lumen",
+        "selected": ["aurora-photonics-fpga-01", "civic-mesh-web-01"],
+        "verdicts": [
+          { "opportunity_id": "aurora-photonics-fpga-01", "eligible": true, "resume_verified": false },
+          { "opportunity_id": "civic-mesh-web-01", "eligible": false, "resume_verified": false, "reason": "Recruiter lock active" },
+          { "opportunity_id": "lumen-health-b2b-04", "eligible": true, "resume_verified": true }
+        ]
+      }
+    },
+    {
+      "name": "all-blocked",
+      "query": {
+        "verdicts": [
+          { "opportunity_id": "aurora-photonics-fpga-01", "eligible": false, "resume_verified": false, "reason": "Resume PDF is two pages", "next_action": "Re-render the tailored resume" },
+          { "opportunity_id": "forge-infra-b2b-05", "eligible": false, "resume_verified": false, "reason": "Duplicate of an earlier submission" }
+        ]
+      }
+    },
+    {
+      "name": "search-no-match",
+      "query": { "search": "zzzz-nomatch" }
+    }
+  ],
+  "invalid": [
+    { "name": "malformed-json", "raw": "{\"search\": \"rust\"," },
+    { "name": "unknown-ats", "raw": "{\"ats\": \"Taleo\"}" },
+    { "name": "unknown-field", "raw": "{\"search\": \"\", \"limit\": 5}" },
+    { "name": "invalid-opportunity-id", "raw": "{\"selected\": [\"bad id!\"]}" },
+    { "name": "blocked-without-reason", "raw": "{\"verdicts\": [{\"opportunity_id\": \"civic-mesh-web-01\", \"eligible\": false, \"resume_verified\": false}]}" },
+    { "name": "blocked-but-verified", "raw": "{\"verdicts\": [{\"opportunity_id\": \"civic-mesh-web-01\", \"eligible\": false, \"resume_verified\": true, \"reason\": \"cap\"}]}" },
+    { "name": "duplicate-verdict", "raw": "{\"verdicts\": [{\"opportunity_id\": \"civic-mesh-web-01\", \"eligible\": true, \"resume_verified\": true}, {\"opportunity_id\": \"civic-mesh-web-01\", \"eligible\": true, \"resume_verified\": false}]}" },
+    { "name": "verdict-missing-eligible", "raw": "{\"verdicts\": [{\"opportunity_id\": \"civic-mesh-web-01\", \"resume_verified\": true}]}" }
+  ]
+}
