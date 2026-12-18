@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod board;
+pub mod ci_scope;
 pub mod cred;
 pub mod csp;
 pub mod demo;
@@ -66,6 +67,9 @@ pub enum CliError {
     /// `check-pii` already wrote each finding. `main` prints `message` as-is.
     #[error("{message}")]
     Pii { message: String },
+    /// `ci-scope` writes the exact failure line. `main` prints `message` as-is.
+    #[error("{message}")]
+    CiScope { message: String },
     #[error("board argument error: {0}")]
     Board(#[from] agent_board::BoardError),
     #[error(transparent)]
@@ -214,6 +218,8 @@ pub enum Command {
     CheckPii {
         root: PathBuf,
     },
+    /// Selects CI DAG jobs or verifies that the selected jobs passed.
+    CiScope(ci_scope::CiScopeAction),
     Demo(DemoOptions),
     Migrate {
         db_path: PathBuf,
@@ -280,6 +286,7 @@ pub fn usage_text() -> &'static str {
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt check-ui-csp <index.html>
   hunt check-pii [<root>]
+  hunt ci-scope <select|result>
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
@@ -369,6 +376,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "serve" => parse_serve(rest),
         "check-ui-csp" => parse_check_ui_csp(rest),
         "check-pii" => parse_check_pii(rest),
+        "ci-scope" => parse_ci_scope(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
         "watchlist" => parse_watchlist(rest),
@@ -1052,6 +1060,30 @@ fn parse_check_pii(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::CheckPii { root })
 }
 
+fn parse_ci_scope(args: &[String]) -> Result<Command, CliError> {
+    let mut action: Option<ci_scope::CiScopeAction> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "select" if action.is_none() => action = Some(ci_scope::CiScopeAction::Select),
+            "result" if action.is_none() => action = Some(ci_scope::CiScopeAction::Result),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for ci-scope: {flag}"
+                )));
+            }
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "usage: hunt ci-scope <select|result> (got {other})"
+                )));
+            }
+        }
+    }
+    let action = action
+        .ok_or_else(|| CliError::InvalidArgs("usage: hunt ci-scope <select|result>".to_owned()))?;
+    Ok(Command::CiScope(action))
+}
+
 fn parse_serve(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut ui_dir: Option<PathBuf> = None;
@@ -1638,6 +1670,10 @@ pub fn execute_with_transport(
             Err(err) => Err(CliError::Pii {
                 message: err.to_string(),
             }),
+        },
+        Command::CiScope(action) => match ci_scope::run(action) {
+            Ok(message) => Ok(CommandOutcome::Ok(message)),
+            Err(message) => Err(CliError::CiScope { message }),
         },
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
         Command::Migrate { db_path, action } => {

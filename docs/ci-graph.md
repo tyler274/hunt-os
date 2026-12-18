@@ -6,8 +6,8 @@ HuntOS runs a scoped, parallel GitHub Actions DAG (`.github/workflows/ci.yml`) b
 
 ```mermaid
 flowchart LR
-    SCOPE["1. scope\nSelect CI scope\n(scripts/ci_scope.py select)"]
-    FAST["2. fast-gates\ncargo fmt · hunt check-pii\nbash -n · test_ci_scope.py"]
+    SCOPE["1. scope\nSelect CI scope\n(hunt ci-scope select)"]
+    FAST["2. fast-gates\ncargo fmt · hunt check-pii\nbash -n"]
     PY["3. python-orchestrator\nCompile + unittest\n(if python=true)"]
     UI["4. ui-static\nNode 22 check-ui-static.mjs\n(if ui=true)"]
     DENY["5. cargo-deny\nAdvisories, licenses, bans\n(if deps=true)"]
@@ -17,7 +17,7 @@ flowchart LR
     TEST_CLI["9. rust-test-cli-desktop\nhunt-cli + hunt-desktop + poppler\n[cache: test-cli-desktop]"]
     WASM_BUNDLE["10. wasm-bundle\nNix rebuild + clean diff\nnative/WASM parity\n(if wasm=true)"]
     NIX["11. nix-devshell\nMagic Nix Cache + flake check\n(if nix=true & !ACT)"]
-    RESULT["12. result (Required Gate)\nCI result\n(scripts/ci_scope.py result)"]
+    RESULT["12. result (Required Gate)\nCI result\n(hunt ci-scope result)"]
 
     SCOPE --> PY
     SCOPE --> UI
@@ -49,9 +49,9 @@ flowchart LR
     NIX --> RESULT
 ```
 
-## Fail-Closed Scope Selection (`scripts/ci_scope.py`)
+## Fail-Closed Scope Selection (`hunt ci-scope`)
 
-`scope` inspects the PR diff (`merge-base` to `HEAD` with `--no-renames -z`) and fails closed to `full=true` on any diff failure, `push` to `main`, `merge_group`, `workflow_dispatch`, weekly `schedule`, or shared workflow/toolchain changes (`rust-toolchain.toml`, `ci.Dockerfile`, `.github/workflows/*`, `scripts/ci_scope.py`, `scripts/dev-check.sh`):
+`scope` inspects the PR diff (`merge-base` to `HEAD` with `--no-renames -z`) and fails closed to `full=true` on any diff failure, `push` to `main`, `merge_group`, `workflow_dispatch`, weekly `schedule`, or shared workflow/toolchain changes (`rust-toolchain.toml`, `ci.Dockerfile`, `.github/workflows/*`, `crates/hunt-cli/src/ci_scope.rs`, `scripts/dev-check.sh`):
 
 | Changed Paths | `rust` | `wasm` | `ui` | `python` | `deps` | `nix` | `docs` | Typical Wall Time |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -66,7 +66,7 @@ flowchart LR
 
 ### Single Required Merge Gate (`CI result`)
 
-Branch protection requires only **`CI result`** (`result`). It evaluates `CI_NEEDS` (`toJSON(needs)`) via `scripts/ci_scope.py result`:
+Branch protection requires only **`CI result`** (`result`). It evaluates `CI_NEEDS` (`toJSON(needs)`) via `hunt ci-scope result`:
 
 - Allows `skipped` **only** when `scope` intentionally set a job's controlling flag to `false` (or for `nix-devshell` when running locally under `ACT=true`).
 - Fails immediately on any `failure`, `cancelled`, missing job, or unexpected `skipped`.
@@ -77,7 +77,7 @@ Branch protection requires only **`CI result`** (`result`). It evaluates `CI_NEE
 Sharing one Cargo cache key across Clippy, `wasm32`, and host test jobs causes target-fingerprint churn and cache thrashing. HuntOS isolates caches by job role and warms them weekly:
 
 - **`Swatinem/rust-cache@v2` Split `shared-key`**:
-  - `fast-gates` (`fast-gates`, for `hunt check-pii`)
+  - `fast-gates` (`fast-gates`, shared with `scope` and `result` for `hunt check-pii` and `hunt ci-scope`)
   - `clippy-host` (`rust-clippy-host`)
   - `clippy-wasm` (`rust-clippy-wasm`)
   - `test-core` (`rust-test-core`)
