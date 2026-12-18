@@ -69,8 +69,10 @@ nix develop
 
 scripts/dev-check.sh --tier touched      # Changed crates + scripts (default)
 scripts/dev-check.sh --tier pre-commit   # Formatting, Clippy, and script checks
-scripts/dev-check.sh --tier full         # Full fmt, host + wasm32 Clippy, tests, Python & zero-PII checks
+scripts/dev-check.sh --tier full         # Every CI gate: fmt, static UI, host + wasm32 Clippy, tests, WASM parity, Leptos UI build, Python & zero-PII
 ```
+
+From outside the shell, run any of these as `nix develop .#agent --command scripts/dev-check.sh --tier full`.
 
 ### Orchestrator Setup (Python Sidecar)
 

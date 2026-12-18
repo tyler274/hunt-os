@@ -98,10 +98,10 @@ The image pre-installs Ubuntu 24.04 system libraries (`clang`, `lld`, `poppler-u
 
 - **Fast local workspace parity** (matches CI stages without Docker):
   ```sh
-  scripts/dev-check.sh --tier touched   # changed crates + Python + Zero-PII
-  scripts/dev-check.sh --tier full      # full fmt + host/wasm32 Clippy + workspace tests
-  node scripts/check-ui-static.mjs      # static UI syntax, strict CSP, DOM IDs, innerHTML & Zero-PII
+  nix develop .#agent --command scripts/dev-check.sh --tier touched   # changed crates + static UI gate if UI changed + Python + Zero-PII
+  nix develop .#agent --command scripts/dev-check.sh --tier full      # every CI gate: fmt, static UI, host/wasm32 Clippy, workspace tests, WASM parity, Leptos UI build
   ```
+  The static UI gate (`scripts/check-ui-static.mjs`) checks app.js syntax, strict CSP, DOM IDs, innerHTML and Zero-PII, and runs in the same dev shell.
 - **Local GitHub Actions execution via `nektos/act`**:
   ```sh
   # Build the cached runner image once locally (mapped by .actrc):

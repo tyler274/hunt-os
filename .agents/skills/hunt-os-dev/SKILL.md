@@ -19,7 +19,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
 - `crates/hunt-cli` — Binary entrypoint (`hunt`), Axum HTTP server (`src/server.rs`), `--demo` synthetic seed (`src/demo.rs`), Prep Studio / Career Guide harness (`src/prep_guide.rs`), and end-to-end integration tests (`tests/cli_e2e.rs`).
 - `crates/hunt-cli/src/studio.rs` — Resume Studio keyword ranking and sandboxed Tectonic compilation. Verify the one-page gate, private output directory and same-origin preview together.
 - `apps/tauri/src-tauri/` — Native cross-platform desktop/mobile IPC host and supervised sidecar launcher.
-- `apps/ui/static/` — Responsive web/PWA/TV UI (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`) verified by `node scripts/check-ui-static.mjs`.
+- `apps/ui/static/` — Responsive web/PWA/TV UI (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`) verified by `scripts/check-ui-static.mjs`.
 - `orchestrator/` — Python orchestration modules (`apply_runner.py`, `bitwarden.py`, `career_guide.py`, `swarm_chat.py`, `comms_bridge.py`) and offline unit tests (`orchestrator/tests/`).
 
 ## Non-Negotiable Engineering Standards
@@ -30,7 +30,7 @@ HuntOS (**Lan, the Reignbow Arbiter · Path of the Hunt**) is a local-first, cro
    - Pure DOM APIs (`document.createElement`, `textContent`) ONLY — zero new `innerHTML`.
    - Strict CSP (`script-src 'self'`), zero inline scripts/handlers, zero external CDNs.
    - Multi-form-factor responsiveness required across **Phone browser + mobile app** (`viewport-fit=cover`, `env(safe-area-inset-*)`, `>= 44px` touch targets, mobile bottom quick-bar), **Tablet / Laptop / Ultrawide / 4K** (`@container`, `clamp()`), and **TV / Big Picture 10-foot mode** (`Shift+T`, high-contrast `:focus-visible`, 2D arrow-key spatial navigation).
-   - Verify all UI edits with `node scripts/check-ui-static.mjs`.
+   - Verify all UI edits with `nix develop .#agent --command node scripts/check-ui-static.mjs` (also run by every `scripts/dev-check.sh` tier that sees `apps/ui/static/` changes).
 4. **Secret & Zero-PII Hygiene:**
    - NEVER store plaintext passwords, master passwords, API keys, OAuth access/refresh tokens, or `BW_SESSION` tokens in SQLite (`hunt.db`), `profile.local.json`, HTTP API responses, logs, or git.
    - Credential vaults (`bw`, `op`) and external email/calendar sends remain approval-gated and fail-closed on CAPTCHA, bot checks, and verification codes.
@@ -60,10 +60,11 @@ Agents sign in to career-site accounts with logins stored in the operator's Bitw
 - **11-Node Path-Aware DAG CI:** Defined in `.github/workflows/ci.yml` with cached GHCR runner image (`ghcr.io/tyler274/hunt-os-ci:latest` via `ci-image.yml`), Nix Magic Cache, and local `act` runner (`scripts/run-act-ci.sh`). Note: never reference `env.ACT` inside a job-level `if:` condition (step-level only).
 - **Mandatory Local Checks Before Pushing:**
   ```sh
-  node scripts/check-ui-static.mjs
-  nix develop --command scripts/dev-check.sh --tier full
-  nix develop --command cargo deny --all-features check advisories bans licenses sources
+  nix develop .#agent --command scripts/dev-check.sh --tier full
+  nix develop .#agent --command cargo deny --all-features check advisories bans licenses sources
   ```
+  The full tier runs every gate CI runs, including the static UI gate (`scripts/check-ui-static.mjs`), WASM parity and the Leptos UI build.
+- **Run tools through the dev shell.** The Nix dev shells (`default`, `agent`) provide every tool `scripts/dev-check.sh` and CI use: the pinned Rust toolchain, `node`, `python3`, `cargo-deny`, `wasm-bindgen-cli`, `binaryen`, `cargo-leptos`, `tectonic` and `poppler-utils`. When a tool is missing on the host, run the command as `nix develop .#agent --command <cmd>` (for example `nix develop .#agent --command node scripts/check-ui-static.mjs`). Never skip a check because the host lacks a tool; a skipped check is a failed check until it has run in the dev shell. If the dev shell itself lacks a tool, add it to `basePackages` in `flake.nix`.
 - **Schema Migration, Tracker Import & Live Server Swap:**
   ```sh
   nix develop --command cargo build -p hunt-cli
