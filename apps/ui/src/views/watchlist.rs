@@ -94,7 +94,7 @@ pub fn WatchlistView(active: Signal<bool>) -> impl IntoView {
         if !active.get() {
             return;
         }
-        let Some(handle) = set_interval_with_handle(move || refresh(), POLL_INTERVAL).ok() else {
+        let Some(handle) = set_interval_with_handle(refresh, POLL_INTERVAL).ok() else {
             return;
         };
         on_cleanup(move || handle.clear());
@@ -796,7 +796,7 @@ where
             </div>
             <div class="watchlist-posting-actions">
                 <Show when=move || hold_label.is_some()>
-                    <span class="policy-badge">{hold_label.clone().unwrap_or_default()}</span>
+                    <span class="policy-badge">{hold_label.unwrap_or_default()}</span>
                 </Show>
                 <a href=row.url.clone() target="_blank" rel="noopener noreferrer">"Open"</a>
                 <button
