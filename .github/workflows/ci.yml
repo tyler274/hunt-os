@@ -365,7 +365,7 @@ jobs:
       - name: Native/WASM parity on the demo ledger fixture
         run: |
           nix develop --command cargo test -p hunt-ledger --test parity
-          nix develop --command node scripts/check-wasm-parity.mjs --bench
+          nix develop --command cargo run -q -p hunt-cli -- check-wasm-parity --bench
 
   nix-devshell:
     name: Nix flake & devShell verification

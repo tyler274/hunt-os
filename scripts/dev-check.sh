@@ -150,10 +150,15 @@ run_node() {
   node "$@"
 }
 
-# Runs the committed browser WASM bundle on the demo ledger fixture against the native golden.
+# Runs the demo ledger fixture against the native golden the committed WASM bundle must match.
 # CI additionally rebuilds the bundle and requires a clean diff (`wasm-bundle` job).
 run_wasm_parity() {
-  run_node scripts/check-wasm-parity.mjs
+  local target_dir="${CARGO_TARGET_DIR:-$root/target}"
+  if [ -x "$target_dir/debug/hunt" ]; then
+    "$target_dir/debug/hunt" check-wasm-parity "$root"
+  else
+    cargo run -q -p hunt-cli -- check-wasm-parity "$root"
+  fi
 }
 
 # Same gate as the CI `ui-static` job: app.js syntax, strict CSP, DOM IDs, innerHTML guard, zero-PII.

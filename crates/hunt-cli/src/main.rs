@@ -31,7 +31,8 @@ fn main() -> ExitCode {
         Err(
             hunt_cli::CliError::Csp { message }
             | hunt_cli::CliError::Pii { message }
-            | hunt_cli::CliError::CiScope { message },
+            | hunt_cli::CliError::CiScope { message }
+            | hunt_cli::CliError::WasmParity { message },
         ) => {
             // Gate lines were already written. A read failure still needs its text.
             if !message.is_empty() {
