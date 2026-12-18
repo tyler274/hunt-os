@@ -7,6 +7,7 @@ pub mod b2b_lead;
 pub mod browser_script;
 pub mod candidate_answer;
 pub mod company_policy;
+pub mod credential_audit;
 pub mod discovered_posting;
 pub mod email_event;
 pub mod fundraising_contact;

@@ -46,6 +46,7 @@ READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "list_inbox_events",
     "reconcile_receipts",
     "get_interview_pack",
+    "credential_status",
 )
 
 COORDINATION_MCP_TOOLS: tuple[str, ...] = (
@@ -73,6 +74,10 @@ CONFIRMATION_REQUIRED_MCP_TOOLS: tuple[str, ...] = (
     "reconcile_email_event",
     "save_interview_pack",
     "send_outbound_message",
+    # credential_get can return a career-site password (reveal=true); credential_create makes a
+    # new login. Both always ask the operator first, and no default role enables them.
+    "credential_get",
+    "credential_create",
 )
 
 DEFAULT_DENIED_TOOLS: tuple[str, ...] = (

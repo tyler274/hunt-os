@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod board;
+pub mod cred;
 pub mod demo;
 mod prep_guide;
 pub mod receipt_report;
@@ -103,6 +104,10 @@ pub enum CliError {
     },
     #[error("failed to encode report JSON: {0}")]
     EncodeReport(#[source] serde_json::Error),
+    #[error("credential: {0}")]
+    Credential(#[from] hunt_credentials::CredentialError),
+    #[error("invalid credential argument: {0}")]
+    CredentialId(#[from] hunt_domain::CredentialIdError),
 }
 
 /// Action for the `hunt migrate` CLI subcommand.
@@ -203,6 +208,7 @@ pub enum Command {
         action: WatchlistAction,
     },
     AshbyReadiness(AshbyReadinessOptions),
+    Cred(cred::CredOptions),
     Help,
 }
 
@@ -268,6 +274,14 @@ pub fn usage_text() -> &'static str {
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
   Board replies are JSON; a denied claim exits 2.
   hunt ashby-readiness --ledger <applications.json> [--db <db_path>] [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
+  hunt cred status
+  hunt cred get --site <domain> [--reveal]
+  hunt cred create --site <domain> --username <email> --operator-approved
+  hunt cred audit [--site <domain>] [--limit <50>]
+  Cred actions accept [--db <db_path>] [--agent <id>] (default: HUNT_AGENT_ID or hunt-cli).
+  The operator unlocks the vault: umask 077; bw unlock --raw > ~/.config/bw-session
+  Without --reveal, get prints the username and whether a password exists; with --reveal it
+  prints only the password, to stdout. Every get and create is written to the credential audit log.
 "
 }
 
@@ -335,6 +349,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "migrate" => parse_migrate(rest),
         "watchlist" => parse_watchlist(rest),
         "ashby-readiness" => parse_ashby_readiness(rest),
+        "cred" => cred::parse(rest),
         other => Err(CliError::InvalidArgs(format!(
             "unknown subcommand {other:?}\n{}",
             usage_text()
@@ -1137,6 +1152,7 @@ pub fn execute_with_transport(
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
         Command::Board { db_path, command } => board::execute(db_path, command),
+        Command::Cred(opts) => cred::execute(opts),
         Command::AshbyReadiness(opts) => {
             let raw =
                 fs::read_to_string(&opts.ledger_path).map_err(|source| CliError::ReadFile {

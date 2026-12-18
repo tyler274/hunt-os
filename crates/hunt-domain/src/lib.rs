@@ -2,6 +2,7 @@
 
 pub mod assessment;
 pub mod calendar;
+pub mod credentials;
 pub mod events;
 pub mod facts;
 pub mod fundraising;
@@ -10,6 +11,10 @@ pub mod opportunity;
 pub mod policy;
 
 pub use calendar::{CalendarDate, CampaignTimeZone};
+pub use credentials::{
+    AgentId, CredentialAction, CredentialAuditEvent, CredentialIdError, CredentialOutcome,
+    SiteDomain,
+};
 pub use events::{
     CommunicationChannel, EmailEvent, EmailEventRecord, InterviewPack, MessageDirection,
     RecruiterMessage, RecruiterThread, ReplyApprovalState,
