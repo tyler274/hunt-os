@@ -120,6 +120,50 @@ fn hunt_cli_imports_closed_rows_and_counts_them_apart_from_declines() {
         stats_stdout.contains("Campaign Progress: submitted=2 active_submitted=0"),
         "stdout: {stats_stdout}"
     );
+
+    // The live JSON API loads `closed` rows instead of failing the whole ledger.
+    let handle = start_local_server(LocalServerConfig::new(db_path.clone(), None, 0))
+        .expect("start loopback server");
+    let addr = handle.addr();
+
+    let (s_apps, b_apps) = tcp_http_request(
+        addr,
+        "GET /api/applications HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert_eq!(s_apps, 200, "body: {b_apps}");
+    let apps: serde_json::Value = serde_json::from_str(&b_apps).expect("apps json");
+    let statuses: BTreeMap<String, String> = apps["applications"]
+        .as_array()
+        .expect("applications array")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().expect("id").to_owned(),
+                row["status"].as_str().expect("status").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(statuses["ycg-closed-before-submit"], "closed");
+    assert_eq!(statuses["ycg-closed-after-submit"], "closed");
+    assert_eq!(statuses["ycg-declined"], "declined");
+
+    let (s_stats, b_stats) =
+        tcp_http_request(addr, "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(s_stats, 200, "body: {b_stats}");
+    let stats: serde_json::Value = serde_json::from_str(&b_stats).expect("stats json");
+    assert_eq!(stats["totals"]["all"], serde_json::json!(3));
+    assert_eq!(stats["totals"]["closed"], serde_json::json!(2));
+    assert_eq!(stats["totals"]["declined"], serde_json::json!(1));
+    // The declined and closed-after-submission rows were campaign submissions today;
+    // the posting that closed before submission was not.
+    assert_eq!(stats["totals"]["submittedToday"], serde_json::json!(2));
+    let closed_bucket = stats["byStatus"]
+        .as_array()
+        .expect("byStatus array")
+        .iter()
+        .find(|row| row["status"] == "closed")
+        .expect("closed status bucket");
+    assert_eq!(closed_bucket["count"], serde_json::json!(2));
 }
 
 #[test]
