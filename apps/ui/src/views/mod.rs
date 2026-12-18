@@ -6,5 +6,6 @@ pub mod answers;
 pub mod apply;
 pub mod ledger;
 pub mod swarm;
+pub mod threads;
 pub mod today;
 pub mod watchlist;
