@@ -81,3 +81,54 @@ fn shell_and_mcp_agents_exchange_messages_across_restarts() {
     );
     assert_eq!(shell(&["read", "--agent", "lead"])["messages"], json!([]));
 }
+
+#[test]
+fn shell_and_mcp_return_the_same_mention_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("shared.db");
+    let shell = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_hunt"))
+            .arg("board")
+            .args(args)
+            .arg("--board-db")
+            .arg(&board)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for agent in ["alpha", "beta"] {
+        shell(&[
+            "join",
+            "--agent",
+            agent,
+            "--role",
+            "worker",
+            "--harness",
+            "shell",
+        ]);
+    }
+    for (from, body) in [
+        ("alpha", "see @beta"),
+        ("alpha", "see @beta"),
+        ("beta", "@alpha once"),
+    ] {
+        shell(&["post", "--from", from, "--topic", "work", "--body", body]);
+    }
+    let mut server = McpServer::open_with_board(None, None, Some(&board)).unwrap();
+    let graph = call(&mut server, "board_graph", json!({}));
+    assert_eq!(shell(&["graph"]), graph);
+    let edges: Vec<(&str, &str, u64)> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["from"].as_str().unwrap(),
+                edge["to"].as_str().unwrap(),
+                edge["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(edges, [("alpha", "beta", 2), ("beta", "alpha", 1)]);
+}
