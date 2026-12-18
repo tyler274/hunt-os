@@ -21,7 +21,7 @@ pub const RECRUITER_LOCK_BADGE: &str = "RECRUITER_LOCK";
 pub const RECRUITER_LOCK_CLASS: &str = "policy-badge policy-blocked_recruiter_lock";
 
 /// Why the composer cannot stage or approve a reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadWriteBlock {
     /// A static Pages snapshot accepts no thread writes.
     ReadOnlySnapshot,
@@ -29,18 +29,25 @@ pub enum ThreadWriteBlock {
     RecruiterLock,
     /// The draft body is empty or whitespace.
     EmptyBody,
+    /// The host rejected the write for a reason other than the snapshot gate.
+    Host(String),
 }
 
 impl ThreadWriteBlock {
-    pub const fn message(self) -> &'static str {
+    /// Why the write stopped, including the host's own reason when it gave one.
+    #[must_use]
+    pub fn message(&self) -> String {
         match self {
             Self::ReadOnlySnapshot => {
                 "threads are read-only without a live host; a static snapshot cannot stage replies"
+                    .to_owned()
             }
             Self::RecruiterLock => {
                 "this company holds a recruiter lock, so no reply can be staged or approved"
+                    .to_owned()
             }
-            Self::EmptyBody => "a reply draft needs a message body",
+            Self::EmptyBody => "a reply draft needs a message body".to_owned(),
+            Self::Host(reason) => reason.clone(),
         }
     }
 }

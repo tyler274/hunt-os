@@ -69,7 +69,7 @@ async fn post_draft(thread_id: &str, request: DraftReplyRequest) -> Result<(), T
         })
         .await
         .map(|_| ())
-        .map_err(|_| ThreadWriteBlock::ReadOnlySnapshot)
+        .map_err(write_block)
 }
 
 /// Approves one draft. The approval is recorded and nothing is sent.
@@ -84,7 +84,18 @@ async fn post_approval(
         })
         .await
         .map(|_| ())
-        .map_err(|_| ThreadWriteBlock::ReadOnlySnapshot)
+        .map_err(write_block)
+}
+
+/// A snapshot or a missing host is the read-only gate; every other failure
+/// keeps the host's own reason.
+fn write_block(err: HuntApiError) -> ThreadWriteBlock {
+    match err {
+        HuntApiError::ReadOnlySnapshot { .. } | HuntApiError::Transport(_) => {
+            ThreadWriteBlock::ReadOnlySnapshot
+        }
+        other => ThreadWriteBlock::Host(other.to_string()),
+    }
 }
 
 #[component]
