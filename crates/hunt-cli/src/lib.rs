@@ -11,6 +11,8 @@ pub mod receipt_report;
 pub mod server;
 pub mod studio;
 pub mod sync_gmail;
+mod wasm_host;
+mod wasm_parity;
 mod work_style;
 mod worktree;
 
@@ -71,6 +73,9 @@ pub enum CliError {
     /// `ci-scope` writes the exact failure line. `main` prints `message` as-is.
     #[error("{message}")]
     CiScope { message: String },
+    /// `check-wasm-parity` already wrote each mismatch. `main` prints `message` as-is.
+    #[error("{message}")]
+    WasmParity { message: String },
     #[error("board argument error: {0}")]
     Board(#[from] agent_board::BoardError),
     #[error(transparent)]
@@ -223,6 +228,8 @@ pub enum Command {
     },
     /// Selects CI DAG jobs or verifies that the selected jobs passed.
     CiScope(ci_scope::CiScopeAction),
+    /// Compares the demo ledger fixture with the native golden the WASM bundle must match.
+    CheckWasmParity(wasm_parity::WasmParityOptions),
     Demo(DemoOptions),
     Migrate {
         db_path: PathBuf,
@@ -289,6 +296,7 @@ pub fn usage_text() -> &'static str {
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt check-ui-csp <index.html>
   hunt check-pii [<root>]
+  hunt check-wasm-parity [<root>] [--bench]
   hunt ci-scope <select|result>
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
@@ -382,6 +390,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "serve" => parse_serve(rest),
         "check-ui-csp" => parse_check_ui_csp(rest),
         "check-pii" => parse_check_pii(rest),
+        "check-wasm-parity" => parse_check_wasm_parity(rest),
         "ci-scope" => parse_ci_scope(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
@@ -1066,6 +1075,42 @@ fn parse_check_pii(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::CheckPii { root })
 }
 
+fn parse_check_wasm_parity(args: &[String]) -> Result<Command, CliError> {
+    let mut root: Option<PathBuf> = None;
+    let mut bench = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--bench" => bench = true,
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for check-wasm-parity: {flag}"
+                )));
+            }
+            positional => {
+                if root.is_some() {
+                    return Err(CliError::InvalidArgs(format!(
+                        "unexpected extra positional argument: {positional}"
+                    )));
+                }
+                root = Some(PathBuf::from(positional));
+            }
+        }
+    }
+    let root = match root {
+        Some(path) => path,
+        None => env::current_dir().map_err(|source| {
+            CliError::InvalidArgs(format!(
+                "check-wasm-parity: cannot resolve the working directory: {source}"
+            ))
+        })?,
+    };
+    Ok(Command::CheckWasmParity(wasm_parity::WasmParityOptions {
+        root,
+        bench,
+    }))
+}
+
 fn parse_ci_scope(args: &[String]) -> Result<Command, CliError> {
     let mut action: Option<ci_scope::CiScopeAction> = None;
     for arg in args {
@@ -1682,6 +1727,19 @@ pub fn execute_with_transport(
             Ok(message) => Ok(CommandOutcome::Ok(message)),
             Err(message) => Err(CliError::CiScope { message }),
         },
+        Command::CheckWasmParity(opts) => match wasm_parity::run_check_wasm_parity(&opts) {
+            Ok(report) => Ok(CommandOutcome::Ok(report.format())),
+            Err(err @ wasm_parity::WasmParityError::Mismatch { .. }) => {
+                // The failing lines were already written to stderr.
+                let _ = err.to_string();
+                Err(CliError::WasmParity {
+                    message: String::new(),
+                })
+            }
+            Err(err) => Err(CliError::WasmParity {
+                message: err.to_string(),
+            }),
+        },
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
         Command::Migrate { db_path, action } => {
             let store = SqliteStore::open(&db_path)?;
@@ -2074,6 +2132,33 @@ mod tests {
         };
         assert!(output.starts_with("Zero-PII check OK (1 "));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_wasm_parity_parses_an_optional_root_and_bench() {
+        let args = ["check-wasm-parity", "/tmp/checkout", "--bench"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let cmd = parse_args(&args).expect("parse");
+        assert_eq!(
+            cmd,
+            Command::CheckWasmParity(wasm_parity::WasmParityOptions {
+                root: PathBuf::from("/tmp/checkout"),
+                bench: true,
+            })
+        );
+        let cmd = parse_args(&["check-wasm-parity".to_owned()]).expect("default root");
+        let Command::CheckWasmParity(opts) = cmd else {
+            panic!("expected CheckWasmParity");
+        };
+        assert!(opts.root.is_absolute());
+        assert!(!opts.bench);
+        let err =
+            parse_args(&["check-wasm-parity".to_owned(), "--nope".to_owned()]).expect_err("flag");
+        assert!(err
+            .to_string()
+            .contains("unknown flag for check-wasm-parity"));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Pins native `hunt-ledger` output on the demo fixture. `scripts/check-wasm-parity.mjs` runs
-//! the compiled `hunt-wasm` module on the same fixture and compares it against the same golden
-//! file, so native and browser results cannot drift apart.
+//! Pins native `hunt-ledger` output on the demo fixture. `hunt check-wasm-parity` runs the
+//! same fixture through the JSON exports `hunt-wasm` compiles into the browser bundle and
+//! compares it against the same golden file, so native and browser results cannot drift apart.
 //!
 //! Regenerate the golden file with `HUNT_BLESS=1 cargo test -p hunt-ledger --test parity`.
 

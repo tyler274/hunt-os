@@ -20,10 +20,12 @@ hunt-domain = { workspace = true }
 hunt-ledger = { workspace = true }
 hunt-search = { workspace = true }
 hunt-store = { workspace = true }
+hunt-wasm = { path = "../hunt-wasm" }
 fancy-regex = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { version = "3", default-features = false }
 thiserror = { workspace = true }
+wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "gc-drc", "runtime", "std"] }
 
 [dev-dependencies]
 hunt-mcp.workspace = true
