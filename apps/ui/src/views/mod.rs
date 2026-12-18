@@ -1,0 +1,5 @@
+//! Ported dashboard views. Each view owns its polling and renders from typed
+//! `hunt-api` responses; pure models live beside the crate root so they are
+//! unit-tested on the host.
+
+pub mod today;

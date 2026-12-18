@@ -2442,9 +2442,11 @@ version = "0.1.0"
 dependencies = [
  "hunt-api",
  "hunt-domain",
+ "js-sys",
  "leptos",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
