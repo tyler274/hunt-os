@@ -189,6 +189,7 @@ async fn dispatch(
                 spawned_by: Set(spawned_by.as_ref().map(ToString::to_string)),
                 fork_from: Set(fork_from.as_ref().map(ToString::to_string)),
                 parked_on: Set(parked_on.map(Seq::get)),
+                last_read_seq: NotSet,
                 last_post_seq: NotSet,
                 last_post_time: NotSet,
             })
@@ -410,7 +411,12 @@ async fn dispatch(
             let messages = rows
                 .into_iter()
                 .map(decode_message)
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
+            // The highest sequence this call returned. A `since` or `seqs` read
+            // records it without moving the stored inbox cursor.
+            if let Some(seen) = messages.iter().map(|message| message.seq.get()).max() {
+                update.last_read_seq = Set(Some(seen));
+            }
             let mentioned = mentioned_since(tx, &agent, cursor).await?;
             if mentioned && AgentState::parse(update.state.as_ref())? == AgentState::Stopped {
                 update.state = Set(AgentState::Active.as_str().to_owned());
@@ -823,7 +829,7 @@ async fn snapshot(
                 spawned_by: row.spawned_by.map(AgentId::parse).transpose()?,
                 fork_from: row.fork_from.map(AgentId::parse).transpose()?,
                 parked_on: row.parked_on.map(Seq::try_from).transpose()?,
-                last_read_seq: row.cursor.map(Seq::try_from).transpose()?,
+                last_read_seq: row.last_read_seq.map(Seq::try_from).transpose()?,
                 last_post_seq: row.last_post_seq.map(Seq::try_from).transpose()?,
                 last_post_time: row.last_post_time,
             })

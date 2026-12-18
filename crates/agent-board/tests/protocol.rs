@@ -26,6 +26,24 @@ fn board_keys_are_exact_and_sequences_are_positive() {
 }
 
 #[test]
+fn seqs_cannot_share_a_cursor_or_topic_filter() {
+    let base = json!({"action":"read","agent":"a","seqs":[1,2]});
+    assert_eq!(validate(base.clone()), Ok(()));
+    for (field, value) in [
+        ("ack_through", json!(1)),
+        ("since", json!(1)),
+        ("topic", json!("work")),
+    ] {
+        let mut read = base.clone();
+        read[field] = value;
+        assert_eq!(validate(read), Err(BoardError::Invalid("seqs")));
+    }
+    let mut too_many = base;
+    too_many["seqs"] = json!((1..=201).collect::<Vec<_>>());
+    assert_eq!(validate(too_many), Err(BoardError::Invalid("seqs")));
+}
+
+#[test]
 fn a_filtered_preview_cannot_advance_the_global_cursor() {
     let mut read = json!({"action":"read","agent":"a","topic":"changes"});
     assert_eq!(validate(read.clone()), Ok(()));

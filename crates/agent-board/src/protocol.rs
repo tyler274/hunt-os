@@ -253,7 +253,7 @@ pub enum BoardCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parked_on: Option<Seq>,
     },
-    /// Name the board. Only the coordinator may set it.
+    /// Name the board. Any caller that can reach the store may set it.
     SetTitle { title: String },
     /// Change a member's model. Only its owner or the coordinator may do so.
     SetModel {
@@ -288,7 +288,9 @@ pub enum BoardCommand {
     /// Read up to 200 messages after optionally acknowledging a visible sequence.
     /// A topic filter cannot be combined with an acknowledgment.
     /// `since` pages without moving the stored cursor. `seqs` fetches those
-    /// sequences in order. `mentions_only` keeps messages that name the reader.
+    /// sequences in order and cannot be combined with `ack_through`, `since`,
+    /// or `topic`. Both still honor `limit` and `mentions_only`. A read that
+    /// returns messages records the highest of them as `last_read_seq`.
     Read {
         agent: AgentId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -484,7 +486,7 @@ pub struct BoardAgent {
     pub fork_from: Option<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_on: Option<Seq>,
-    /// Last sequence this member acknowledged, or the head it joined at.
+    /// Highest sequence a read returned to this member. Not the inbox cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_read_seq: Option<Seq>,
     /// Sequence of this member's latest post.
