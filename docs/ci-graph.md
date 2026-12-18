@@ -7,7 +7,7 @@ HuntOS runs a scoped, parallel GitHub Actions DAG (`.github/workflows/ci.yml`) b
 ```mermaid
 flowchart LR
     SCOPE["1. scope\nSelect CI scope\n(scripts/ci_scope.py select)"]
-    FAST["2. fast-gates\ncargo fmt · Zero-PII\nbash -n · test_ci_scope.py"]
+    FAST["2. fast-gates\ncargo fmt · hunt check-pii\nbash -n · test_ci_scope.py"]
     PY["3. python-orchestrator\nCompile + unittest\n(if python=true)"]
     UI["4. ui-static\nNode 22 check-ui-static.mjs\n(if ui=true)"]
     DENY["5. cargo-deny\nAdvisories, licenses, bans\n(if deps=true)"]
@@ -77,6 +77,7 @@ Branch protection requires only **`CI result`** (`result`). It evaluates `CI_NEE
 Sharing one Cargo cache key across Clippy, `wasm32`, and host test jobs causes target-fingerprint churn and cache thrashing. HuntOS isolates caches by job role and warms them weekly:
 
 - **`Swatinem/rust-cache@v2` Split `shared-key`**:
+  - `fast-gates` (`fast-gates`, for `hunt check-pii`)
   - `clippy-host` (`rust-clippy-host`)
   - `clippy-wasm` (`rust-clippy-wasm`)
   - `test-core` (`rust-test-core`)
@@ -101,7 +102,7 @@ The image pre-installs Ubuntu 24.04 system libraries (`clang`, `lld`, `poppler-u
   nix develop .#agent --command scripts/dev-check.sh --tier touched   # changed crates + static UI gate if UI changed + Python + Zero-PII
   nix develop .#agent --command scripts/dev-check.sh --tier full      # every CI gate: fmt, static UI, host/wasm32 Clippy, workspace tests, WASM parity, Leptos UI build, board swarm scenario
   ```
-  The static UI gate (`scripts/check-ui-static.mjs`) checks app.js syntax, strict CSP, DOM IDs, innerHTML and Zero-PII, and runs in the same dev shell.
+  The static UI gate (`scripts/check-ui-static.mjs`) checks app.js syntax, strict CSP, DOM IDs, and innerHTML, and runs in the same dev shell. The checkout scan is `hunt check-pii` (`fast-gates` and the `zero-pii` stage of `scripts/dev-check.sh`).
 - **Local GitHub Actions execution via `nektos/act`**:
   ```sh
   # Build the cached runner image once locally (mapped by .actrc):

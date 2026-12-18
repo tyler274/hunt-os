@@ -28,6 +28,10 @@ publish = false
 [workspace.dependencies]
 aes-gcm = "0.10"
 base64 = "0.23"
+# Lookahead-capable regex. The `regex` crate cannot express the zero-PII
+# exemptions (`example.com`, retina suffixes, `555`), which the Python scan
+# writes as `(?!...)`.
+fancy-regex = "0.14"
 getrandom = "0.4"
 hmac = "0.12"
 hunt-domain = { path = "crates/hunt-domain" }

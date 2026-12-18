@@ -4,6 +4,7 @@ mod board;
 pub mod cred;
 pub mod csp;
 pub mod demo;
+mod pii;
 mod prep_guide;
 pub mod receipt_report;
 pub mod server;
@@ -62,6 +63,9 @@ pub enum CliError {
     /// `check-ui-csp` already wrote each violation. `main` prints `message` as-is.
     #[error("{message}")]
     Csp { message: String },
+    /// `check-pii` already wrote each finding. `main` prints `message` as-is.
+    #[error("{message}")]
+    Pii { message: String },
     #[error("board argument error: {0}")]
     Board(#[from] agent_board::BoardError),
     #[error(transparent)]
@@ -206,6 +210,10 @@ pub enum Command {
     CheckUiCsp {
         html_path: PathBuf,
     },
+    /// Scans the git checkout for personal contact details and token prefixes.
+    CheckPii {
+        root: PathBuf,
+    },
     Demo(DemoOptions),
     Migrate {
         db_path: PathBuf,
@@ -271,6 +279,7 @@ pub fn usage_text() -> &'static str {
   hunt receipt-report --ledger <applications.json> --input-json <gmail.json> --account <acct> [--day <YYYY-MM-DD>] [--json]
   hunt serve --db <db_path> [--ui-dir <apps/ui/static>] [--port <8787>]
   hunt check-ui-csp <index.html>
+  hunt check-pii [<root>]
   hunt demo [--port <8787>] [--ui-dir <apps/ui/static>] [--db <db_path>] [--export-only <out_dir>]
   hunt migrate [--db <db_path>] [up|status]
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
@@ -359,6 +368,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "receipt-report" => receipt_report::parse_receipt_report(rest),
         "serve" => parse_serve(rest),
         "check-ui-csp" => parse_check_ui_csp(rest),
+        "check-pii" => parse_check_pii(rest),
         "demo" => parse_demo(rest),
         "migrate" => parse_migrate(rest),
         "watchlist" => parse_watchlist(rest),
@@ -1011,6 +1021,37 @@ fn parse_check_ui_csp(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::CheckUiCsp { html_path })
 }
 
+fn parse_check_pii(args: &[String]) -> Result<Command, CliError> {
+    let mut root: Option<PathBuf> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            flag if flag.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for check-pii: {flag}"
+                )));
+            }
+            positional => {
+                if root.is_some() {
+                    return Err(CliError::InvalidArgs(format!(
+                        "unexpected extra positional argument: {positional}"
+                    )));
+                }
+                root = Some(PathBuf::from(positional));
+            }
+        }
+    }
+    let root = match root {
+        Some(path) => path,
+        None => env::current_dir().map_err(|source| {
+            CliError::InvalidArgs(format!(
+                "check-pii: cannot resolve the working directory: {source}"
+            ))
+        })?,
+    };
+    Ok(Command::CheckPii { root })
+}
+
 fn parse_serve(args: &[String]) -> Result<Command, CliError> {
     let mut db_path: Option<PathBuf> = None;
     let mut ui_dir: Option<PathBuf> = None;
@@ -1589,6 +1630,15 @@ pub fn execute_with_transport(
                 message: err.to_string(),
             }),
         },
+        Command::CheckPii { root } => match pii::run_check_pii(&root) {
+            Ok(report) => Ok(CommandOutcome::Ok(report.format_line())),
+            Err(pii::PiiCheckError::Findings) => Err(CliError::Pii {
+                message: String::new(),
+            }),
+            Err(err) => Err(CliError::Pii {
+                message: err.to_string(),
+            }),
+        },
         Command::Demo(opts) => Ok(CommandOutcome::Ok(run_demo(&opts)?)),
         Command::Migrate { db_path, action } => {
             let store = SqliteStore::open(&db_path)?;
@@ -1927,6 +1977,59 @@ mod tests {
         fs::write(&html_path, "<html><body style=\"color:red\"></body></html>").expect("rewrite");
         let err = execute(Command::CheckUiCsp { html_path }).expect_err("unsafe html fails");
         assert!(matches!(err, CliError::Csp { .. }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_pii_parses_an_optional_root() {
+        let args = ["check-pii", "/tmp/checkout"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let cmd = parse_args(&args).expect("parse");
+        assert_eq!(
+            cmd,
+            Command::CheckPii {
+                root: PathBuf::from("/tmp/checkout")
+            }
+        );
+        let cmd = parse_args(&["check-pii".to_owned()]).expect("default root");
+        let Command::CheckPii { root } = cmd else {
+            panic!("expected CheckPii");
+        };
+        assert!(root.is_absolute());
+        let err = parse_args(&["check-pii".to_owned(), "--nope".to_owned()]).expect_err("flag");
+        assert!(err.to_string().contains("unknown flag for check-pii"));
+    }
+
+    #[test]
+    fn check_pii_command_fails_on_a_personal_email() {
+        let dir = env::temp_dir().join(format!(
+            "hunt-cli-pii-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&dir).expect("tmpdir");
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .expect("git init")
+            .success());
+        let email = format!("{}@personal.test", ["ada"].join(""));
+        fs::write(dir.join("notes.md"), format!("operator {email}\n")).expect("write");
+
+        let err = execute(Command::CheckPii { root: dir.clone() }).expect_err("finding");
+        assert!(matches!(err, CliError::Pii { message } if message.is_empty()));
+
+        fs::write(dir.join("notes.md"), "local only\n").expect("rewrite");
+        let outcome = execute(Command::CheckPii { root: dir.clone() }).expect("clean");
+        let CommandOutcome::Ok(output) = outcome else {
+            panic!("expected Ok");
+        };
+        assert!(output.starts_with("Zero-PII check OK (1 "));
         let _ = fs::remove_dir_all(&dir);
     }
 
