@@ -8,6 +8,7 @@ use leptos::ev;
 use leptos::prelude::*;
 
 use crate::nav::{storage_keys, DashboardView, DisplayMode, NavGroup, Theme};
+use crate::views::ledger::LedgerView;
 use crate::views::swarm::SwarmView;
 use crate::views::today::TodayView;
 
@@ -412,6 +413,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                         view! { <TodayView active=active/> }.into_any()
                     }
                     DashboardView::Swarm => view! { <SwarmView/> }.into_any(),
+                    DashboardView::Ledger => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <LedgerView active=active/> }.into_any()
+                    }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
                     }
