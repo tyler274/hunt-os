@@ -12,6 +12,7 @@ pub mod server;
 pub mod studio;
 pub mod sync_gmail;
 mod work_style;
+mod worktree;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -152,6 +153,8 @@ pub enum Command {
         db_path: PathBuf,
         command: agent_board::BoardCommand,
     },
+    /// Claim a linked git worktree, run a command confined to it, or remove it.
+    BoardWorktree(worktree::WorktreeAction),
     Import {
         json_path: PathBuf,
         db_path: PathBuf,
@@ -300,6 +303,9 @@ pub fn usage_text() -> &'static str {
   hunt board status
   hunt board graph
   hunt board export
+  hunt board worktree add --agent ID --path WORKTREE [--ttl-secs N]
+  hunt board worktree run --agent ID --path WORKTREE -- COMMAND [ARG ...]
+  hunt board worktree remove --agent ID --path WORKTREE
   All board actions accept [--board-db PATH] (default: HUNT_BOARD_DB or ~/.hunt-os/board.db).
   Board replies are JSON; a denied claim exits 2.
   hunt ashby-readiness --ledger <applications.json> [--db <db_path>] [--id <tracker_id>...] [--status <status>...] [--interval-secs <3>]
@@ -1264,6 +1270,7 @@ pub fn execute_with_transport(
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
         Command::Board { db_path, command } => board::execute(db_path, command),
+        Command::BoardWorktree(action) => worktree::execute(action),
         Command::Cred(opts) => cred::execute(opts),
         Command::AshbyReadiness(opts) => {
             let raw =

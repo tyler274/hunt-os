@@ -300,11 +300,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install fast Linux linker & poppler-utils (GitHub runner)
+      - name: Install fast Linux linker, poppler-utils & bubblewrap (GitHub runner)
         if: env.ACT == ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld poppler-utils
+          sudo apt-get install -y --no-install-recommends bubblewrap clang lld poppler-utils
+          # Ubuntu's bubblewrap is not setuid, so it needs a user namespace.
+          # The runner's AppArmor policy denies that unless the restriction is lifted.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install pinned Rust toolchain (GitHub runner)
         if: env.ACT == ''

@@ -4,6 +4,9 @@ use agent_board_cli::Action;
 use std::path::PathBuf;
 
 pub(super) fn parse(args: &[String]) -> Result<Command, CliError> {
+    if args.first().is_some_and(|action| action == "worktree") {
+        return Ok(Command::BoardWorktree(super::worktree::parse(&args[1..])?));
+    }
     match agent_board_cli::parse(args).map_err(|e| match e {
         agent_board_cli::CliError::InvalidArgs(message) => CliError::InvalidArgs(message),
         agent_board_cli::CliError::Board(error) => CliError::Board(error),
