@@ -30,6 +30,11 @@ use crate::ledger::{
     ApplicationStatusResponse, ApplicationStatusUpdate, DemoInfo, HealthResponse, PipelineStats,
     PolicyCheckResponse, SearchResponse, TrackerLedgerFile,
 };
+use crate::watchlist::{
+    DeleteWatchedCompanyResponse, NewWatchedCompany, PostingActionResponse, ScanCompanyResponse,
+    ScanWatchlistRequest, ScanWatchlistResponse, WatchedCompanyPatch, WatchedCompanyResponse,
+    WatchlistResponse, WatchlistSyncResponse,
+};
 
 /// Free-form JSON payload for routes whose tab has not been ported yet.
 pub type JsonValue = serde_json::Value;
@@ -40,6 +45,10 @@ pub struct DeletedResponse {
     pub deleted: bool,
     pub id: String,
 }
+
+/// Empty JSON object a route accepts but does not read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmptyBody {}
 
 macro_rules! get_endpoint {
     ($(#[$meta:meta])* $name:ident, $op:literal, $path:literal, $resp:ty $(, snapshot = $file:literal)?) => {
@@ -711,52 +720,55 @@ id_body_endpoint!(
 
 get_endpoint!(
     /// `GET /api/watchlist`.
-    GetWatchlist, "get_watchlist", "/api/watchlist", JsonValue
+    GetWatchlist, "get_watchlist", "/api/watchlist", WatchlistResponse
 );
 
 body_endpoint!(
     /// `POST /api/watchlist`.
-    CreateWatchedCompany, "create_watched_company", Post, "/api/watchlist", JsonValue,
-    JsonValue
+    CreateWatchedCompany, "create_watched_company", Post, "/api/watchlist", NewWatchedCompany,
+    WatchedCompanyResponse
 );
 
 id_body_endpoint!(
     /// `PATCH /api/watchlist/{id}`.
-    UpdateWatchedCompany, "update_watched_company", Patch, "/api/watchlist/", "", JsonValue,
-    JsonValue
+    UpdateWatchedCompany, "update_watched_company", Patch, "/api/watchlist/", "",
+    WatchedCompanyPatch, WatchedCompanyResponse
 );
 
 id_endpoint!(
     /// `DELETE /api/watchlist/{id}`.
-    DeleteWatchedCompany, "delete_watched_company", Delete, "/api/watchlist/", "", JsonValue
+    DeleteWatchedCompany, "delete_watched_company", Delete, "/api/watchlist/", "",
+    DeleteWatchedCompanyResponse
 );
 
 id_endpoint!(
     /// `POST /api/watchlist/{id}/scan`.
-    ScanWatchedCompany, "scan_watched_company", Post, "/api/watchlist/", "/scan", JsonValue
+    ScanWatchedCompany, "scan_watched_company", Post, "/api/watchlist/", "/scan",
+    ScanCompanyResponse
 );
 
 body_endpoint!(
     /// `POST /api/watchlist/scan`.
-    ScanWatchlist, "scan_watchlist", Post, "/api/watchlist/scan", JsonValue, JsonValue
+    ScanWatchlist, "scan_watchlist", Post, "/api/watchlist/scan", ScanWatchlistRequest,
+    ScanWatchlistResponse
 );
 
 body_endpoint!(
     /// `POST /api/watchlist/sync-from-apps`.
     SyncWatchlistFromApps, "sync_watchlist_from_apps", Post, "/api/watchlist/sync-from-apps",
-    JsonValue, JsonValue
+    EmptyBody, WatchlistSyncResponse
 );
 
 id_endpoint!(
     /// `POST /api/watchlist/postings/{id}/queue`.
     QueueDiscoveredPosting, "queue_discovered_posting", Post, "/api/watchlist/postings/",
-    "/queue", JsonValue
+    "/queue", PostingActionResponse
 );
 
 id_endpoint!(
     /// `POST /api/watchlist/postings/{id}/dismiss`.
     DismissDiscoveredPosting, "dismiss_discovered_posting", Post, "/api/watchlist/postings/",
-    "/dismiss", JsonValue
+    "/dismiss", PostingActionResponse
 );
 
 /// `GET /api/browser/scripts`; desktop `list_browser_scripts`.
