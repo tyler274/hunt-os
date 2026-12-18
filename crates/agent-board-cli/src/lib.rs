@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub mod mcp;
 pub mod runtime;
 pub mod wait;
 
@@ -44,6 +45,10 @@ pub enum Action {
     /// Print the spawn plan. Does not launch a harness.
     Spawn {
         request: SpawnRequest,
+    },
+    /// Serve the twelve board tools over stdio MCP.
+    Mcp {
+        db_path: PathBuf,
     },
     /// Remove a supervisor worktree after the dirty and merged checks.
     KillWorktree {
@@ -98,6 +103,13 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
         }
     }
     let db_path = flags.remove("--board-db").map(PathBuf::from);
+    if action == "mcp" {
+        let Some(path) = db_path else {
+            return Err(CliError::InvalidArgs("mcp requires --board-db PATH".into()));
+        };
+        reject_unknown("mcp", &flags)?;
+        return Ok(Action::Mcp { db_path: path });
+    }
     if action == "wait" {
         return parse_wait(db_path, &mut flags);
     }

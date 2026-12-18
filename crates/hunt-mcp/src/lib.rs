@@ -97,7 +97,7 @@ impl ToolRegistry {
         self.tools.values().collect()
     }
 
-    /// Constructs the canonical 36-tool HuntOS MCP registry matching
+    /// Constructs the canonical HuntOS MCP registry matching
     /// `orchestrator/hunt_orchestrator/config.py`.
     pub fn default_hunt_tools() -> Result<Self, RegistryError> {
         let mut registry = Self::new();
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn default_registry_contains_all_34_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 36);
+        assert_eq!(registry.list().len(), 41);
 
         let status = registry
             .get("credential_status")
@@ -522,12 +522,17 @@ mod tests {
             "board_join",
             "board_post",
             "board_read",
+            "board_wait",
             "board_claim",
             "board_release",
             "board_status",
+            "board_roster",
             "board_graph",
             "board_reap",
             "board_brief",
+            "board_task",
+            "board_overview",
+            "board_monitor",
             "board_export",
         ] {
             let spec = registry.get(name).expect("coordination tool registered");

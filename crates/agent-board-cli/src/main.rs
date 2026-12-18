@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use agent_board::{BoardReply, BoardStore};
-use agent_board_cli::{parse, runtime, wait, Action};
+use agent_board_cli::{mcp, parse, runtime, wait, Action};
 use std::{
     env,
     error::Error,
@@ -31,6 +31,7 @@ agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base
 agent-board status
 agent-board graph
 agent-board export
+agent-board mcp --board-db PATH
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
 Denied claims return exit code 2. Other errors return 1.
@@ -183,6 +184,11 @@ fn run() -> Result<ExitCode> {
                         "env": plan.launch.env,
                     })
                 );
+            }
+            Action::Mcp { db_path } => {
+                let stdin = std::io::stdin();
+                let stdout = std::io::stdout();
+                mcp::serve(&db_path, stdin.lock(), stdout.lock())?;
             }
             Action::KillWorktree {
                 repo,

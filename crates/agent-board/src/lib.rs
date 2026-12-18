@@ -18,3 +18,6 @@ pub use tasks::{newly_unblocked, reject_cycle, resolve_status};
 mod store;
 #[cfg(feature = "sqlite")]
 pub use store::{board_db_path, BoardStore, StoreError};
+
+#[cfg(feature = "sqlite")]
+pub mod mcp;
