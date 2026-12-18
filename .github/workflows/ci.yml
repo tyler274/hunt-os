@@ -304,7 +304,7 @@ jobs:
         if: env.ACT == ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld poppler-utils
+          sudo apt-get install -y --no-install-recommends bubblewrap clang lld poppler-utils
 
       - name: Install pinned Rust toolchain (GitHub runner)
         if: env.ACT == ''

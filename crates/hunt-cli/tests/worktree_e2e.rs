@@ -192,7 +192,9 @@ fn worktree_run_refuses_writes_outside_the_claim() {
             "true",
         ])
         .env("HUNT_BOARD_DB", db.with_extension("unused"))
-        .env("PATH", "/usr/bin:/bin")
+        // Ubuntu installs bwrap in /usr/bin. Drop that directory so the
+        // refusal is the missing sandbox, not a PATH that still finds it.
+        .env("PATH", "/bin")
         .output()
         .expect("spawn without bwrap");
     assert!(
