@@ -8,6 +8,7 @@ pub mod apply;
 pub mod browser;
 pub mod charts;
 pub mod client;
+pub mod contracts;
 pub mod ledger;
 pub mod nav;
 pub mod swarm;
