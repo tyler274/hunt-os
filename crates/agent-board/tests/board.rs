@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use agent_board::{
-    AgentId, AgentState, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage,
-    BoardReply, MessageKind, ResourceKey, Seq, Topic,
+    AgentId, AgentState, ArtifactKind, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
+    BoardMessage, BoardReply, GroupId, GroupStatus, MessageKind, ResourceKey, Seq, StallKind,
+    TaskId, TaskPriority, TaskStatus, Topic,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -172,6 +173,14 @@ fn retries_are_deduplicated_per_sender_across_handles() {
     assert_eq!(inbox(&store, read(None, None)).len(), 2);
 }
 
+fn task(name: &str) -> TaskId {
+    TaskId::parse(name).unwrap()
+}
+
+fn group(name: &str) -> GroupId {
+    GroupId::parse(name).unwrap()
+}
+
 fn keys(resources: &[&str]) -> Vec<ResourceKey> {
     resources
         .iter()
@@ -189,7 +198,7 @@ fn claim(name: &str, resources: &[&str]) -> BoardCommand {
 }
 
 fn edges(store: &BoardStore) -> Vec<BoardEdge> {
-    let BoardReply::Graph { edges } = store.apply(BoardCommand::Graph, 200).unwrap() else {
+    let BoardReply::Graph { edges, .. } = store.apply(BoardCommand::Graph, 200).unwrap() else {
         panic!("expected mention graph")
     };
     edges
@@ -895,4 +904,285 @@ fn join_state_defaults_to_active_on_the_wire() {
         "action": "join", "agent": "a", "harness": "h", "role": "r", "state": "asleep"
     }))
     .is_err());
+}
+
+fn tasks(store: &BoardStore, now: i64) -> Vec<agent_board::Task> {
+    let BoardReply::Tasks { tasks } = store.apply(BoardCommand::Tasks, now).unwrap() else {
+        panic!("expected tasks")
+    };
+    tasks
+}
+
+#[test]
+fn task_dag_rejects_cycles_and_unblocks_when_prerequisites_finish() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    join(&store, "beta");
+    store
+        .apply(
+            BoardCommand::UpsertTask {
+                agent: id("alpha"),
+                id: task("root"),
+                title: "root".into(),
+                group: None,
+                owner: Some(id("alpha")),
+                status: TaskStatus::InProgress,
+                depends_on: Vec::new(),
+                priority: TaskPriority::default(),
+                claimed_resources: keys(&["src/lib.rs"]),
+            },
+            2,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::UpsertTask {
+                agent: id("alpha"),
+                id: task("child"),
+                title: "child".into(),
+                group: None,
+                owner: Some(id("beta")),
+                status: TaskStatus::Pending,
+                depends_on: vec![task("root")],
+                priority: TaskPriority::new(10).unwrap(),
+                claimed_resources: Vec::new(),
+            },
+            3,
+        )
+        .unwrap();
+    let blocked = tasks(&store, 4);
+    let child = blocked
+        .iter()
+        .find(|task| task.id.as_str() == "child")
+        .unwrap();
+    assert_eq!(child.status, TaskStatus::Blocked);
+    let err = store
+        .apply(
+            BoardCommand::UpsertTask {
+                agent: id("alpha"),
+                id: task("root"),
+                title: "root".into(),
+                group: None,
+                owner: Some(id("alpha")),
+                status: TaskStatus::InProgress,
+                depends_on: vec![task("child")],
+                priority: TaskPriority::default(),
+                claimed_resources: Vec::new(),
+            },
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Board(BoardError::TaskCycle)));
+    let BoardReply::TaskSaved {
+        task: saved,
+        unblocked,
+    } = store
+        .apply(
+            BoardCommand::SetTaskStatus {
+                agent: id("alpha"),
+                id: task("root"),
+                status: TaskStatus::Done,
+            },
+            6,
+        )
+        .unwrap()
+    else {
+        panic!("expected task saved")
+    };
+    assert_eq!(saved.status, TaskStatus::Done);
+    assert_eq!(unblocked, vec![task("child")]);
+    let after = tasks(&store, 7);
+    let child = after
+        .iter()
+        .find(|task| task.id.as_str() == "child")
+        .unwrap();
+    assert_eq!(child.status, TaskStatus::Pending);
+    store.apply(claim("alpha", &["src/lib.rs"]), 8).unwrap();
+    let BoardReply::Graph {
+        edges: _,
+        tasks: dag,
+        claims,
+    } = store.apply(BoardCommand::Graph, 9).unwrap()
+    else {
+        panic!("expected graph")
+    };
+    assert_eq!(dag.len(), 1);
+    // `from` waits on `to`: the child cannot leave Blocked until root is Done.
+    assert_eq!(dag[0].from.as_str(), "child");
+    assert_eq!(dag[0].to.as_str(), "root");
+    assert_eq!(claims.len(), 1);
+}
+
+#[test]
+fn overview_keeps_goal_ordered_groups_and_artifact_timeline() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    store
+        .apply(
+            BoardCommand::SetGoal {
+                agent: id("alpha"),
+                goal: Some("ship the parser".into()),
+            },
+            1,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::UpsertGroup {
+                agent: id("alpha"),
+                id: group("later"),
+                title: "later".into(),
+                position: 2,
+                status: GroupStatus::Pending,
+                owner: None,
+                summary: String::new(),
+            },
+            2,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::UpsertGroup {
+                agent: id("alpha"),
+                id: group("first"),
+                title: "first".into(),
+                position: 1,
+                status: GroupStatus::Active,
+                owner: Some(id("alpha")),
+                summary: "parsing".into(),
+            },
+            3,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::AddArtifact {
+                agent: id("alpha"),
+                id: "shot-1".into(),
+                kind: ArtifactKind::Screenshot,
+                title: "pane".into(),
+                target: "artifacts/pane.png".into(),
+                task: None,
+                group: Some(group("first")),
+            },
+            4,
+        )
+        .unwrap();
+    let BoardReply::Overview { overview } = store.apply(BoardCommand::Overview, 5).unwrap() else {
+        panic!("expected overview")
+    };
+    assert_eq!(overview.goal.as_deref(), Some("ship the parser"));
+    assert_eq!(overview.groups[0].id.as_str(), "first");
+    assert_eq!(overview.groups[1].id.as_str(), "later");
+    assert_eq!(overview.artifacts.len(), 1);
+    assert_eq!(overview.artifacts[0].kind, ArtifactKind::Screenshot);
+    assert_eq!(overview.artifacts[0].created_at, 4);
+}
+
+#[test]
+fn stall_monitor_names_the_member_who_can_unstick_progress() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    store.apply(claim("alpha", &["src/lib.rs"]), 1).unwrap();
+    let BoardReply::Stall { report } = store
+        .apply(
+            BoardCommand::CheckStall {
+                silence_secs: 30,
+                mention_secs: 30,
+            },
+            1_000,
+        )
+        .unwrap()
+    else {
+        panic!("expected stall")
+    };
+    assert_eq!(report.stale_claims.len(), 1);
+    let recommendation = report.recommendation.expect("recommendation");
+    assert_eq!(recommendation.kind, StallKind::StaleClaim);
+    assert_eq!(recommendation.member.as_str(), "alpha");
+
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    join(&store, "beta");
+    send(
+        &store,
+        post("alpha", None, "work", "beta please look @beta", None),
+    );
+    let BoardReply::Stall { report } = store
+        .apply(
+            BoardCommand::CheckStall {
+                silence_secs: 3_600,
+                mention_secs: 1,
+            },
+            1_000,
+        )
+        .unwrap()
+    else {
+        panic!("expected stall")
+    };
+    assert_eq!(report.unacked_mentions.len(), 1);
+    let recommendation = report.recommendation.expect("recommendation");
+    assert_eq!(recommendation.kind, StallKind::UnackedMention);
+    assert_eq!(recommendation.member.as_str(), "beta");
+
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    store
+        .apply(
+            BoardCommand::UpsertTask {
+                agent: id("alpha"),
+                id: task("ready"),
+                title: "ready".into(),
+                group: None,
+                owner: None,
+                status: TaskStatus::Pending,
+                depends_on: Vec::new(),
+                priority: TaskPriority::default(),
+                claimed_resources: Vec::new(),
+            },
+            100,
+        )
+        .unwrap();
+    let BoardReply::Stall { report } = store
+        .apply(
+            BoardCommand::CheckStall {
+                silence_secs: 3_600,
+                mention_secs: 3_600,
+            },
+            100,
+        )
+        .unwrap()
+    else {
+        panic!("expected stall")
+    };
+    assert_eq!(report.ready_blocked.len(), 1);
+    let recommendation = report.recommendation.expect("recommendation");
+    assert_eq!(recommendation.kind, StallKind::ReadyBlocked);
+    assert_eq!(recommendation.member.as_str(), "alpha");
+
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    let BoardReply::Stall { report } = store
+        .apply(
+            BoardCommand::CheckStall {
+                silence_secs: 5,
+                mention_secs: 5,
+            },
+            200,
+        )
+        .unwrap()
+    else {
+        panic!("expected stall")
+    };
+    assert!(report.silent);
+    assert_eq!(
+        report.recommendation.expect("recommendation").kind,
+        StallKind::Silence
+    );
 }

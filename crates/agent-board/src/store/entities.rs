@@ -92,6 +92,78 @@ pub(super) mod meta {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub(super) mod task {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "board_task")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub title: String,
+        pub group_id: Option<String>,
+        pub owner: Option<String>,
+        /// See [`crate::TaskStatus`].
+        pub status: String,
+        /// JSON array of prerequisite task ids.
+        pub depends_json: String,
+        pub priority: i32,
+        /// JSON array of resource keys the task expects its owner to hold.
+        pub resources_json: String,
+        pub updated_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(super) mod group {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "board_group")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub title: String,
+        pub position: i32,
+        /// See [`crate::GroupStatus`].
+        pub status: String,
+        pub owner: Option<String>,
+        pub summary: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(super) mod artifact {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "board_artifact")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        /// See [`crate::ArtifactKind`].
+        pub kind: String,
+        pub title: String,
+        pub target: String,
+        pub task_id: Option<String>,
+        pub group_id: Option<String>,
+        pub created_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub(super) mod claim {
     use sea_orm::entity::prelude::*;
 

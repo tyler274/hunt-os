@@ -3,7 +3,7 @@
 use sea_orm::{DbBackend, Schema};
 use sea_orm_migration::{prelude::*, MigrationName};
 
-use super::entities::{agent, claim, mention, message, meta};
+use super::entities::{agent, artifact, claim, group, mention, message, meta, task};
 
 #[derive(Debug)]
 pub(super) struct Migrator;
@@ -17,6 +17,7 @@ impl MigratorTrait for Migrator {
             Box::new(BoardAgentState),
             Box::new(SwarmParity),
             Box::new(BoardAgentLastReadSeq),
+            Box::new(TaskDag),
         ]
     }
 }
@@ -345,6 +346,63 @@ impl MigrationTrait for BoardAgentLastReadSeq {
     }
 }
 
+#[derive(Debug)]
+struct TaskDag;
+
+impl MigrationName for TaskDag {
+    fn name(&self) -> &str {
+        "m20261218_000006_task_dag"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for TaskDag {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let schema = Schema::new(DbBackend::Sqlite);
+        for mut table in [
+            schema.create_table_from_entity(task::Entity),
+            schema.create_table_from_entity(group::Entity),
+            schema.create_table_from_entity(artifact::Entity),
+        ] {
+            manager
+                .create_table(table.if_not_exists().to_owned())
+                .await?;
+        }
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_board_group_position")
+                    .table(group::Entity)
+                    .col(group::Column::Position)
+                    .col(group::Column::Id)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_board_artifact_created")
+                    .table(artifact::Entity)
+                    .col(artifact::Column::CreatedAt)
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for table in [
+            Table::drop().table(artifact::Entity).if_exists().to_owned(),
+            Table::drop().table(group::Entity).if_exists().to_owned(),
+            Table::drop().table(task::Entity).if_exists().to_owned(),
+        ] {
+            manager.drop_table(table).await?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,8 +416,9 @@ mod tests {
         rt.run(async {
             let db = Database::connect("sqlite::memory:").await.unwrap();
             Migrator::up(&db, None).await.unwrap();
-            // Roll back past the state column and the later swarm-parity columns.
-            Migrator::down(&db, Some(3)).await.unwrap();
+            // Roll back the task DAG, last-read column, and swarm-parity columns
+            // so the next step is the one that adds agent state.
+            Migrator::down(&db, Some(4)).await.unwrap();
             let manager = SchemaManager::new(&db);
             assert!(!manager.has_column("board_agent", "state").await.unwrap());
             // An unset column is omitted from the INSERT, matching the old schema.
