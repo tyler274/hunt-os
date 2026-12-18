@@ -3423,6 +3423,26 @@ pub fn campaign_today() -> CalendarDate {
     CAMPAIGN_TIME_ZONE.date_at(secs)
 }
 
+/// Where a long-lived process reads the campaign day from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CampaignClock {
+    /// The wall clock in [`CAMPAIGN_TIME_ZONE`], re-read on every call.
+    #[default]
+    Live,
+    /// A fixed campaign day, for replays and deterministic tests.
+    Fixed(CalendarDate),
+}
+
+impl CampaignClock {
+    /// Returns the campaign day this clock reports now.
+    pub fn today(&self) -> CalendarDate {
+        match self {
+            Self::Live => campaign_today(),
+            Self::Fixed(day) => day.clone(),
+        }
+    }
+}
+
 /// Returns today's UTC calendar date formatted as `YYYY-MM-DD` using stdlib only.
 pub fn today_iso_utc() -> String {
     let secs = SystemTime::now()

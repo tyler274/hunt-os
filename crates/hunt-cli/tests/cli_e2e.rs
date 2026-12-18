@@ -11,14 +11,14 @@ use hunt_cli::{
     start_demo_server, start_local_server, DemoOptions, LocalServerConfig, DEMO_VAULT_PASSPHRASE,
 };
 use hunt_domain::{
-    ApplicationStatus, AtsPlatform, CommunicationChannel, CompanyPolicy, CompanySlug,
+    ApplicationStatus, AtsPlatform, CalendarDate, CommunicationChannel, CompanyPolicy, CompanySlug,
     EngagementModel, InterviewPack, MessageDirection, Opportunity, OpportunityId, OpportunityKind,
     RecruiterChannel, RecruiterLock, RecruiterMessage, RecruiterThread, ReplyApprovalState,
     RoleTrack, RollingCap, SowStage, SubmittedVia,
 };
 use hunt_store::{
-    decrypt_vault_json, EncryptedVaultEnvelope, SqliteStore, VaultSnapshotPayload, VAULT_CIPHER_ID,
-    VAULT_ENVELOPE_VERSION, VAULT_KDF_ID, VAULT_PBKDF2_ITERATIONS,
+    decrypt_vault_json, CampaignClock, EncryptedVaultEnvelope, SqliteStore, VaultSnapshotPayload,
+    VAULT_CIPHER_ID, VAULT_ENVELOPE_VERSION, VAULT_KDF_ID, VAULT_PBKDF2_ITERATIONS,
 };
 
 struct TempDirGuard {
@@ -121,9 +121,11 @@ fn hunt_cli_imports_closed_rows_and_counts_them_apart_from_declines() {
         "stdout: {stats_stdout}"
     );
 
-    // The live JSON API loads `closed` rows instead of failing the whole ledger.
-    let handle = start_local_server(LocalServerConfig::new(db_path.clone(), None, 0))
-        .expect("start loopback server");
+    // The live JSON API loads `closed` rows instead of failing the whole ledger. Pin the
+    // campaign day to the fixture's so "submitted today" holds at any wall-clock time.
+    let mut config = LocalServerConfig::new(db_path.clone(), None, 0);
+    config.clock = CampaignClock::Fixed(CalendarDate::parse("2026-12-17").expect("valid date"));
+    let handle = start_local_server(config).expect("start loopback server");
     let addr = handle.addr();
 
     let (s_apps, b_apps) = tcp_http_request(
