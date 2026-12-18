@@ -29,10 +29,10 @@ use hunt_domain::{
 use hunt_ledger::opportunity_search_document;
 use hunt_search::{HybridIndex, SearchDocument, SearchQuery};
 use hunt_store::{
-    campaign_today, today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus,
-    ApplyItemUpdate, ApplyMode, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment,
-    AssessmentKind, AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage,
-    B2bVertical, BrowserScriptFilter, CandidateAnswer, CandidateAnswerPatch, DraftInput,
+    today_iso_utc, validate_no_pii, AnswerCategory, AnswerStatus, ApplyItemStatus, ApplyItemUpdate,
+    ApplyMode, ApplyRunItem, ApplyRunStatus, ApplyRunWithItems, Assessment, AssessmentKind,
+    AssessmentPatch, AssessmentStatus, B2bLead, B2bLeadPatch, B2bStage, B2bVertical,
+    BrowserScriptFilter, CampaignClock, CandidateAnswer, CandidateAnswerPatch, DraftInput,
     FundraisingFirmPatch, FundraisingSummary, ImprovementTargetArea, NewBrowserScript,
     NewPracticeProblem, NewWatchedCompany, PostingStatus, PracticeAttempt, PracticeDifficulty,
     PracticeLanguage, PracticeTestCase, SelfImprovementProposal, SqliteStore, StoreError,
@@ -96,6 +96,8 @@ pub struct LocalServerConfig {
     pub updated_at: String,
     pub demo_info: Option<DemoServerInfo>,
     pub demo_vault_path: Option<PathBuf>,
+    /// Source of the campaign day for stats, policy caps and the apply gate.
+    pub clock: CampaignClock,
 }
 
 impl LocalServerConfig {
@@ -109,6 +111,7 @@ impl LocalServerConfig {
             updated_at: DEFAULT_UPDATED_AT.to_owned(),
             demo_info: None,
             demo_vault_path: None,
+            clock: CampaignClock::Live,
         }
     }
 }
@@ -1058,7 +1061,7 @@ fn api_stats(config: &LocalServerConfig) -> HttpResponse {
         config.daily_goal,
         &config.campaign_name,
         &updated_at,
-        &campaign_today(),
+        &config.clock.today(),
     ) {
         Ok(stats) => match serde_json::to_value(stats) {
             Ok(val) => HttpResponse::json_ok(&val),
@@ -1236,7 +1239,7 @@ fn api_policy_check(config: &LocalServerConfig, query: &str) -> HttpResponse {
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
-    match store.check_submission_policy(&company, &opp_id, &campaign_today()) {
+    match store.check_submission_policy(&company, &opp_id, &config.clock.today()) {
         Ok(()) => HttpResponse::json_ok(&json!({
             "allowed": true,
             "company": company,
@@ -1379,6 +1382,7 @@ fn evaluate_queue_policy(
     company_slug: &CompanySlug,
     opp_id: &OpportunityId,
     req_id: &str,
+    today: &CalendarDate,
 ) -> Result<QueuePolicyDecision, StoreError> {
     let company_opps = store.list_opportunities_by_company(company_slug)?;
     let trimmed_req = req_id.trim();
@@ -1398,7 +1402,7 @@ fn evaluate_queue_policy(
         });
     }
 
-    match store.check_submission_policy(company_slug, opp_id, &campaign_today()) {
+    match store.check_submission_policy(company_slug, opp_id, today) {
         Ok(()) => Ok(QueuePolicyDecision::Allowed {
             reason: "Passed recruiter-lock, rolling-cap, and duplicate checks".to_owned(),
         }),
@@ -1571,15 +1575,16 @@ fn api_discover_with_transport(
         }
     };
 
+    let today = config.clock.today();
     let mut results = Vec::with_capacity(discovered.len());
     for opp in discovered {
-        let decision = match evaluate_queue_policy(&store, &opp.company_slug, &opp.id, &opp.req_id)
-        {
-            Ok(d) => d,
-            Err(err) => {
-                return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
-            }
-        };
+        let decision =
+            match evaluate_queue_policy(&store, &opp.company_slug, &opp.id, &opp.req_id, &today) {
+                Ok(d) => d,
+                Err(err) => {
+                    return HttpResponse::json_error(500, "Internal Server Error", err.to_string());
+                }
+            };
         let engagement_kind = if opp.kind.is_contract_b2b() {
             "contract_b2b"
         } else {
@@ -1739,7 +1744,13 @@ fn api_queue_opportunity(config: &LocalServerConfig, body: &[u8]) -> HttpRespons
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
 
-    let decision = match evaluate_queue_policy(&store, &company_slug, &opp_id, req_id) {
+    let decision = match evaluate_queue_policy(
+        &store,
+        &company_slug,
+        &opp_id,
+        req_id,
+        &config.clock.today(),
+    ) {
         Ok(d) => d,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -2146,9 +2157,9 @@ struct ApplyGate {
 }
 
 impl ApplyGate {
-    fn open(store: &SqliteStore) -> Result<Self, StoreError> {
+    fn open(store: &SqliteStore, today: CalendarDate) -> Result<Self, StoreError> {
         Ok(Self {
-            today: campaign_today(),
+            today,
             resume_dir: resolve_live_resume_dir(),
             resume_dir_is_explicit: std::env::var("HUNT_RESUME_DIR")
                 .ok()
@@ -2733,7 +2744,7 @@ fn api_update_application_status(
         next_status,
         notes,
         applied_date,
-        &campaign_today(),
+        &config.clock.today(),
     ) {
         Ok(updated_opp) => HttpResponse::json_ok(&json!({
             "updated": true,
@@ -3921,7 +3932,7 @@ fn compute_swarm_db_summary(
         config.daily_goal,
         &config.campaign_name,
         &updated_at,
-        &campaign_today(),
+        &config.clock.today(),
     )?;
     let threads_count = store.list_recruiter_threads()?.len();
     let practice_problems_count = store.count_practice_problems()?;
@@ -5016,7 +5027,7 @@ fn api_list_fundraising(config: &LocalServerConfig) -> HttpResponse {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    let today = campaign_today().to_string();
+    let today = config.clock.today().to_string();
     match store.list_fundraising_firms() {
         Ok(firms) => {
             let summary = FundraisingSummary::compute(&firms, &today);
@@ -5897,7 +5908,7 @@ fn api_create_apply_run(config: &LocalServerConfig, body: &[u8]) -> HttpResponse
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    let mut gate = match ApplyGate::open(&store) {
+    let mut gate = match ApplyGate::open(&store, config.clock.today()) {
         Ok(g) => g,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -6130,7 +6141,7 @@ fn api_apply_queue(config: &LocalServerConfig) -> HttpResponse {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    let mut gate = match ApplyGate::open(&store) {
+    let mut gate = match ApplyGate::open(&store, config.clock.today()) {
         Ok(g) => g,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -6163,7 +6174,7 @@ fn api_apply_review(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
         Ok(s) => s,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
-    let mut gate = match ApplyGate::open(&store) {
+    let mut gate = match ApplyGate::open(&store, config.clock.today()) {
         Ok(g) => g,
         Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
     };
@@ -6191,8 +6202,9 @@ fn api_apply_review(config: &LocalServerConfig, body: &[u8]) -> HttpResponse {
 fn recheck_apply_run_before_dispatch(
     store: &mut SqliteStore,
     run: ApplyRunWithItems,
+    today: CalendarDate,
 ) -> Result<ApplyRunWithItems, StoreError> {
-    let mut gate = ApplyGate::open(store)?;
+    let mut gate = ApplyGate::open(store, today)?;
     let mut reserved: BTreeMap<String, usize> = BTreeMap::new();
     let mut blocks: Vec<(String, String)> = Vec::new();
     for item in run.items.iter().filter(|i| i.status.is_dispatchable()) {
@@ -6348,10 +6360,13 @@ fn api_start_apply_run(config: &LocalServerConfig, run_id: &str) -> HttpResponse
             ),
         );
     }
-    let existing = match recheck_apply_run_before_dispatch(&mut store, existing) {
-        Ok(run) => run,
-        Err(err) => return HttpResponse::json_error(500, "Internal Server Error", err.to_string()),
-    };
+    let existing =
+        match recheck_apply_run_before_dispatch(&mut store, existing, config.clock.today()) {
+            Ok(run) => run,
+            Err(err) => {
+                return HttpResponse::json_error(500, "Internal Server Error", err.to_string())
+            }
+        };
     if !existing
         .items
         .iter()
