@@ -389,10 +389,10 @@ fn sandbox_program() -> Result<PathBuf, CliError> {
 /// recognizes it. A write through a symlink or `..` fails inside the sandbox.
 fn sandbox_args(worktree: &Path) -> Vec<OsString> {
     let mut args = Vec::new();
-    // No `--unshare-user`: that flag needs an unprivileged user namespace,
-    // which some hosts disable. The mounts below still leave the worktree
-    // as the only writable path under bubblewrap's default user.
-    for arg in ["--die-with-parent", "--ro-bind", "/", "/"] {
+    // `--unshare-user` is the namespace the mounts live in. Ubuntu's bubblewrap
+    // is not setuid, so a host that blocks unprivileged user namespaces refuses
+    // the run here rather than starting the command unconfined.
+    for arg in ["--unshare-user", "--die-with-parent", "--ro-bind", "/", "/"] {
         args.push(OsString::from(arg));
     }
     for tree in ["/home", "/tmp", "/var/tmp", "/dev/shm", "/run"] {
