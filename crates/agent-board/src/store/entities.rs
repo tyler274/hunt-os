@@ -10,10 +10,19 @@ pub(super) mod agent {
         pub id: String,
         pub harness: String,
         pub role: String,
-        /// `active` or `waiting`; see [`crate::AgentState`].
+        /// `active`, `waiting`, `stopped`, or `killed`; see [`crate::AgentState`].
         pub state: String,
         pub last_seen: i64,
         pub cursor: Option<i64>,
+        pub model: Option<String>,
+        /// `inherit`, `share`, or `branch`; see [`crate::WorkspaceMode`].
+        pub workspace_mode: String,
+        pub workspace_path: Option<String>,
+        pub spawned_by: Option<String>,
+        pub fork_from: Option<String>,
+        pub parked_on: Option<i64>,
+        pub last_post_seq: Option<i64>,
+        pub last_post_time: Option<i64>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -56,6 +65,23 @@ pub(super) mod mention {
         pub seq: i64,
         pub sender: String,
         pub mentioned: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(super) mod meta {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "board_meta")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub key: String,
+        pub value: String,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

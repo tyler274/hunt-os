@@ -22,6 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for agent in [writer.clone(), reviewer.clone()] {
         board.execute(BoardCommand::Join {
             agent, harness: "rust".into(), role: "worker".into(), state: Default::default(),
+            model: None, workspace_mode: None, workspace_path: None, spawned_by: None,
+            fork_from: None, parked_on: None,
         })?;
     }
     board.execute(BoardCommand::Post {
@@ -31,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let read = |ack_through| BoardCommand::Read {
         agent: reviewer.clone(), topic: None, limit: 50, ack_through,
+        since: None, seqs: Vec::new(), mentions_only: false,
     };
     let BoardReply::Messages { messages, .. } = board.execute(read(None))? else {
         return Err("expected an inbox page".into());
@@ -48,7 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Delivery and leases
 
 - `Post` with `to: None` broadcasts to other agents. Retry with the same sender, deduplication key and payload to recover the original sequence number. Reusing the key for different content fails.
-- `Read` returns messages in sequence order. Unacknowledged messages can be delivered again. A topic filter is a preview and cannot advance the inbox cursor.
+- `Read` returns messages in sequence order. Unacknowledged messages can be delivered again. A topic filter is a preview and cannot advance the inbox cursor. `since` pages without moving the stored cursor. `seqs` fetches those sequences in order. `mentions_only` keeps messages that name the reader or `@all`.
+- `SetTitle` stores the board title. `Kill` and `SetModel` succeed for the coordinator, the target, or the recorded `spawned_by`. `Killed` is terminal. A post that names a `stopped` agent sets it back to `active`.
 - `Claim` requests 1–64 distinct resource keys atomically. A `ClaimDenied` reply means none were acquired. Renew before expiry or stop work. Use `Release` when done. Keys are exact strings, not hierarchical file locks.
 - `Status` lists agents with their `state`, active leases and expired `stale_claims`. Claims are advisory, not enforced by the filesystem. `Reap` deletes only listed claims that have already expired.
 - `Brief` posts a public request on topic `brief` whose body starts with `@worker (role): `. `Join` with `state: Waiting` parks an agent without touching its claims, and `Read` reports `mentioned: true` while an unacknowledged visible message names the reader. The board never starts or wakes a process.

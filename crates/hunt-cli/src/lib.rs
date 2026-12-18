@@ -156,7 +156,7 @@ pub enum FundraisingImportFormat {
 pub enum Command {
     Board {
         db_path: PathBuf,
-        command: agent_board::BoardCommand,
+        command: Box<agent_board::BoardCommand>,
     },
     /// Claim a linked git worktree, run a command confined to it, or remove it.
     BoardWorktree(worktree::WorktreeAction),
@@ -1314,7 +1314,7 @@ pub fn execute_with_transport(
 ) -> Result<CommandOutcome, CliError> {
     match command {
         Command::Help => Ok(CommandOutcome::Ok(usage_text().to_owned())),
-        Command::Board { db_path, command } => board::execute(db_path, command),
+        Command::Board { db_path, command } => board::execute(db_path, *command),
         Command::BoardWorktree(action) => worktree::execute(action),
         Command::Cred(opts) => cred::execute(opts),
         Command::AshbyReadiness(opts) => {

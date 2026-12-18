@@ -13,6 +13,12 @@ pub enum BoardError {
     InvalidReply,
     #[error("dedupe key was already used for another message")]
     DedupeConflict,
+    /// `Kill` or `SetModel` was not issued by the owner or the coordinator.
+    #[error("caller cannot change this member")]
+    NotAuthorized,
+    /// A killed member cannot rejoin, post, or be revived.
+    #[error("agent is killed")]
+    Killed,
 }
 
 macro_rules! key {
@@ -54,6 +60,19 @@ key!(AgentId, 64, "");
 key!(Topic, 128, ":/");
 key!(ResourceKey, 512, ":/");
 
+impl AgentId {
+    /// Reserved roster name for the coordinator. It is not a registered worker.
+    pub const COORDINATOR: &'static str = "coordinator";
+
+    pub fn coordinator() -> Self {
+        Self(Self::COORDINATOR.to_owned())
+    }
+
+    pub fn is_coordinator(&self) -> bool {
+        self.0 == Self::COORDINATOR
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "i64")]
 pub struct Seq(i64);
@@ -84,14 +103,16 @@ pub enum MessageKind {
     },
 }
 
-/// Whether an agent is working or parked until a post mentions it.
-/// The board records the state; it never starts or stops a process.
+/// Roster lifecycle. The board records the state; it never starts a process.
+/// `killed` is terminal. A mention of a `stopped` agent is a wake signal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
     #[default]
     Active,
     Waiting,
+    Stopped,
+    Killed,
 }
 
 impl AgentState {
@@ -99,6 +120,8 @@ impl AgentState {
         match self {
             Self::Active => "active",
             Self::Waiting => "waiting",
+            Self::Stopped => "stopped",
+            Self::Killed => "killed",
         }
     }
 
@@ -106,7 +129,83 @@ impl AgentState {
         match raw {
             "active" => Ok(Self::Active),
             "waiting" => Ok(Self::Waiting),
+            "stopped" => Ok(Self::Stopped),
+            "killed" => Ok(Self::Killed),
             _ => Err(BoardError::Invalid("state")),
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Killed)
+    }
+}
+
+/// How a worker's files relate to the process that spawned it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    /// Use the spawning process's workspace.
+    #[default]
+    Inherit,
+    /// Share one checkout with other workers.
+    Share,
+    /// Work on a disjoint branch or worktree.
+    Branch,
+}
+
+impl WorkspaceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Share => "share",
+            Self::Branch => "branch",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, BoardError> {
+        match value {
+            "inherit" => Ok(Self::Inherit),
+            "share" => Ok(Self::Share),
+            "branch" => Ok(Self::Branch),
+            _ => Err(BoardError::Invalid("workspace_mode")),
+        }
+    }
+}
+
+/// Who may change a member's model or end its life.
+/// The coordinator may act on anyone. An owner may act on itself or a worker
+/// whose `spawned_by` is that owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemberAuthority {
+    Coordinator { caller: AgentId },
+    Owner { caller: AgentId },
+}
+
+impl MemberAuthority {
+    /// `None` caller is the coordinator. A named caller is an owner.
+    pub fn parse(caller: Option<AgentId>) -> Self {
+        match caller {
+            None => Self::Coordinator {
+                caller: AgentId::coordinator(),
+            },
+            Some(caller) => Self::Owner { caller },
+        }
+    }
+
+    pub fn caller(&self) -> &AgentId {
+        match self {
+            Self::Coordinator { caller } | Self::Owner { caller } => caller,
+        }
+    }
+
+    /// Coordinator, the target itself, or the agent recorded as `spawned_by`.
+    pub fn permits(&self, target: &AgentId, spawned_by: Option<&str>) -> bool {
+        match self {
+            Self::Coordinator { .. } => true,
+            Self::Owner { caller } => {
+                caller == target || spawned_by.is_some_and(|owner| owner == caller.as_str())
+            }
         }
     }
 }
@@ -128,17 +227,44 @@ fn default_ttl() -> u32 {
     900
 }
 
+/// One command for every client. JSON field names are the public contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardCommand {
     /// Register or refresh an identity without resetting its inbox cursor.
     /// `state` defaults to active; it never touches the agent's claims.
+    /// A killed agent cannot rejoin.
     Join {
         agent: AgentId,
         harness: String,
         role: String,
         #[serde(default)]
         state: AgentState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_mode: Option<WorkspaceMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spawned_by: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_from: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parked_on: Option<Seq>,
+    },
+    /// Name the board. Only the coordinator may set it.
+    SetTitle { title: String },
+    /// Change a member's model. Only its owner or the coordinator may do so.
+    SetModel {
+        authority: MemberAuthority,
+        target: AgentId,
+        model: String,
+    },
+    /// End a member. Only its owner or the coordinator may do so. Terminal.
+    Kill {
+        authority: MemberAuthority,
+        target: AgentId,
     },
     /// Post a public request on topic `brief` naming a registered worker.
     /// The body starts with `@worker (role): `, so the worker's next read reports a mention.
@@ -161,10 +287,25 @@ pub enum BoardCommand {
     },
     /// Read up to 200 messages after optionally acknowledging a visible sequence.
     /// A topic filter cannot be combined with an acknowledgment.
+    /// `since` pages without moving the stored cursor. `seqs` fetches those
+    /// sequences in order. `mentions_only` keeps messages that name the reader.
     Read {
         agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ack_through: Option<Seq>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         topic: Option<Topic>,
+        /// Return messages with `seq` greater than this cursor. Does not move
+        /// the stored inbox cursor. `0` is not a sequence; omit `since` to
+        /// follow the stored cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Seq>,
+        /// Fetch these sequences in order, ignoring the inbox cursor.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        seqs: Vec<Seq>,
+        /// When set, return only messages that mention `agent` or `@all`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mentions_only: bool,
         #[serde(default = "default_limit")]
         limit: u16,
     },
@@ -220,9 +361,46 @@ impl BoardCommand {
             Ok(())
         }
         match self {
-            Self::Join { harness, role, .. } => {
+            Self::Join {
+                agent,
+                harness,
+                role,
+                state,
+                model,
+                workspace_path,
+                spawned_by,
+                fork_from,
+                ..
+            } => {
+                if agent.is_coordinator() || state.is_terminal() {
+                    return Err(BoardError::Invalid("agent"));
+                }
                 text("harness", harness, 128)?;
                 text("role", role, 128)?;
+                if let Some(model) = model {
+                    text("model", model, 128)?;
+                }
+                if let Some(path) = workspace_path {
+                    text("workspace_path", path, 512)?;
+                }
+                if spawned_by.as_ref().is_some_and(AgentId::is_coordinator) {
+                    return Err(BoardError::Invalid("spawned_by"));
+                }
+                if fork_from.as_ref().is_some_and(AgentId::is_coordinator) {
+                    return Err(BoardError::Invalid("fork_from"));
+                }
+            }
+            Self::SetTitle { title } => text("title", title, 128)?,
+            Self::SetModel { model, target, .. } => {
+                if target.is_coordinator() {
+                    return Err(BoardError::Invalid("target"));
+                }
+                text("model", model, 128)?;
+            }
+            Self::Kill { target, .. } => {
+                if target.is_coordinator() {
+                    return Err(BoardError::Invalid("target"));
+                }
             }
             Self::Brief {
                 worker, role, body, ..
@@ -242,6 +420,8 @@ impl BoardCommand {
             Self::Read {
                 topic,
                 ack_through,
+                since,
+                seqs,
                 limit,
                 ..
             } => {
@@ -250,6 +430,13 @@ impl BoardCommand {
                 }
                 if topic.is_some() && ack_through.is_some() {
                     return Err(BoardError::Invalid("ack_through"));
+                }
+                if !seqs.is_empty() && (ack_through.is_some() || since.is_some() || topic.is_some())
+                {
+                    return Err(BoardError::Invalid("seqs"));
+                }
+                if seqs.len() > usize::from(MAX_PAGE_SIZE) {
+                    return Err(BoardError::Invalid("seqs"));
                 }
             }
             Self::Claim { resources, .. }
@@ -286,7 +473,28 @@ pub struct BoardAgent {
     pub role: String,
     pub state: AgentState,
     pub last_seen: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_on: Option<Seq>,
+    /// Last sequence this member acknowledged, or the head it joined at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read_seq: Option<Seq>,
+    /// Sequence of this member's latest post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_post_seq: Option<Seq>,
+    /// Unix seconds of this member's latest post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_post_time: Option<i64>,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardClaim {
     pub resource: ResourceKey,
@@ -310,9 +518,13 @@ pub enum BoardReply {
     Joined {
         agents: Vec<BoardAgent>,
         claims: Vec<BoardClaim>,
+        /// Highest sequence on the board, or absent when the board is empty.
+        head: Option<Seq>,
+        title: Option<String>,
     },
     Posted {
         seq: Seq,
+        head: Seq,
     },
     Messages {
         messages: Vec<BoardMessage>,
@@ -320,6 +532,8 @@ pub enum BoardReply {
         /// True when an unacknowledged message visible to the reader, returned or
         /// later in its inbox, mentions it by id or `@all`.
         mentioned: bool,
+        /// Highest sequence on the board, or absent when the board is empty.
+        head: Option<Seq>,
     },
     Claimed {
         claims: Vec<BoardClaim>,
@@ -340,6 +554,8 @@ pub enum BoardReply {
         claims: Vec<BoardClaim>,
         /// Leases with `expires_at` at or before now. Any agent may claim these keys.
         stale_claims: Vec<BoardClaim>,
+        head: Option<Seq>,
+        title: Option<String>,
     },
     /// Mention edges ordered by sender, then mentioned agent.
     Graph {
@@ -353,5 +569,18 @@ pub enum BoardReply {
         stale_claims: Vec<BoardClaim>,
         messages: Vec<BoardMessage>,
         edges: Vec<BoardEdge>,
+        head: Option<Seq>,
+        title: Option<String>,
+    },
+    TitleSet {
+        title: String,
+        head: Option<Seq>,
+    },
+    ModelSet {
+        agent: AgentId,
+        model: String,
+    },
+    Killed {
+        agent: AgentId,
     },
 }
