@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod answers;
 #[cfg(target_arch = "wasm32")]
 pub mod app;
 pub mod apply;
