@@ -138,6 +138,21 @@ pub enum BoardCommand {
     },
     /// List registered agents and unexpired leases without reading any inbox.
     Status,
+    /// Return who mentioned whom, weighted by distinct posts.
+    Graph,
+}
+
+/// One directed mention, weighted by the posts that created it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardEdge {
+    /// Agent that wrote the mention.
+    pub from: AgentId,
+    /// Registered agent named in the post.
+    pub to: AgentId,
+    /// Posts from `from` that mentioned `to`.
+    pub count: u64,
+    /// Sequence of the latest post that created this edge.
+    pub last_seq: Seq,
 }
 
 impl BoardCommand {
@@ -193,7 +208,7 @@ impl BoardCommand {
                     }
                 }
             }
-            Self::Status => {}
+            Self::Status | Self::Graph => {}
         }
         Ok(())
     }
@@ -249,5 +264,9 @@ pub enum BoardReply {
     Status {
         agents: Vec<BoardAgent>,
         claims: Vec<BoardClaim>,
+    },
+    /// Mention edges ordered by sender, then mentioned agent.
+    Graph {
+        edges: Vec<BoardEdge>,
     },
 }

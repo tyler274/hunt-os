@@ -43,6 +43,7 @@
             tectonic
             pkg-config
             git
+            jq
           ] ++ lib.optionals stdenv.hostPlatform.isLinux [ bubblewrap util-linux coreutils ];
 
           mkShellWithProfile = profile: extraPackages: shellHook:

@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use agent_board::{
-    AgentId, BoardCommand, BoardError, BoardMessage, BoardReply, MessageKind, ResourceKey, Seq,
-    Topic,
+    AgentId, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, MessageKind,
+    ResourceKey, Seq, Topic,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -172,6 +172,81 @@ fn claim(name: &str, resources: &[&str]) -> BoardCommand {
         ttl_secs: 60,
         note: "editing".into(),
     }
+}
+
+fn edges(store: &BoardStore) -> Vec<BoardEdge> {
+    let BoardReply::Graph { edges } = store.apply(BoardCommand::Graph, 200).unwrap() else {
+        panic!("expected mention graph")
+    };
+    edges
+}
+
+#[test]
+fn mentions_weight_registered_agents_and_survive_replay() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    for name in ["lead", "worker", "reviewer"] {
+        join(&store, name);
+    }
+    let first = send(
+        &store,
+        post(
+            "lead",
+            None,
+            "work",
+            "@worker and @worker, @reviewer, @lead, @missing, email@host",
+            Some("brief-1"),
+        ),
+    );
+    let recorded = edges(&store);
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].from, id("lead"));
+    assert_eq!(recorded[0].to, id("reviewer"));
+    assert_eq!(recorded[0].count, 1);
+    assert_eq!(recorded[0].last_seq, first);
+    assert_eq!(recorded[1].to, id("worker"));
+    assert_eq!(
+        send(
+            &store,
+            post(
+                "lead",
+                None,
+                "work",
+                "@worker and @worker, @reviewer, @lead, @missing, email@host",
+                Some("brief-1"),
+            )
+        ),
+        first
+    );
+    assert_eq!(edges(&store), recorded);
+    assert!(matches!(
+        store.apply(
+            post("lead", None, "work", "@reviewer only", Some("brief-1")),
+            101
+        ),
+        Err(StoreError::Board(BoardError::DedupeConflict))
+    ));
+    assert_eq!(edges(&store), recorded);
+
+    let second = send(
+        &store,
+        post("worker", None, "work", "cc @all and @ghost", None),
+    );
+    let weighted = edges(&store);
+    assert_eq!(
+        weighted
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.count))
+            .collect::<Vec<_>>(),
+        vec![
+            ("lead", "reviewer", 1),
+            ("lead", "worker", 1),
+            ("worker", "lead", 1),
+            ("worker", "reviewer", 1),
+        ]
+    );
+    assert_eq!(weighted[2].last_seq, second);
+    assert_eq!(weighted[3].last_seq, second);
 }
 
 #[test]

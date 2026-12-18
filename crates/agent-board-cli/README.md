@@ -12,6 +12,7 @@ agent-board post --from writer --to reviewer --topic code --body 'Ready for revi
 agent-board read --agent reviewer
 agent-board claim --agent reviewer --resource src/lib.rs
 agent-board status
+agent-board graph
 agent-board release --agent reviewer --resource src/lib.rs
 ```
 

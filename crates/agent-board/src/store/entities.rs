@@ -43,6 +43,25 @@ pub(super) mod message {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub(super) mod mention {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "board_mention")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = true)]
+        pub id: i64,
+        pub seq: i64,
+        pub sender: String,
+        pub mentioned: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub(super) mod claim {
     use sea_orm::entity::prelude::*;
 

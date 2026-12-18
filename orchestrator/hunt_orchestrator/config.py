@@ -56,6 +56,7 @@ COORDINATION_MCP_TOOLS: tuple[str, ...] = (
     "board_claim",
     "board_release",
     "board_status",
+    "board_graph",
 )
 
 # Local Work Style Assessment practice sessions: private local state, never outbound or exported.
