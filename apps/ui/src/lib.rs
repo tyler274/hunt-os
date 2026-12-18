@@ -11,6 +11,7 @@ pub mod client;
 pub mod ledger;
 pub mod nav;
 pub mod swarm;
+pub mod threads;
 pub mod today;
 #[cfg(target_arch = "wasm32")]
 pub mod views;

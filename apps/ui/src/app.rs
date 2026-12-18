@@ -12,6 +12,7 @@ use crate::views::answers::AnswersView;
 use crate::views::apply::ApplyView;
 use crate::views::ledger::LedgerView;
 use crate::views::swarm::SwarmView;
+use crate::views::threads::ThreadsView;
 use crate::views::today::TodayView;
 use crate::views::watchlist::WatchlistView;
 
@@ -427,6 +428,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Answers => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <AnswersView active=active/> }.into_any()
+                    }
+                    DashboardView::Threads => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <ThreadsView active=active/> }.into_any()
                     }
                     DashboardView::Watchlist => {
                         let active = Signal::derive(move || shell.view.get() == view);

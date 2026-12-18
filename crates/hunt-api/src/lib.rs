@@ -16,6 +16,7 @@ pub mod error;
 pub mod ipc;
 pub mod ledger;
 pub mod routes;
+pub mod threads;
 pub mod watchlist;
 
 pub use answers::{
@@ -50,6 +51,9 @@ pub use ledger::{
     ApiErrorBody, ApplicationStatusResponse, ApplicationStatusUpdate, DemoInfo,
     EncryptedVaultEnvelope, HealthResponse, PipelineStats, PolicyCheckResponse, SchemaHealth,
     SearchHitView, SearchResponse, TrackerApplicationRow, TrackerLedgerFile,
+};
+pub use threads::{
+    ApproveReplyRequest, ApproveReplyResponse, DraftReplyRequest, DraftReplyResponse,
 };
 pub use watchlist::{
     DeleteWatchedCompanyResponse, DiscoveredPosting, NewWatchedCompany, PostingActionResponse,

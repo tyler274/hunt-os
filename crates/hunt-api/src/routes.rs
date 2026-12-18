@@ -30,6 +30,9 @@ use crate::ledger::{
     ApplicationStatusResponse, ApplicationStatusUpdate, DemoInfo, HealthResponse, PipelineStats,
     PolicyCheckResponse, SearchResponse, TrackerLedgerFile,
 };
+use crate::threads::{
+    ApproveReplyRequest, ApproveReplyResponse, DraftReplyRequest, DraftReplyResponse,
+};
 use crate::watchlist::{
     DeleteWatchedCompanyResponse, NewWatchedCompany, PostingActionResponse, ScanCompanyResponse,
     ScanWatchlistRequest, ScanWatchlistResponse, WatchedCompanyPatch, WatchedCompanyResponse,
@@ -265,15 +268,15 @@ impl Endpoint for ListThreads {
 }
 
 id_body_endpoint!(
-    /// `POST /api/threads/{id}/draft-reply`.
+    /// `POST /api/threads/{id}/draft-reply`. Stages a draft; never sends mail.
     DraftThreadReply, "draft_thread_reply", Post, "/api/threads/", "/draft-reply",
-    JsonValue, JsonValue
+    DraftReplyRequest, DraftReplyResponse
 );
 
 id_body_endpoint!(
-    /// `POST /api/threads/{id}/approve`.
+    /// `POST /api/threads/{id}/approve`. Records approval; never sends mail.
     ApproveThreadReply, "approve_thread_reply", Post, "/api/threads/", "/approve",
-    JsonValue, JsonValue
+    ApproveReplyRequest, ApproveReplyResponse
 );
 
 /// `GET /api/policy-check?company=..&opportunity=..`.
