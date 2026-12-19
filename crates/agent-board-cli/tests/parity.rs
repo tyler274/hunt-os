@@ -564,3 +564,227 @@ fn worktree_kill_refuses_dirty_and_unmerged_without_force() {
     );
     assert!(!worktree.exists());
 }
+
+fn join_member(dir: &Path, db: &str, agent: &str, role: &str, state: &str) {
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db,
+            "--agent",
+            agent,
+            "--harness",
+            "shell",
+            "--role",
+            role,
+            "--state",
+            state,
+        ],
+        0,
+    );
+}
+
+fn create_owned_task(dir: &Path, db: &str, id: &str, owner: &str) {
+    expect(
+        dir,
+        &[
+            "task",
+            "--board-db",
+            db,
+            "--op",
+            "create",
+            "--agent",
+            "lead",
+            "--id",
+            id,
+            "--title",
+            id,
+            "--owner",
+            owner,
+        ],
+        0,
+    );
+}
+
+fn stall_posts(export: &str) -> Vec<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(export).unwrap();
+    value["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["from"] == "monitor"
+                && message["body"]
+                    .as_str()
+                    .is_some_and(|body| body.contains("[stall]"))
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn monitor_without_watch_prints_a_stall_report_and_posts_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = board(dir);
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    let report = expect(dir, &["monitor", "--board-db", db_arg], 0);
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert!(value["report"].get("silent").is_some(), "{report}");
+    let export = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert!(stall_posts(&export).is_empty(), "{export}");
+}
+
+#[test]
+fn monitor_watch_once_nudges_a_quiet_owner_and_does_not_repeat() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = board(dir);
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    join_member(dir, db_arg, "monitor", "monitor", "active");
+    join_member(dir, db_arg, "parser", "worker", "waiting");
+    create_owned_task(dir, db_arg, "parse-ast", "parser");
+
+    let started = std::time::Instant::now();
+    let report = expect(
+        dir,
+        &["monitor", "--board-db", db_arg, "--watch", "--once"],
+        0,
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "watch --once slept"
+    );
+    let value: serde_json::Value = serde_json::from_str(report.trim()).unwrap();
+    assert!(value["report"].get("silent").is_some(), "{report}");
+
+    let export = expect(dir, &["export", "--board-db", db_arg], 0);
+    let posts = stall_posts(&export);
+    assert_eq!(posts.len(), 1, "{export}");
+    assert_eq!(posts[0]["to"], "parser");
+    let body = posts[0]["body"].as_str().unwrap();
+    assert!(body.starts_with("@parser [stall]"), "{body}");
+    assert!(body.contains("parse-ast"), "{body}");
+
+    expect(
+        dir,
+        &["monitor", "--board-db", db_arg, "--watch", "--once"],
+        0,
+    );
+    let export = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_eq!(stall_posts(&export).len(), 1, "{export}");
+}
+
+#[test]
+fn monitor_watch_skips_active_done_killed_and_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = board(dir);
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    join_member(dir, db_arg, "monitor", "monitor", "waiting");
+    join_member(dir, db_arg, "busy", "worker", "active");
+    join_member(dir, db_arg, "done-owner", "worker", "waiting");
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db_arg,
+            "--agent",
+            "gone",
+            "--harness",
+            "shell",
+            "--role",
+            "worker",
+            "--state",
+            "waiting",
+            "--spawned-by",
+            "lead",
+        ],
+        0,
+    );
+    join_member(dir, db_arg, "alpha", "worker", "waiting");
+    join_member(dir, db_arg, "beta", "worker", "stopped");
+    create_owned_task(dir, db_arg, "busy-task", "busy");
+    create_owned_task(dir, db_arg, "done-task", "done-owner");
+    expect(
+        dir,
+        &[
+            "task",
+            "--board-db",
+            db_arg,
+            "--op",
+            "update",
+            "--agent",
+            "lead",
+            "--id",
+            "done-task",
+            "--status",
+            "done",
+        ],
+        0,
+    );
+    create_owned_task(dir, db_arg, "gone-task", "gone");
+    expect(
+        dir,
+        &[
+            "kill",
+            "--board-db",
+            db_arg,
+            "--authority",
+            "lead",
+            "--target",
+            "gone",
+        ],
+        0,
+    );
+    create_owned_task(dir, db_arg, "monitor-task", "monitor");
+    create_owned_task(dir, db_arg, "alpha-task", "alpha");
+    create_owned_task(dir, db_arg, "beta-task", "beta");
+
+    expect(
+        dir,
+        &["monitor", "--board-db", db_arg, "--watch", "--once"],
+        0,
+    );
+    let export = expect(dir, &["export", "--board-db", db_arg], 0);
+    let posts = stall_posts(&export);
+    assert_eq!(posts.len(), 2, "{export}");
+    let mut owners: Vec<&str> = posts
+        .iter()
+        .map(|post| post["to"].as_str().unwrap())
+        .collect();
+    owners.sort_unstable();
+    assert_eq!(owners, ["alpha", "beta"]);
+    for post in &posts {
+        let body = post["body"].as_str().unwrap();
+        let owner = post["to"].as_str().unwrap();
+        assert!(body.starts_with(&format!("@{owner} [stall]")), "{body}");
+        assert!(!body.contains("@all"), "{body}");
+    }
+}
+
+#[test]
+fn monitor_watch_fails_when_monitor_is_not_registered() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = board(dir);
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    join_member(dir, db_arg, "parser", "worker", "waiting");
+    create_owned_task(dir, db_arg, "parse-ast", "parser");
+    let before = expect(dir, &["export", "--board-db", db_arg], 0);
+    let (status, stdout, stderr) =
+        run(dir, &["monitor", "--board-db", db_arg, "--watch", "--once"]);
+    assert_ne!(status, 0, "{stdout}");
+    assert!(
+        stderr.contains("monitor agent is not registered"),
+        "{stderr}"
+    );
+    let after = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_eq!(before, after);
+}

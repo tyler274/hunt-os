@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use agent_board::{BoardReply, BoardStore};
+use agent_board::{
+    AgentId, AgentState, BoardCommand, BoardMessage, BoardReply, BoardStore, MessageKind, Task,
+    TaskId, TaskStatus, Topic,
+};
 use agent_board_cli::{doctor, mcp, parse, runtime, setup, wait, Action};
 use std::{
     env,
@@ -8,6 +11,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    time::Duration,
 };
 
 const HELP: &str = "agent-board init [--no-add]  Set up the current Cargo package
@@ -26,7 +30,7 @@ agent-board title --title TEXT
 agent-board model --authority ID --target ID --model NAME
 agent-board kill --authority ID --target ID
 agent-board roster
-agent-board monitor [--silence-secs N] [--mention-secs N]
+agent-board monitor [--watch] [--interval-secs N] [--once] [--silence-secs N] [--mention-secs N]
 agent-board task --op create|claim|update|list|dag ...
 agent-board overview --op set-goal|upsert-group|add-artifact|show ...
 agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch] [--run true|false]
@@ -145,7 +149,7 @@ fn mcp_board_path(db_path: Option<PathBuf>) -> Result<PathBuf> {
     Err("mcp requires --board-db PATH or HUNT_BOARD_DB".into())
 }
 
-fn execute(path: &Path, command: agent_board::BoardCommand) -> Result<BoardReply> {
+fn execute(path: &Path, command: BoardCommand) -> Result<BoardReply> {
     Ok(BoardStore::open(path)?.execute(command)?)
 }
 
@@ -247,9 +251,120 @@ fn run() -> Result<ExitCode> {
                 runtime::kill_worktree(&repo, &worktree, &branch, &base, force)?;
                 println!("{{\"removed\":true}}");
             }
+            Action::MonitorWatch {
+                db_path,
+                silence_secs,
+                mention_secs,
+                interval_secs,
+                once,
+            } => {
+                let path = resolve(db_path)?;
+                loop {
+                    monitor_tick(&path, silence_secs, mention_secs)?;
+                    if once {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(interval_secs));
+                }
+            }
         },
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn monitor_tick(path: &Path, silence_secs: u32, mention_secs: u32) -> Result<()> {
+    let store = BoardStore::open(path)?;
+    let BoardReply::Status { agents, .. } = store.execute(BoardCommand::Status)? else {
+        return Err("status did not return the roster".into());
+    };
+    let registered = agents
+        .iter()
+        .any(|agent| agent.agent.as_str() == "monitor" && agent.state != AgentState::Killed);
+    if !registered {
+        return Err("monitor agent is not registered".into());
+    }
+    let stall = store.execute(BoardCommand::CheckStall {
+        silence_secs,
+        mention_secs,
+    })?;
+    println!("{}", serde_json::to_string(&stall)?);
+    let BoardReply::Export {
+        agents,
+        messages,
+        tasks,
+        ..
+    } = store.execute(BoardCommand::Export)?
+    else {
+        return Err("export did not return the board".into());
+    };
+    let mut nudges = Vec::new();
+    for task in &tasks {
+        let Some(owner) = task.owner.as_ref() else {
+            continue;
+        };
+        if owner.as_str() == "monitor" || task_finished(task.status) {
+            continue;
+        }
+        let Some(agent) = agents.iter().find(|agent| agent.agent == *owner) else {
+            continue;
+        };
+        if !matches!(agent.state, AgentState::Waiting | AgentState::Stopped) {
+            continue;
+        }
+        if nudges
+            .iter()
+            .any(|(seen, _): &(AgentId, TaskId)| seen == owner)
+        {
+            continue;
+        }
+        if already_nudged(&messages, owner, &task.id) {
+            continue;
+        }
+        nudges.push((owner.clone(), task.id.clone()));
+    }
+    nudges.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+    for (owner, task_id) in nudges {
+        let status = tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(|task: &Task| task.status.as_str())
+            .unwrap_or("pending");
+        store.execute(BoardCommand::Post {
+            from: AgentId::parse("monitor")?,
+            topic: Topic::parse("stall")?,
+            body: format!(
+                "@{} [stall] task {} is {status}",
+                owner.as_str(),
+                task_id.as_str()
+            ),
+            to: Some(owner),
+            kind: MessageKind::Note,
+            dedupe_key: None,
+            channel: None,
+        })?;
+    }
+    Ok(())
+}
+
+fn task_finished(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Done | TaskStatus::Failed | TaskStatus::Canceled
+    )
+}
+
+/// Skip a repeat while the latest post about this member and task is still that nudge.
+fn already_nudged(messages: &[BoardMessage], owner: &AgentId, task: &TaskId) -> bool {
+    let mention = format!("@{}", owner.as_str());
+    let prefix = format!("{mention} [stall]");
+    for message in messages.iter().rev() {
+        let addressed = message.to.as_ref() == Some(owner) || message.body.contains(&mention);
+        if !addressed || !message.body.contains(task.as_str()) {
+            continue;
+        }
+        return message.from.as_str() == "monitor" && message.body.starts_with(&prefix);
+    }
+    false
 }
 
 fn main() -> ExitCode {
