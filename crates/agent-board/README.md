@@ -69,6 +69,22 @@ agent-board setup --all --yes
 
 `setup --all` covers `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes one harness. Without `--yes`, `setup` only prints the plan. `agent-board doctor` reports which of those files exist. The library itself needs no CLI: `cargo add agent-board`.
 
+## Publishing
+
+`agent-board-sqlite`, `agent-board`, and `agent-board-cli` publish from GitHub Actions, never from a workstation. Each crate pins its own version; the workspace default stays unpublished. Raising one of those versions above the version already on crates.io and merging to `main` publishes it. `.github/workflows/release-crates.yml` packages in dependency order, skips a crate whose version is already on crates.io, and refuses a dirty tree or a version that is not newer.
+
+The workflow authenticates with crates.io trusted publishing, so the repository holds no registry token. Before the first publish of a crate, register one trusted publisher per crate at <https://crates.io/settings/trusted-publishers> (or the crate's Settings → Add a trusted publisher):
+
+| Field | Value |
+| --- | --- |
+| GitHub repository owner | `tyler274` |
+| GitHub repository name | `hunt-os` |
+| Workflow filename | `release-crates.yml` |
+| Environment | *(leave empty)* |
+| Action repository | `rust-lang/crates-io-auth-action` |
+
+Register `agent-board-sqlite` before `agent-board`, and `agent-board` before `agent-board-cli`. A crate without that registration fails the publish instead of falling back to a token.
+
 ## Protocol only
 
 Use `cargo add agent-board --no-default-features` for Serde commands and replies without SQLite or Tokio, including WebAssembly. Call `BoardCommand::validate` after deserialization to check limits and field combinations. The store performs this validation automatically.
