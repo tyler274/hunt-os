@@ -12,6 +12,7 @@ pub mod contracts;
 pub mod ledger;
 pub mod nav;
 pub mod practice;
+pub mod prep;
 pub mod resumes;
 pub mod swarm;
 pub mod threads;
