@@ -10,7 +10,9 @@ mod overview;
 mod protocol;
 mod tasks;
 pub use monitor::{report, StallInput, UnackedMention};
-pub use overview::{assemble as assemble_overview, format_iso8601_utc, project_narrator_view};
+pub use overview::{
+    assemble as assemble_overview, format_iso8601_utc, project_narrator_view, render_narrator_html,
+};
 pub use protocol::*;
 pub use tasks::{newly_unblocked, reject_cycle, resolve_status};
 

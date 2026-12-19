@@ -24,8 +24,9 @@ pub(super) fn parse(args: &[String]) -> Result<Command, CliError> {
         | Action::Mcp { .. }
         | Action::MonitorWatch { .. }
         | Action::NarratorView { .. }
+        | Action::NarratorHtml { .. }
         | Action::Swarm { .. } => Err(CliError::InvalidArgs(
-            "wait, batch, spawn, worktree kill, mcp, monitor watch, narrator view, and swarm run through agent-board, not hunt board"
+            "wait, batch, spawn, worktree kill, mcp, monitor watch, narrator view, narrator html, and swarm run through agent-board, not hunt board"
                 .into(),
         )),
         Action::Setup | Action::Doctor => Err(CliError::InvalidArgs(

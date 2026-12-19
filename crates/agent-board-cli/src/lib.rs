@@ -80,6 +80,10 @@ pub enum Action {
     NarratorView {
         db_path: Option<PathBuf>,
     },
+    /// Print the narrator `view.html` snapshot. Does not write the board.
+    NarratorHtml {
+        db_path: Option<PathBuf>,
+    },
     /// Stream the remote swarm board, or print one roster line per swarm id.
     /// The command only reads the board.
     Swarm {
@@ -587,9 +591,13 @@ fn parse_overview<'a>(
             reject_unknown("overview", flags)?;
             return Ok(Action::NarratorView { db_path });
         }
+        "html" => {
+            reject_unknown("overview", flags)?;
+            return Ok(Action::NarratorHtml { db_path });
+        }
         other => {
             return Err(CliError::InvalidArgs(format!(
-                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, show, or view"
+                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, show, view, or html"
             )));
         }
     };
@@ -922,6 +930,9 @@ mod tests {
         let action = parse(&args(&["overview", "--op", "view"])).unwrap();
         assert_eq!(action, Action::NarratorView { db_path: None });
         assert!(parse(&args(&["overview", "--op", "view", "--goal", "x"])).is_err());
+        let html = parse(&args(&["overview", "--op", "html"])).unwrap();
+        assert_eq!(html, Action::NarratorHtml { db_path: None });
+        assert!(parse(&args(&["overview", "--op", "html", "--goal", "x"])).is_err());
     }
 
     #[test]

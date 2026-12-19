@@ -1,5 +1,6 @@
 //! Swarm overview ordering and the narrator view projection.
 //! Storage owns the rows; this module orders them and projects the narrator subset.
+//! The HTML snapshot is a pure render of that subset and does not read the board.
 
 use crate::{
     AgentId, BoardClaim, GroupStatus, NarratorAttention, NarratorAttentionKind, NarratorPhase,
@@ -66,6 +67,299 @@ pub fn project_narrator_view(
         attention: attention_items(tasks, stale_claims),
         workstreams: workstreams(&overview.groups),
     }
+}
+
+/// Render the sourced narrator `view.html` snapshot from a projected view.
+/// Facts stay in the embedded JSON; static markup holds labels only.
+/// The page calls `narrator.onData` when the frame bootstrap is present and
+/// otherwise reads `#narrator-data`. The render does not read or write the board.
+pub fn render_narrator_html(view: &NarratorView) -> String {
+    let mut html = String::from(NARRATOR_HTML_PREFIX);
+    html.push_str(&narrator_view_json(view));
+    html.push_str(NARRATOR_HTML_SUFFIX);
+    html
+}
+
+const NARRATOR_HTML_PREFIX: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview</title>
+<style>
+:root { color-scheme: light dark; }
+html, body { margin: 0; background: var(--background); color: var(--foreground); }
+body { max-width: 360px; font: 14px/1.4 system-ui, sans-serif; }
+main { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+h1, h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+#headline { margin: 0; font-size: 16px; }
+#phase { margin: 0; color: var(--muted-foreground); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.card[data-narrator-id] { cursor: pointer; }
+.kind { color: var(--primary); font-size: 12px; }
+.title { margin: 0; }
+.why, .note, .owners { margin: 4px 0 0; color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<main>
+<section>
+<h1>Headline</h1>
+<p id="headline"></p>
+</section>
+<section>
+<h1>Phase</h1>
+<p id="phase"></p>
+</section>
+<section>
+<h1>Attention</h1>
+<div id="attention"></div>
+</section>
+<section>
+<h1>Workstreams</h1>
+<div id="workstreams"></div>
+</section>
+</main>
+<script type="application/json" id="narrator-data">"#;
+
+const NARRATOR_HTML_SUFFIX: &str = r#"</script>
+<script>
+(function () {
+  function text(el, value) { el.textContent = value == null ? "" : String(value); }
+  function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+  function ownersOf(item) {
+    return (item.owners || []).map(function (owner) { return String(owner); }).join(", ");
+  }
+  function memberOf(item) {
+    var refs = item.refs || [];
+    for (var i = 0; i < refs.length; i++) {
+      if (refs[i] && refs[i].member) return String(refs[i].member);
+    }
+    return (item.owners && item.owners[0]) ? String(item.owners[0]) : "";
+  }
+  function bindNav(el, member) {
+    if (!member) return;
+    el.addEventListener("click", function () {
+      if (window.narrator && typeof narrator.navigate === "function") {
+        narrator.navigate({ type: "open_conv", target: member });
+      }
+    });
+  }
+  function card(item, extra) {
+    var el = document.createElement("article");
+    el.className = "card";
+    if (item.id) el.setAttribute("data-narrator-id", String(item.id));
+    extra(el);
+    bindNav(el, memberOf(item));
+    return el;
+  }
+  function render(view) {
+    view = view || {};
+    text(document.getElementById("headline"), view.headline || "");
+    var phase = view.phase;
+    text(document.getElementById("phase"), phase ? (phase.label + " (" + phase.index + "/" + phase.total + ")") : "");
+    var attention = document.getElementById("attention");
+    var workstreams = document.getElementById("workstreams");
+    clear(attention);
+    clear(workstreams);
+    (view.attention || []).forEach(function (item) {
+      attention.appendChild(card(item, function (el) {
+        var kind = document.createElement("div");
+        kind.className = "kind";
+        text(kind, item.kind || "");
+        var title = document.createElement("p");
+        title.className = "title";
+        text(title, item.title || "");
+        var why = document.createElement("p");
+        why.className = "why";
+        text(why, item.why || "");
+        el.appendChild(kind);
+        el.appendChild(title);
+        el.appendChild(why);
+      }));
+    });
+    (view.workstreams || []).forEach(function (item) {
+      workstreams.appendChild(card(item, function (el) {
+        var title = document.createElement("p");
+        title.className = "title";
+        text(title, item.title || "");
+        var state = document.createElement("div");
+        state.className = "kind";
+        text(state, item.state || "");
+        var note = document.createElement("p");
+        note.className = "note";
+        text(note, item.note || "");
+        var owners = document.createElement("p");
+        owners.className = "owners";
+        text(owners, ownersOf(item));
+        el.appendChild(title);
+        el.appendChild(state);
+        el.appendChild(note);
+        el.appendChild(owners);
+      }));
+    });
+  }
+  function embedded() {
+    var el = document.getElementById("narrator-data");
+    try { return JSON.parse(el ? el.textContent : "null"); } catch (err) { return null; }
+  }
+  if (window.narrator && typeof narrator.onData === "function") {
+    narrator.onData(function (view) { render(view); });
+  } else {
+    render(embedded());
+  }
+})();
+</script>
+</body>
+</html>
+"#;
+
+fn narrator_view_json(view: &NarratorView) -> String {
+    let mut out = String::from("{\"version\":");
+    out.push_str(&view.version.to_string());
+    if let Some(seq) = view.as_of_seq {
+        out.push_str(",\"as_of_seq\":");
+        out.push_str(&seq.get().to_string());
+    }
+    out.push_str(",\"updated_at\":");
+    push_json_string(&mut out, &view.updated_at);
+    out.push_str(",\"headline\":");
+    push_json_string(&mut out, &view.headline);
+    if let Some(phase) = &view.phase {
+        out.push_str(",\"phase\":{\"label\":");
+        push_json_string(&mut out, &phase.label);
+        out.push_str(",\"index\":");
+        out.push_str(&phase.index.to_string());
+        out.push_str(",\"total\":");
+        out.push_str(&phase.total.to_string());
+        out.push('}');
+    }
+    out.push_str(",\"attention\":[");
+    for (index, item) in view.attention.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        push_json_string(&mut out, &item.id);
+        out.push_str(",\"kind\":");
+        push_json_string(&mut out, attention_kind_name(item.kind));
+        out.push_str(",\"severity\":");
+        push_json_string(&mut out, severity_name(item.severity));
+        out.push_str(",\"title\":");
+        push_json_string(&mut out, &item.title);
+        out.push_str(",\"why\":");
+        push_json_string(&mut out, &item.why);
+        out.push_str(",\"refs\":");
+        push_refs(&mut out, &item.refs);
+        out.push('}');
+    }
+    out.push_str("],\"workstreams\":[");
+    for (index, item) in view.workstreams.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        push_json_string(&mut out, &item.id);
+        out.push_str(",\"title\":");
+        push_json_string(&mut out, &item.title);
+        out.push_str(",\"owners\":[");
+        for (owner_index, owner) in item.owners.iter().enumerate() {
+            if owner_index > 0 {
+                out.push(',');
+            }
+            push_json_string(&mut out, owner.as_str());
+        }
+        out.push_str("],\"state\":");
+        push_json_string(&mut out, workstream_state_name(item.state));
+        out.push_str(",\"note\":");
+        push_json_string(&mut out, &item.note);
+        out.push_str(",\"refs\":");
+        push_refs(&mut out, &item.refs);
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+fn push_refs(out: &mut String, refs: &[NarratorRef]) {
+    out.push('[');
+    for (index, item) in refs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        let mut wrote = false;
+        if let Some(seq) = item.seq {
+            out.push_str("\"seq\":");
+            out.push_str(&seq.get().to_string());
+            wrote = true;
+        }
+        if let Some(member) = &item.member {
+            if wrote {
+                out.push(',');
+            }
+            out.push_str("\"member\":");
+            push_json_string(out, member.as_str());
+        }
+        out.push('}');
+    }
+    out.push(']');
+}
+
+fn attention_kind_name(kind: NarratorAttentionKind) -> &'static str {
+    match kind {
+        NarratorAttentionKind::Decision => "decision",
+        NarratorAttentionKind::Failure => "failure",
+        NarratorAttentionKind::Review => "review",
+        NarratorAttentionKind::Stuck => "stuck",
+        NarratorAttentionKind::Quota => "quota",
+        NarratorAttentionKind::Error => "error",
+        NarratorAttentionKind::Fyi => "fyi",
+    }
+}
+
+fn severity_name(severity: NarratorSeverity) -> &'static str {
+    match severity {
+        NarratorSeverity::High => "high",
+        NarratorSeverity::Med => "med",
+        NarratorSeverity::Low => "low",
+    }
+}
+
+fn workstream_state_name(state: NarratorWorkstreamState) -> &'static str {
+    match state {
+        NarratorWorkstreamState::Queued => "queued",
+        NarratorWorkstreamState::Active => "active",
+        NarratorWorkstreamState::Blocked => "blocked",
+        NarratorWorkstreamState::Review => "review",
+        NarratorWorkstreamState::Done => "done",
+        NarratorWorkstreamState::Failed => "failed",
+    }
+}
+
+fn push_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                out.push_str("\\u");
+                out.push_str(&format!("{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// UTC timestamp `YYYY-MM-DDTHH:MM:SSZ` from Unix seconds, without a date crate.

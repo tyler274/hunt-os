@@ -875,6 +875,90 @@ fn overview_view_prints_narrator_json_and_does_not_write() {
     assert!(again.contains("ship the note"));
 }
 
+#[test]
+fn overview_html_prints_narrator_page_and_does_not_write() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    let empty = expect(dir, &["overview", "--board-db", db_arg, "--op", "html"], 0);
+    assert!(empty.starts_with("<!DOCTYPE html>"));
+    assert!(empty.len() < 48 * 1024);
+    assert!(empty.contains("narrator.onData"));
+    assert!(empty.contains("No goal set."));
+    let before = expect(dir, &["export", "--board-db", db_arg], 0);
+
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db_arg,
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-goal",
+            "--agent",
+            "lead",
+            "--goal",
+            "ship the note",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "upsert-group",
+            "--agent",
+            "lead",
+            "--id",
+            "notes",
+            "--title",
+            "Notes",
+            "--status",
+            "active",
+            "--owner",
+            "lead",
+            "--summary",
+            "drafting",
+        ],
+        0,
+    );
+    let html = expect(dir, &["overview", "--board-db", db_arg, "--op", "html"], 0);
+    assert!(html.contains("ship the note"));
+    assert!(html.contains("Notes"));
+    assert!(html.contains("ws-notes"));
+    assert!(html.contains("max-width: 360px"));
+    assert!(html.len() < 48 * 1024);
+    let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(view["headline"], "ship the note; phase: Notes");
+    let after = expect(dir, &["export", "--board-db", db_arg], 0);
+    let again = expect(dir, &["overview", "--board-db", db_arg, "--op", "html"], 0);
+    let exported = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_eq!(after, exported);
+    assert!(again.contains("ship the note"));
+    assert_ne!(before, after);
+}
+
 fn swarm_board(dir: &Path) -> (tempfile::TempDir, String) {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("board.db");
