@@ -51,8 +51,41 @@ pub fn run(binary: &Path, project: &Path, home: &Path) -> DoctorReport {
         board_health(project),
         mcp_handshake(binary),
     ];
+    if let Some(check) = vscode_extension(project) {
+        checks.push(check);
+    }
     checks.extend(registrations(project, home));
     DoctorReport { checks }
+}
+
+/// The shipped VS Code extension must pass `--board-db`. A missing file is not
+/// a failure: most projects never vendor the extension.
+fn vscode_extension(project: &Path) -> Option<Check> {
+    let path = project.join("integrations/agent-board/vscode-extension/extension.js");
+    let source = fs::read_to_string(&path).ok()?;
+    let passes_board_db = source.contains("--board-db");
+    let stub_status_only = source.contains(r#"["status"]"#) || source.contains("['status']");
+    if passes_board_db && !stub_status_only {
+        Some(Check {
+            name: "vscode-extension",
+            ok: true,
+            detail: format!("{} passes --board-db", path.display()),
+            fix: None,
+        })
+    } else {
+        Some(Check {
+            name: "vscode-extension",
+            ok: false,
+            detail: format!(
+                "{} still calls agent-board status without --board-db",
+                path.display()
+            ),
+            fix: Some(
+                "update integrations/agent-board/vscode-extension/extension.js to pass --board-db"
+                    .into(),
+            ),
+        })
+    }
 }
 
 fn binary_on_path() -> Check {

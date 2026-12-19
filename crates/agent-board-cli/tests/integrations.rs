@@ -312,6 +312,70 @@ fn setup_upgrades_hermes_without_dropping_another_server() {
 }
 
 #[test]
+fn doctor_fails_a_vscode_extension_stub_and_accepts_the_board_path() {
+    let fix = fixture();
+    let extension = fix
+        .project
+        .join("integrations/agent-board/vscode-extension/extension.js");
+    fs::create_dir_all(extension.parent().unwrap()).unwrap();
+    fs::write(
+        &extension,
+        "const { spawn } = require(\"child_process\");\nspawn(\"agent-board\", [\"status\"]);\n",
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run(&fix.project, &fix.home, &["doctor"]);
+    assert_eq!(code, 1, "{stderr}{stdout}");
+    assert!(stdout.contains("fail  vscode-extension"), "{stdout}");
+    assert!(stdout.contains("without --board-db"), "{stdout}");
+    assert!(stdout.contains("ok  mcp"), "{stdout}");
+
+    fs::write(
+        &extension,
+        "const { spawn } = require(\"child_process\");\nspawn(\"agent-board\", [\"status\", \"--board-db\", boardDb]);\n",
+    )
+    .unwrap();
+    let (_code, stdout, stderr) = run(&fix.project, &fix.home, &["doctor"]);
+    assert!(
+        stderr.is_empty() || !stderr.contains("vscode-extension"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("ok  vscode-extension"), "{stdout}");
+    assert!(stdout.contains("ok  mcp"), "{stdout}");
+
+    fs::remove_file(&extension).unwrap();
+    let (_code, stdout, stderr) = run(&fix.project, &fix.home, &["doctor"]);
+    assert!(
+        stderr.is_empty() || !stderr.contains("vscode-extension"),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains("vscode-extension"),
+        "a missing extension must not fail doctor: {stdout}"
+    );
+}
+
+#[test]
+fn vscode_extension_status_argv_uses_the_resolved_board() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("integrations/agent-board/vscode-extension/extension.test.js");
+    let output = Command::new("node")
+        .arg(&script)
+        .output()
+        .expect("node must be on PATH to test the VS Code extension");
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn shipped_bundles_match_the_registration_shape() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -350,7 +414,12 @@ fn shipped_bundles_match_the_registration_shape() {
         json["contributes"]["views"]["agent-board"][0]["type"],
         "webview"
     );
-    assert!(root.join("vscode-extension/extension.js").is_file());
+    let extension = fs::read_to_string(root.join("vscode-extension/extension.js")).unwrap();
+    assert!(extension.contains("--board-db"), "{extension}");
+    assert!(
+        extension.contains(r#"["status", "--board-db""#),
+        "{extension}"
+    );
 
     for skill in [
         "agent-board-coordinator",

@@ -12,6 +12,16 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "configuration": {
+      "title": "agent-board",
+      "properties": {
+        "agentBoard.boardDb": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the agent-board SQLite database. Empty uses HUNT_BOARD_DB or the nearest .agent-board/board.db."
+        }
+      }
+    },
     "views": {
       "agent-board": [
         {
