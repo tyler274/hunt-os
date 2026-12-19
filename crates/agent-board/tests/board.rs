@@ -866,6 +866,10 @@ fn mentions_only_returns_indexed_mentions_including_all() {
     send(&store, post("writer", None, "work", "quiet", None));
     let named = send(&store, post("writer", None, "work", "@reader look", None));
     let broadcast = send(&store, post("writer", None, "work", "@all decide", None));
+    let directed = send(
+        &store,
+        post("writer", Some("reader"), "work", "for you", None),
+    );
     let BoardReply::Messages { messages, .. } = store
         .apply(
             BoardCommand::Read {
@@ -886,7 +890,7 @@ fn mentions_only_returns_indexed_mentions_including_all() {
     };
     assert_eq!(
         messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
-        [named, broadcast]
+        [named, broadcast, directed]
     );
 }
 
@@ -1764,4 +1768,181 @@ fn channel_mentions_wake_subscribers_and_roles_that_see_every_channel() {
         panic!("expected inbox")
     };
     assert!(!mentioned);
+}
+
+#[test]
+fn wake_reason_tells_a_personal_call_from_a_broadcast() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "lead");
+    join(&store, "worker");
+    join(&store, "peer");
+
+    assert_eq!(store.wake_reason(&id("worker"), &[]).unwrap(), "timeout");
+
+    let named = send(&store, post("lead", None, "work", "hello @worker", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![named],
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            200,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "mention"
+    );
+
+    let directed = send(
+        &store,
+        post("lead", Some("worker"), "work", "for you", None),
+    );
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![directed],
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            201,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "mention"
+    );
+
+    let everyone = send(&store, post("lead", None, "work", "@all standup", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![everyone],
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            202,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "broadcast"
+    );
+
+    let open = send(&store, post("lead", None, "work", "status please", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![open],
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            203,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "broadcast"
+    );
+
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Create, Some("parser"), None),
+            204,
+        )
+        .unwrap();
+    store
+        .apply(
+            channel_cmd("worker", ChannelOp::Subscribe, Some("parser"), None),
+            205,
+        )
+        .unwrap();
+    let channel_call = send(
+        &store,
+        post_on("lead", None, "work", "@#parser look", None, Some("parser")),
+    );
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![channel_call],
+                mentions_only: false,
+                limit: 50,
+                channel: Some("parser".into()),
+            },
+            206,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "mention"
+    );
+    assert_eq!(
+        store.wake_reason(&id("peer"), &messages).unwrap(),
+        "broadcast"
+    );
+
+    let mixed = send(&store, post("lead", None, "work", "@all and @worker", None));
+    let BoardReply::Messages { messages, .. } = store
+        .apply(
+            BoardCommand::Read {
+                agent: id("worker"),
+                ack_through: None,
+                topic: None,
+                since: None,
+                seqs: vec![mixed],
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            207,
+        )
+        .unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert_eq!(
+        store.wake_reason(&id("worker"), &messages).unwrap(),
+        "mention"
+    );
 }

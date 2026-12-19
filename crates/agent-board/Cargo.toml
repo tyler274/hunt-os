@@ -36,5 +36,9 @@ tokio.workspace = true
 name = "board"
 required-features = ["sqlite"]
 
+[[test]]
+name = "wait"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true
