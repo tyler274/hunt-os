@@ -2,8 +2,8 @@
 
 use agent_board::{
     channel_mention_calls, channel_mentions, channel_name_grammar, default_channel_visible,
-    format_iso8601_utc, project_narrator_view, sees_every_channel, AgentId, BoardClaim,
-    BoardCommand, BoardError, ChannelName, ChannelSight, GroupId, GroupStatus,
+    format_iso8601_utc, project_narrator_view, render_narrator_html, sees_every_channel, AgentId,
+    BoardClaim, BoardCommand, BoardError, ChannelName, ChannelSight, GroupId, GroupStatus,
     NarratorAttentionKind, NarratorWorkstreamState, Overview, OverviewGroup, ResourceKey, Seq,
     Task, TaskId, TaskPriority, TaskStatus, Topic,
 };
@@ -436,4 +436,112 @@ fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
     assert_eq!(phase.label, "Two");
     assert_eq!(phase.index, 2);
     assert_eq!(phase.total, 2);
+}
+
+fn static_markup(html: &str) -> &str {
+    let start = html
+        .find("<script type=\"application/json\" id=\"narrator-data\">")
+        .expect("data block");
+    let end = html[start..]
+        .find("</script>")
+        .map(|offset| start + offset)
+        .expect("data close");
+    assert!(start < end);
+    // Labels live in the markup before the data block; facts live in the JSON.
+    &html[..start]
+}
+
+#[test]
+fn narrator_html_is_a_data_driven_single_column_snapshot() {
+    let overview = Overview {
+        goal: Some("ship the parser".into()),
+        groups: vec![group(
+            "parse",
+            "Parse",
+            1,
+            GroupStatus::Active,
+            Some("alpha"),
+            "parsing",
+        )],
+        artifacts: Vec::new(),
+    };
+    let tasks = vec![owned_task(
+        "broken",
+        "Broken parse",
+        Some("alpha"),
+        TaskStatus::Failed,
+    )];
+    let view = project_narrator_view(&overview, &tasks, &[], Some(Seq::try_from(4).unwrap()), 0);
+    let html = render_narrator_html(&view);
+    assert!(html.len() < 48 * 1024, "{}", html.len());
+    assert!(html.contains("max-width: 360px"));
+    for token in [
+        "--background",
+        "--foreground",
+        "--card",
+        "--border",
+        "--primary",
+        "--muted-foreground",
+    ] {
+        assert!(html.contains(token), "{token}");
+    }
+    assert!(html.contains("narrator.onData"));
+    assert!(html.contains("narrator.navigate"));
+    assert!(html.contains("data-narrator-id"));
+    assert!(html.contains("setAttribute(\"data-narrator-id\""));
+    assert!(!html.contains("innerHTML"));
+    let labels = static_markup(&html);
+    for label in ["Headline", "Phase", "Attention", "Workstreams"] {
+        assert!(labels.contains(label), "{label}");
+    }
+    for fact in [
+        "ship the parser",
+        "Broken parse",
+        "Parse",
+        "alpha",
+        "att-task-broken",
+        "ws-parse",
+    ] {
+        assert!(!labels.contains(fact), "{fact} leaked into markup");
+        assert!(html.contains(fact), "{fact} missing from the page");
+    }
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["headline"], "ship the parser; phase: Parse");
+}
+
+#[test]
+fn narrator_html_escapes_embedded_json_and_stays_under_the_size_cap() {
+    let overview = Overview {
+        goal: Some("</script><img src=x>".into()),
+        groups: vec![group(
+            "parse",
+            "Parse",
+            1,
+            GroupStatus::Active,
+            Some("alpha"),
+            "parsing",
+        )],
+        artifacts: Vec::new(),
+    };
+    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    let html = render_narrator_html(&view);
+    assert!(html.len() < 48 * 1024);
+    assert!(!html.contains("</script><img"));
+    assert!(html.contains("\\u003c/script\\u003e"));
+    assert!(!static_markup(&html).contains("</script><img"));
+}
+
+#[test]
+fn narrator_html_without_a_goal_is_valid_and_under_the_size_cap() {
+    let overview = Overview {
+        goal: None,
+        groups: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    let html = render_narrator_html(&view);
+    assert!(html.len() < 48 * 1024);
+    assert!(html.contains("No goal set."));
+    assert!(!static_markup(&html).contains("No goal set."));
+    assert!(html.contains("narrator.onData"));
 }

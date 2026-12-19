@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use agent_board::{
-    project_narrator_view, AgentId, AgentState, ArtifactKind, BoardAgent, BoardClaim, BoardCommand,
-    BoardEdge, BoardError, BoardMessage, BoardReply, ChannelOp, GroupId, GroupStatus, MessageKind,
-    NarratorAttentionKind, NarratorWorkstreamState, ResourceKey, Seq, StallKind, TaskId,
-    TaskPriority, TaskStatus, Topic, WorkspaceMode,
+    project_narrator_view, render_narrator_html, AgentId, AgentState, ArtifactKind, BoardAgent,
+    BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, ChannelOp, GroupId,
+    GroupStatus, MessageKind, NarratorAttentionKind, NarratorWorkstreamState, ResourceKey, Seq,
+    StallKind, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -1231,6 +1231,9 @@ fn narrator_view_export_does_not_write_an_empty_board() {
     assert_eq!(view.headline, "No goal set.");
     assert!(view.attention.is_empty());
     assert!(view.workstreams.is_empty());
+    let html = render_narrator_html(&view);
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.len() < 48 * 1024);
     let BoardReply::Export {
         overview: after,
         head: after_head,
