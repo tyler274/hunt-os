@@ -6,6 +6,7 @@ pub mod answers;
 pub mod apply;
 pub mod contracts;
 pub mod ledger;
+pub mod resumes;
 pub mod swarm;
 pub mod threads;
 pub mod today;

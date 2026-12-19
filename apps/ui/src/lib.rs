@@ -11,6 +11,7 @@ pub mod client;
 pub mod contracts;
 pub mod ledger;
 pub mod nav;
+pub mod resumes;
 pub mod swarm;
 pub mod threads;
 pub mod today;
