@@ -7376,6 +7376,31 @@
     }
     timeline.appendChild(list);
     el.appendChild(timeline);
+
+    const edges = Array.isArray(doc.edges) ? doc.edges : [];
+    const mentions = createEl('article', 'vault-item');
+    mentions.appendChild(createEl('strong', '', 'Mention edges'));
+    if (!edges.length) {
+      mentions.appendChild(createEl('p', 'card-desc', 'No mention edges.'));
+    } else {
+      const edgeList = createEl('ul', 'swarm-overview-list');
+      for (const edge of edges) {
+        const item = createEl('li', '');
+        item.textContent = `${edge.from || ''} → ${edge.to || ''} · ${edge.count ?? 0} · last seq ${edge.last_seq ?? ''}`;
+        edgeList.appendChild(item);
+      }
+      mentions.appendChild(edgeList);
+    }
+    el.appendChild(mentions);
+  }
+
+  // Unread is board head minus last_read_seq. A missing cursor counts as 0.
+  // A missing or zero head is unread 0.
+  function overviewUnread(doc, agent) {
+    const head = Number(doc?.head);
+    if (!Number.isFinite(head) || head <= 0) return 0;
+    const last = Number(agent?.last_read_seq) || 0;
+    return Math.max(0, head - last);
   }
 
   function renderOverviewRoster(doc) {
@@ -7398,6 +7423,7 @@
       meta.appendChild(createEl('span', 'chip', agent.role || 'role'));
       if (agent.model) meta.appendChild(createEl('span', 'chip', agent.model));
       if (agent.workspace_mode) meta.appendChild(createEl('span', 'chip', agent.workspace_mode));
+      meta.appendChild(createEl('span', 'chip', `unread ${overviewUnread(doc, agent)}`));
       card.appendChild(meta);
       const parked = agent.parked_on == null ? 'not parked' : `parked after seq ${agent.parked_on}`;
       card.appendChild(createEl('p', 'card-desc', parked));
@@ -7427,6 +7453,8 @@
       const meta = createEl('div', 'role-meta');
       meta.appendChild(createEl('span', 'card-desc', deps));
       if (task.owner) meta.appendChild(createEl('span', 'chip', `owner ${task.owner}`));
+      const artifacts = Array.isArray(task.artifact_refs) ? task.artifact_refs.filter(Boolean) : [];
+      if (artifacts.length) meta.appendChild(createEl('span', 'card-desc', `artifacts: ${artifacts.join(', ')}`));
       card.appendChild(meta);
       el.appendChild(card);
     }
