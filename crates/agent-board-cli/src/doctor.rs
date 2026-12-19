@@ -44,13 +44,12 @@ impl DoctorReport {
 /// Run every doctor check against `project` and `home`.
 ///
 /// `binary` is the agent-board executable under test. MCP stdio is probed with
-/// an `initialize` handshake against `agent-board mcp`. A binary that does not
-/// implement the server is reported as a named gap.
+/// an `initialize` handshake against a temporary board database.
 pub fn run(binary: &Path, project: &Path, home: &Path) -> DoctorReport {
     let mut checks = vec![
         binary_on_path(),
         board_health(project),
-        mcp_handshake(binary, project),
+        mcp_handshake(binary),
     ];
     checks.extend(registrations(project, home));
     DoctorReport { checks }
@@ -150,7 +149,7 @@ fn mode_private(meta: &fs::Metadata, mask: u32) -> bool {
     }
 }
 
-fn mcp_handshake(binary: &Path, project: &Path) -> Check {
+fn mcp_handshake(binary: &Path) -> Check {
     let help = Command::new(binary).arg("--help").output();
     match help {
         Ok(output) if output.status.success() => {
@@ -159,8 +158,8 @@ fn mcp_handshake(binary: &Path, project: &Path) -> Check {
                 return Check {
                     name: "mcp",
                     ok: false,
-                    detail: "stdio MCP server is not implemented yet (TYL-396)".into(),
-                    fix: Some("wait for the agent-board mcp subcommand".into()),
+                    detail: "binary help does not list the mcp subcommand".into(),
+                    fix: Some("reinstall agent-board-cli".into()),
                 };
             }
         }
@@ -181,13 +180,25 @@ fn mcp_handshake(binary: &Path, project: &Path) -> Check {
             }
         }
     }
-    handshake_initialize(binary, project)
+    handshake_initialize(binary)
 }
 
 /// Send one `initialize` request over stdio and require the agent-board reply.
 /// The child is killed on timeout so a hung server cannot stall doctor.
-fn handshake_initialize(binary: &Path, project: &Path) -> Check {
-    let board = project.join(".agent-board/board.db");
+/// The handshake uses a temporary database so doctor does not need a project board.
+fn handshake_initialize(binary: &Path) -> Check {
+    let dir = match tempfile_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            return Check {
+                name: "mcp",
+                ok: false,
+                detail: format!("could not create a temporary board directory: {error}"),
+                fix: Some("reinstall agent-board-cli".into()),
+            }
+        }
+    };
+    let board = dir.join("board.db");
     let mut child = match Command::new(binary)
         .args(["mcp", "--board-db"])
         .arg(&board)
@@ -199,12 +210,13 @@ fn handshake_initialize(binary: &Path, project: &Path) -> Check {
     {
         Ok(child) => child,
         Err(error) => {
+            let _ = fs::remove_dir_all(&dir);
             return Check {
                 name: "mcp",
                 ok: false,
                 detail: format!("could not start mcp: {error}"),
                 fix: Some("reinstall agent-board-cli".into()),
-            }
+            };
         }
     };
     let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
@@ -215,6 +227,7 @@ fn handshake_initialize(binary: &Path, project: &Path) -> Check {
     if wrote.is_none() {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = fs::remove_dir_all(&dir);
         return Check {
             name: "mcp",
             ok: false,
@@ -234,6 +247,7 @@ fn handshake_initialize(binary: &Path, project: &Path) -> Check {
     });
     let _ = child.kill();
     let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
     match reply {
         Some(line) if line.contains("\"agent-board\"") && line.contains("\"protocolVersion\"") => {
             Check {
@@ -269,7 +283,8 @@ fn registrations(project: &Path, home: &Path) -> Vec<Check> {
                 if current.is_none() && !installed {
                     continue;
                 }
-                let drifted = match plan(&reg, current.as_deref()) {
+                let board_db = crate::integrations::board_db_path(project);
+                let drifted = match plan(&reg, current.as_deref(), &board_db) {
                     Plan::Unchanged => None,
                     Plan::Write { .. } => Some("missing or incomplete".to_owned()),
                     Plan::Invalid { reason, .. } => Some(reason),
@@ -328,4 +343,18 @@ fn scope_name(scope: Scope) -> &'static str {
         Scope::Project => "project",
         Scope::User => "user",
     }
+}
+
+fn tempfile_dir() -> std::io::Result<PathBuf> {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!(
+        "agent-board-doctor-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::create_dir(&dir)?;
+    Ok(dir)
 }

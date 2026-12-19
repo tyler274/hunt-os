@@ -4,7 +4,10 @@
   "mcpServers": {
     "agent_board": {
       "command": "agent-board",
-      "args": ["mcp"]
+      "args": ["mcp", "--board-db", ".agent-board/board.db"],
+      "env": {
+        "HUNT_BOARD_DB": ".agent-board/board.db"
+      }
     }
   }
 }

@@ -90,6 +90,10 @@ fn apply_is_idempotent_and_keeps_a_backup_of_unrelated_keys() {
     assert_eq!(json["keep"], true);
     assert_eq!(json["mcpServers"]["agent_board"]["command"], "agent-board");
     assert_eq!(json["mcpServers"]["agent_board"]["args"][0], "mcp");
+    assert_eq!(json["mcpServers"]["agent_board"]["args"][1], "--board-db");
+    assert!(json["mcpServers"]["agent_board"]["env"]["HUNT_BOARD_DB"]
+        .as_str()
+        .is_some_and(|path| path.ends_with(".agent-board/board.db")));
 
     let backup = fs::read_to_string(fix.project.join(".cursor/mcp.json.bak")).unwrap();
     assert!(backup.contains("\"keep\": true"), "{backup}");
@@ -170,6 +174,10 @@ fn every_target_writes_valid_config_for_both_scopes() {
             .unwrap_or_else(|error| panic!("{scope} {rel}: {error}"));
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(json[table].is_object(), "{scope} {rel}: {text}");
+        assert!(
+            text.contains("--board-db") || text.contains("HUNT_BOARD_DB"),
+            "{scope} {rel} lacks the board path: {text}"
+        );
     }
     assert!(!fix.home.join(".vscode/mcp.json").exists());
 
@@ -180,6 +188,8 @@ fn every_target_writes_valid_config_for_both_scopes() {
         let text = fs::read_to_string(root_for(scope).join(rel)).unwrap();
         assert!(text.contains("[mcp_servers.agent_board]"), "{text}");
         assert!(text.contains("command = \"agent-board\""), "{text}");
+        assert!(text.contains("--board-db"), "{text}");
+        assert!(text.contains("HUNT_BOARD_DB"), "{text}");
     }
     for (scope, rel) in [
         ("project", ".hermes/mcp.yaml"),
@@ -188,6 +198,8 @@ fn every_target_writes_valid_config_for_both_scopes() {
         let text = fs::read_to_string(root_for(scope).join(rel)).unwrap();
         assert!(text.contains("mcp_servers:"), "{text}");
         assert!(text.contains("name: agent_board"), "{text}");
+        assert!(text.contains("--board-db"), "{text}");
+        assert!(text.contains("HUNT_BOARD_DB"), "{text}");
         assert!(!text.contains('\t'), "{text}");
     }
     for rel in ["AGENTS.md", "GEMINI.md"] {
@@ -242,6 +254,61 @@ fn doctor_reports_the_mcp_server_and_a_one_line_fix_for_drift() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("ok  registration:zed"), "{stdout}");
     assert!(stdout.contains("ok  mcp"), "{stdout}");
+    assert!(
+        !stdout.contains("stdio MCP server is not implemented yet"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn setup_upgrades_a_registration_that_lacks_the_board_path() {
+    let fix = fixture();
+    let cursor = fix.project.join(".cursor/mcp.json");
+    fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    fs::write(
+        &cursor,
+        "{\n  \"mcpServers\": {\n    \"agent_board\": { \"command\": \"agent-board\", \"args\": [\"mcp\"] }\n  }\n}\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(
+        &fix.project,
+        &fix.home,
+        &["setup", "--target", "cursor", "--scope", "project", "--yes"],
+    );
+    assert_ok(code, &stderr);
+    assert!(stdout.contains("applied"), "{stdout}");
+    let written = fs::read_to_string(&cursor).unwrap();
+    assert!(written.contains("--board-db"), "{written}");
+    assert!(written.contains("HUNT_BOARD_DB"), "{written}");
+}
+
+#[test]
+fn setup_upgrades_hermes_without_dropping_another_server() {
+    let fix = fixture();
+    let hermes = fix.project.join(".hermes/mcp.yaml");
+    fs::create_dir_all(hermes.parent().unwrap()).unwrap();
+    fs::write(
+        &hermes,
+        "mcp_servers:\n  - name: other\n    command: other-mcp\n  - name: agent_board\n    command: agent-board\n    args:\n      - mcp\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(
+        &fix.project,
+        &fix.home,
+        &["setup", "--target", "hermes", "--scope", "project", "--yes"],
+    );
+    assert_ok(code, &stderr);
+    assert!(stdout.contains("applied"), "{stdout}");
+    assert!(
+        !stdout.contains("skipped"),
+        "hermes yaml was not upgraded: {stdout}"
+    );
+    let written = fs::read_to_string(&hermes).unwrap();
+    assert!(written.contains("name: other"), "{written}");
+    assert!(written.contains("command: other-mcp"), "{written}");
+    assert!(written.contains("--board-db"), "{written}");
+    assert!(written.contains("HUNT_BOARD_DB"), "{written}");
+    assert_eq!(written.matches("name: agent_board").count(), 1, "{written}");
 }
 
 #[test]
@@ -255,11 +322,21 @@ fn shipped_bundles_match_the_registration_shape() {
     let antigravity = fs::read_to_string(root.join("antigravity-plugin/mcp.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&antigravity).unwrap();
     assert_eq!(json["mcpServers"]["agent_board"]["command"], "agent-board");
+    assert_eq!(json["mcpServers"]["agent_board"]["args"][1], "--board-db");
+    assert_eq!(
+        json["mcpServers"]["agent_board"]["env"]["HUNT_BOARD_DB"],
+        ".agent-board/board.db"
+    );
     assert!(root.join("antigravity-plugin/SKILL.md").is_file());
 
     let plugin = fs::read_to_string(root.join("claude-plugin/plugin.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&plugin).unwrap();
     assert_eq!(json["name"], "agent-board");
+    assert_eq!(json["mcpServers"]["agent_board"]["args"][1], "--board-db");
+    assert_eq!(
+        json["mcpServers"]["agent_board"]["env"]["HUNT_BOARD_DB"],
+        ".agent-board/board.db"
+    );
     assert!(root
         .join("claude-plugin/.claude/skills/agent-board/SKILL.md")
         .is_file());

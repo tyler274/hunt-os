@@ -132,7 +132,7 @@ pub fn run(request: &SetupRequest) -> Result<SetupReport, SetupError> {
             continue;
         }
         for reg in &files {
-            match classify(reg)? {
+            match classify(reg, &request.project)? {
                 Classified::Unchanged => lines.push(format!("{}: unchanged", reg.path.display())),
                 Classified::Invalid { reason } => {
                     lines.push(format!("{}: skipped ({reason})", reg.path.display()))
@@ -171,13 +171,14 @@ enum Classified {
     Write { next: String },
 }
 
-fn classify(reg: &Registration) -> Result<Classified, SetupError> {
+fn classify(reg: &Registration, project: &Path) -> Result<Classified, SetupError> {
     let current = match fs::read_to_string(&reg.path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    Ok(match plan(reg, current.as_deref()) {
+    let board_db = crate::integrations::board_db_path(project);
+    Ok(match plan(reg, current.as_deref(), &board_db) {
         Plan::Unchanged => Classified::Unchanged,
         Plan::Invalid { reason, .. } => Classified::Invalid { reason },
         Plan::Write { next, .. } => Classified::Write { next },

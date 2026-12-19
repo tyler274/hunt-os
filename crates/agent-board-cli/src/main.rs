@@ -33,9 +33,10 @@ agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base
 agent-board status
 agent-board graph
 agent-board export
-agent-board mcp --board-db PATH
+agent-board mcp [--board-db PATH]
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
+mcp starts only from --board-db PATH or HUNT_BOARD_DB.
 Denied claims return exit code 2. Other errors return 1.
 spawn prints a harness command and does not start one. worktree kill refuses a dirty or unmerged worktree unless --force.";
 
@@ -132,6 +133,17 @@ fn resolve(db_path: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
+/// MCP does not search for a nearby board. The harness must pass the path.
+fn mcp_board_path(db_path: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = db_path {
+        return Ok(path);
+    }
+    if let Some(path) = env::var_os("HUNT_BOARD_DB").filter(|path| !path.is_empty()) {
+        return Ok(path.into());
+    }
+    Err("mcp requires --board-db PATH or HUNT_BOARD_DB".into())
+}
+
 fn execute(path: &Path, command: agent_board::BoardCommand) -> Result<BoardReply> {
     Ok(BoardStore::open(path)?.execute(command)?)
 }
@@ -214,9 +226,10 @@ fn run() -> Result<ExitCode> {
                 );
             }
             Action::Mcp { db_path } => {
+                let path = mcp_board_path(db_path)?;
                 let stdin = std::io::stdin();
                 let stdout = std::io::stdout();
-                mcp::serve(&db_path, stdin.lock(), stdout.lock())?;
+                mcp::serve(&path, stdin.lock(), stdout.lock())?;
             }
             Action::KillWorktree {
                 repo,
