@@ -49,7 +49,7 @@ pub enum Action {
         db_path: Option<PathBuf>,
         request: WaitRequest,
     },
-    /// Print the spawn plan. `run` starts `claude` or `codex` when true.
+    /// Print the spawn plan. `run` starts a harness with a documented one-shot argv.
     Spawn {
         request: SpawnRequest,
         run: bool,
