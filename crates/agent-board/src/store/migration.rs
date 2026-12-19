@@ -22,6 +22,14 @@ impl MigratorTrait for Migrator {
     }
 }
 
+/// Names of every board migration compiled into this binary, in application order.
+pub(super) fn known_migrations() -> Vec<String> {
+    Migrator::migrations()
+        .iter()
+        .map(|migration| migration.name().to_owned())
+        .collect()
+}
+
 #[derive(Debug)]
 struct InitialBoard;
 

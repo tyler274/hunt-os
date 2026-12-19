@@ -32,7 +32,7 @@ Run `init` beside the package's `Cargo.toml`, not at a virtual workspace root. I
 
 Board actions select `--board-db PATH`, then `HUNT_BOARD_DB`, then the nearest initialized board in the current directory or its ancestors. Use an absolute override to coordinate across worktrees. Setup always targets the current package.
 
-Actions print JSON. A denied claim exits 2; errors exit 1. Acknowledge processed messages with `read --agent ID --ack-through SEQ`. See `agent-board --help` for flags.
+Actions print JSON. A denied claim exits 2; errors exit 1. Acknowledge processed messages with `read --agent ID --ack-through SEQ`. See `agent-board --help` for flags. A board file migrated by a newer binary exits 1 and names the unknown migrations plus a rebuild hint. The command does not rewrite that file.
 
 Use only trusted peers: IDs are not authentication, leases are advisory, and messages are stored in plaintext. Do not post secrets. Git ignore rules do not protect already tracked files.
 

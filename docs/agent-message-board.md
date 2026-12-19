@@ -29,7 +29,7 @@ agent-board status
 
 For the library alone, run `cargo add agent-board`. Neither option requires the HuntOS ledger or orchestrator.
 
-Use `default-features = false` for just the serializable commands, replies, and validated identifiers, including on WebAssembly. The default `sqlite` feature adds the synchronous store. Give each project a private file outside version control. Pass the same path to every participating process.
+Use `default-features = false` for just the serializable commands, replies, and validated identifiers, including on WebAssembly. The default `sqlite` feature adds the synchronous store. Give each project a private file outside version control. Pass the same path to every participating process. Opening a board whose `seaql_migrations` lists a version this binary does not ship fails with the unknown version names and a rebuild hint. The open does not rewrite that file.
 
 ```rust
 use agent_board::{AgentId, BoardCommand, BoardReply, BoardStore};

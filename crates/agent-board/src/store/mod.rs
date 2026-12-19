@@ -17,9 +17,11 @@ use crate::{
 use sea_orm::{
     sea_query::{Expr, OnConflict},
     ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, NotSet, QueryFilter, QueryOrder, QuerySelect, Set,
+    EntityName, EntityTrait, NotSet, QueryFilter, QueryOrder, QuerySelect, Set,
 };
-use sea_orm_migration::{MigratorTrait, SchemaManager};
+use sea_orm_migration::{
+    seaql_migrations, IntoSchemaManagerConnection, MigratorTrait, SchemaManager,
+};
 
 use local_sqlite::{file_options, immediate, StoreRuntime};
 
@@ -35,11 +37,56 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Backend(String),
+    #[error(
+        "database schema is newer than this binary (unknown migrations: {}); \
+         rebuild from current main",
+        unknown.join(", ")
+    )]
+    SchemaNewerThanBinary { unknown: Vec<String> },
 }
 use entities::{agent, artifact, claim, group, mention, message, meta, task};
 
 const TITLE_KEY: &str = "title";
 const GOAL_KEY: &str = "goal";
+
+/// Reads applied migration versions from `seaql_migrations` without creating the table.
+async fn applied_migrations<'c, C>(conn: &'c C) -> Result<Vec<String>, StoreError>
+where
+    C: sea_orm::ConnectionTrait,
+    &'c C: IntoSchemaManagerConnection<'c>,
+{
+    if !SchemaManager::new(conn)
+        .has_table(seaql_migrations::Entity.table_name())
+        .await?
+    {
+        return Ok(Vec::new());
+    }
+    Ok(seaql_migrations::Entity::find()
+        .order_by_asc(seaql_migrations::Column::Version)
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|row| row.version)
+        .collect())
+}
+
+/// Refuses a board whose applied migrations this binary does not contain.
+fn check_schema_compatibility<I>(applied: I) -> Result<(), StoreError>
+where
+    I: IntoIterator<Item = String>,
+{
+    let known = migration::known_migrations();
+    let mut unknown: Vec<String> = applied
+        .into_iter()
+        .filter(|version| !known.iter().any(|known| known == version))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort();
+    unknown.dedup();
+    Err(StoreError::SchemaNewerThanBinary { unknown })
+}
 
 /// Resolve an explicit path, `HUNT_BOARD_DB`, or the default `~/.hunt-os/board.db`.
 /// Without a home directory the default is relative to the working directory.
@@ -98,6 +145,7 @@ impl BoardStore {
                     "cannot open a ledger as a board".into(),
                 ));
             }
+            check_schema_compatibility(applied_migrations(&tx).await?)?;
             migration::Migrator::up(&tx, None).await?;
             tx.commit().await?;
             Ok::<_, StoreError>(db)
@@ -1458,4 +1506,33 @@ fn decode_message(row: message::Model) -> Result<BoardMessage, StoreError> {
         body: row.body,
         created_at: row.created_at,
     })
+}
+
+#[cfg(test)]
+mod schema_compat_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_applied_migration_is_newer_than_binary() {
+        let future = "m29991231_000001_future_feature".to_owned();
+        let mut applied = migration::known_migrations();
+        applied.push(future.clone());
+        let err = check_schema_compatibility(applied).expect_err("newer schema");
+        assert!(matches!(
+            &err,
+            StoreError::SchemaNewerThanBinary { unknown } if unknown == &vec![future.clone()]
+        ));
+        let message = err.to_string();
+        assert!(message.contains("database schema is newer than this binary"));
+        assert!(message.contains(&future));
+        assert!(message.contains("rebuild from current main"));
+        assert!(!message.contains("migration file is missing"));
+    }
+
+    #[test]
+    fn known_applied_migrations_are_compatible() {
+        check_schema_compatibility(migration::known_migrations()).expect("compatible");
+        check_schema_compatibility(migration::known_migrations().into_iter().take(2))
+            .expect("older schema still opens");
+    }
 }

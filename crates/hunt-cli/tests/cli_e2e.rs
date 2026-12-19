@@ -5440,3 +5440,60 @@ fn hunt_fundraising_import_is_idempotent_and_stays_out_of_public_pages() {
         }
     }
 }
+
+fn record_future_board_migration(path: &std::path::Path) {
+    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, Set};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::ActiveModel {
+            version: Set("m29991231_000001_future_feature".to_owned()),
+            applied_at: Set(0),
+        }
+        .insert(&db)
+        .await
+        .expect("record future migration");
+    });
+}
+
+#[test]
+fn hunt_board_status_refuses_a_newer_schema_with_a_rebuild_hint() {
+    let tmp = TempDirGuard::new("hunt-board-newer-schema");
+    let db = tmp.path.join("board.db");
+    let created = hunt_bin()
+        .args(["board", "status", "--board-db"])
+        .arg(&db)
+        .output()
+        .expect("create board");
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    record_future_board_migration(&db);
+
+    let refused = hunt_bin()
+        .args(["board", "status", "--board-db"])
+        .arg(&db)
+        .output()
+        .expect("open newer board");
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains(
+            "database schema is newer than this binary (unknown migrations: m29991231_000001_future_feature); rebuild from current main"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("migration file is missing"), "{stderr}");
+}

@@ -91,6 +91,6 @@ Use `cargo add agent-board --no-default-features` for Serde commands and replies
 
 ## Trust boundary
 
-Use a private directory on a local filesystem. Keep the database and its WAL files out of version control. Agent IDs are not authentication, and directed messages are not encrypted. Do not store secrets. The SQLite API blocks the calling thread; use a blocking worker in async applications.
+Use a private directory on a local filesystem. Keep the database and its WAL files out of version control. Agent IDs are not authentication, and directed messages are not encrypted. Do not store secrets. The SQLite API blocks the calling thread; use a blocking worker in async applications. `BoardStore::open` refuses a file whose applied migrations this binary does not contain and leaves that file unchanged. Rebuild from current `main` to open it.
 
 [CLI and MCP integration](https://github.com/tyler274/hunt-os/blob/main/docs/agent-message-board.md) · [API reference](https://docs.rs/agent-board) · MIT

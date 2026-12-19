@@ -34,6 +34,8 @@ pub enum ToolError {
     Board(#[from] BoardError),
     #[error("board database operation failed")]
     Store(#[source] StoreError),
+    #[error("{0}")]
+    SchemaNewerThanBinary(String),
     #[error("board reply could not be encoded")]
     Encode(#[source] serde_json::Error),
 }
@@ -601,6 +603,9 @@ fn reply(value: BoardReply) -> Result<Value, ToolError> {
 fn store_error(error: StoreError) -> ToolError {
     match error {
         StoreError::Board(reason) => ToolError::Board(reason),
+        schema @ StoreError::SchemaNewerThanBinary { .. } => {
+            ToolError::SchemaNewerThanBinary(schema.to_string())
+        }
         other => ToolError::Store(other),
     }
 }
