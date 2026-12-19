@@ -1,4 +1,4 @@
-//! Stdio JSON-RPC roundtrip for the eighteen board tools.
+//! Stdio JSON-RPC roundtrip for the nineteen board tools.
 //! The server process uses a temporary board database and never reads `$HOME`.
 
 #![forbid(unsafe_code)]
@@ -84,7 +84,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn stdio_roundtrip_covers_all_eighteen_tools_and_rejects_bad_schemas() {
+fn stdio_roundtrip_covers_all_nineteen_tools_and_rejects_bad_schemas() {
     let temp = tempfile::tempdir().expect("temp dir");
     let db = temp.path().join("board.db");
     let mut server = Server::spawn(&db);
@@ -134,6 +134,7 @@ fn stdio_roundtrip_covers_all_eighteen_tools_and_rejects_bad_schemas() {
             "board_kill",
             "board_graph",
             "board_export",
+            "board_channel",
         ]
     );
     assert!(!names.iter().any(|name| name.contains("spawn")));
@@ -383,6 +384,46 @@ fn stdio_roundtrip_covers_all_eighteen_tools_and_rejects_bad_schemas() {
         json!({"agent": "a", "since": 0, "timeout_secs": 0}),
     );
     assert_eq!(bad_wait["status"], "error");
+
+    let created = server.call(
+        "board_channel",
+        json!({"agent": "a", "op": "create", "channel": "parser", "topic": "lexer"}),
+    );
+    assert_eq!(created["status"], "channel_saved");
+    let listed = server.call("board_channel", json!({"agent": "a", "op": "list"}));
+    assert_eq!(listed["status"], "channels");
+    assert_eq!(listed["channels"][0]["name"], "parser");
+    assert_eq!(listed["channels"][0]["topic"], "lexer");
+    assert_eq!(listed["channels"][0]["created_by"], "a");
+    let cli_list = cli_json(&db, &["channel", "--agent", "a", "--op", "list"]);
+    assert_eq!(cli_list["channels"], listed["channels"]);
+    let posted = server.call(
+        "board_post",
+        json!({"from": "a", "topic": "work", "body": "parser note", "channel": "parser"}),
+    );
+    assert_eq!(posted["status"], "posted");
+    let joined_d = server.call(
+        "board_join",
+        json!({"agent": "d", "harness": "shell", "role": "peer"}),
+    );
+    assert_eq!(joined_d["status"], "joined");
+    let hidden = server.call("board_read", json!({"agent": "d"}));
+    assert!(!hidden["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .any(|message| message["body"] == "parser note"));
+    let history = server.call("board_read", json!({"agent": "d", "channel": "parser"}));
+    assert!(history["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .any(|message| message["body"] == "parser note" && message["channel"] == "parser"));
+    let reserved = server.call(
+        "board_channel",
+        json!({"agent": "a", "op": "create", "channel": "main"}),
+    );
+    assert_eq!(reserved["status"], "error");
 }
 
 #[test]

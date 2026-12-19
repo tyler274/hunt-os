@@ -3,7 +3,9 @@
 use sea_orm::{DbBackend, Schema};
 use sea_orm_migration::{prelude::*, MigrationName};
 
-use super::entities::{agent, artifact, claim, group, mention, message, meta, task};
+use super::entities::{
+    agent, artifact, channel, channel_member, claim, group, mention, message, meta, task,
+};
 
 #[derive(Debug)]
 pub(super) struct Migrator;
@@ -18,6 +20,7 @@ impl MigratorTrait for Migrator {
             Box::new(SwarmParity),
             Box::new(BoardAgentLastReadSeq),
             Box::new(TaskDag),
+            Box::new(BoardChannels),
         ]
     }
 }
@@ -411,6 +414,99 @@ impl MigrationTrait for TaskDag {
     }
 }
 
+/// Channel registry, membership, and the channel stored on each post.
+///
+/// A fresh board builds `board_message` from the current entity, which already
+/// has `channel`. Boards created before this step need the column added.
+#[derive(Debug)]
+struct BoardChannels;
+
+impl MigrationName for BoardChannels {
+    fn name(&self) -> &str {
+        "m20261218_000007_board_channels"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for BoardChannels {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let schema = Schema::new(DbBackend::Sqlite);
+        for mut table in [
+            schema.create_table_from_entity(channel::Entity),
+            schema.create_table_from_entity(channel_member::Entity),
+        ] {
+            manager
+                .create_table(table.if_not_exists().to_owned())
+                .await?;
+        }
+        if !manager.has_column("board_message", "channel").await? {
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(message::Entity)
+                        .add_column(
+                            ColumnDef::new(message::Column::Channel)
+                                .string()
+                                .not_null()
+                                .default("main"),
+                        )
+                        .to_owned(),
+                )
+                .await?;
+        }
+        for mut index in [
+            Index::create()
+                .name("idx_board_message_channel_seq")
+                .table(message::Entity)
+                .col(message::Column::Channel)
+                .col(message::Column::Seq)
+                .to_owned(),
+            Index::create()
+                .name("idx_board_channel_member_agent")
+                .table(channel_member::Entity)
+                .col(channel_member::Column::AgentId)
+                .col(channel_member::Column::Channel)
+                .to_owned(),
+        ] {
+            manager
+                .create_index(index.if_not_exists().to_owned())
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for index in [
+            "idx_board_channel_member_agent",
+            "idx_board_message_channel_seq",
+        ] {
+            manager
+                .drop_index(Index::drop().name(index).to_owned())
+                .await?;
+        }
+        if manager.has_column("board_message", "channel").await? {
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(message::Entity)
+                        .drop_column(message::Column::Channel)
+                        .to_owned(),
+                )
+                .await?;
+        }
+        for table in [
+            Table::drop()
+                .table(channel_member::Entity)
+                .if_exists()
+                .to_owned(),
+            Table::drop().table(channel::Entity).if_exists().to_owned(),
+        ] {
+            manager.drop_table(table).await?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,7 +522,7 @@ mod tests {
             Migrator::up(&db, None).await.unwrap();
             // Roll back the task DAG, last-read column, and swarm-parity columns
             // so the next step is the one that adds agent state.
-            Migrator::down(&db, Some(4)).await.unwrap();
+            Migrator::down(&db, Some(5)).await.unwrap();
             let manager = SchemaManager::new(&db);
             assert!(!manager.has_column("board_agent", "state").await.unwrap());
             // An unset column is omitted from the INSERT, matching the old schema.
@@ -499,6 +595,46 @@ mod tests {
                 .unwrap();
             assert_eq!(row.cursor, Some(7));
             assert_eq!(row.last_read_seq, None);
+        });
+    }
+
+    /// A board created before channels existed gains `board_message.channel`,
+    /// and the stored post reads back as `main`.
+    #[test]
+    fn pre_channel_board_gains_main_on_existing_posts() {
+        let rt = local_sqlite::StoreRuntime::new().unwrap();
+        rt.run(async {
+            let db = Database::connect("sqlite::memory:").await.unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            db.execute_unprepared("DROP INDEX IF EXISTS idx_board_message_channel_seq")
+                .await
+                .unwrap();
+            db.execute_unprepared("ALTER TABLE board_message DROP COLUMN channel")
+                .await
+                .unwrap();
+            db.execute_unprepared("DROP TABLE IF EXISTS board_channel_member")
+                .await
+                .unwrap();
+            db.execute_unprepared("DROP TABLE IF EXISTS board_channel")
+                .await
+                .unwrap();
+            db.execute_unprepared(
+                "DELETE FROM seaql_migrations WHERE version = 'm20261218_000007_board_channels'",
+            )
+            .await
+            .unwrap();
+            let manager = SchemaManager::new(&db);
+            assert!(!manager.has_column("board_message", "channel").await.unwrap());
+            db.execute_unprepared(
+                "INSERT INTO board_message (sender, topic, recipient, kind_json, body, dedupe_key, created_at) VALUES ('writer', 'work', NULL, '\"note\"', 'old post', NULL, 1)",
+            )
+            .await
+            .unwrap();
+            Migrator::up(&db, None).await.unwrap();
+            assert!(manager.has_column("board_message", "channel").await.unwrap());
+            let row = message::Entity::find().one(&db).await.unwrap().unwrap();
+            assert_eq!(row.channel, "main");
+            assert_eq!(row.body, "old post");
         });
     }
 }

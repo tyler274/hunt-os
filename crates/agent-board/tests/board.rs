@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use agent_board::{
     AgentId, AgentState, ArtifactKind, BoardAgent, BoardClaim, BoardCommand, BoardEdge, BoardError,
-    BoardMessage, BoardReply, GroupId, GroupStatus, MessageKind, ResourceKey, Seq, StallKind,
-    TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
+    BoardMessage, BoardReply, ChannelOp, GroupId, GroupStatus, MessageKind, ResourceKey, Seq,
+    StallKind, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -114,6 +114,17 @@ fn join_as(store: &BoardStore, name: &str, state: AgentState, now: i64) {
 }
 
 fn post(from: &str, to: Option<&str>, topic: &str, body: &str, key: Option<&str>) -> BoardCommand {
+    post_on(from, to, topic, body, key, None)
+}
+
+fn post_on(
+    from: &str,
+    to: Option<&str>,
+    topic: &str,
+    body: &str,
+    key: Option<&str>,
+    channel: Option<&str>,
+) -> BoardCommand {
     BoardCommand::Post {
         from: id(from),
         topic: Topic::parse(topic).unwrap(),
@@ -121,6 +132,59 @@ fn post(from: &str, to: Option<&str>, topic: &str, body: &str, key: Option<&str>
         kind: MessageKind::Note,
         body: body.into(),
         dedupe_key: key.map(String::from),
+        channel: channel.map(str::to_owned),
+    }
+}
+
+fn channel_cmd(
+    agent: &str,
+    op: ChannelOp,
+    channel: Option<&str>,
+    member: Option<&str>,
+) -> BoardCommand {
+    BoardCommand::Channel {
+        agent: id(agent),
+        op,
+        channel: channel.map(str::to_owned),
+        topic: if op == ChannelOp::Create {
+            Some("area work".into())
+        } else {
+            None
+        },
+        member: member.map(id),
+    }
+}
+
+fn join_role(store: &BoardStore, name: &str, role: &str) {
+    store
+        .apply(
+            BoardCommand::Join {
+                agent: id(name),
+                harness: "shell".into(),
+                role: role.into(),
+                state: AgentState::Active,
+                model: None,
+                workspace_mode: None,
+                workspace_path: None,
+                spawned_by: None,
+                fork_from: None,
+                parked_on: None,
+            },
+            100,
+        )
+        .unwrap();
+}
+
+fn read_channel(agent: &str, channel: Option<&str>) -> BoardCommand {
+    BoardCommand::Read {
+        agent: id(agent),
+        ack_through: None,
+        topic: None,
+        since: None,
+        seqs: Vec::new(),
+        mentions_only: false,
+        limit: 50,
+        channel: channel.map(str::to_owned),
     }
 }
 
@@ -140,6 +204,7 @@ fn read(ack_through: Option<Seq>, topic: Option<&str>) -> BoardCommand {
         seqs: Vec::new(),
         mentions_only: false,
         limit: 50,
+        channel: None,
     }
 }
 
@@ -496,6 +561,7 @@ fn read_as(
         seqs: Vec::new(),
         mentions_only: false,
         limit: 1,
+        channel: None,
     };
     let BoardReply::Messages {
         messages,
@@ -613,6 +679,7 @@ fn waiting_agent_sees_a_later_mention_and_keeps_its_claims() {
         seqs: Vec::new(),
         mentions_only: false,
         limit: 50,
+        channel: None,
     };
     let BoardReply::Messages { mentioned, .. } = store.apply(ack(first), 123).unwrap() else {
         panic!("expected inbox")
@@ -644,6 +711,7 @@ fn cursor_reads_page_without_moving_the_stored_cursor() {
         seqs: Vec::new(),
         mentions_only: false,
         limit: 50,
+        channel: None,
     };
     let BoardReply::Messages { messages, head, .. } = store.apply(since(Some(first)), 110).unwrap()
     else {
@@ -666,6 +734,7 @@ fn cursor_reads_page_without_moving_the_stored_cursor() {
                 seqs: vec![third, first],
                 mentions_only: false,
                 limit: 50,
+                channel: None,
             },
             111,
         )
@@ -705,6 +774,7 @@ fn a_failed_read_writes_neither_cursor_nor_last_read_seq() {
                 seqs: Vec::new(),
                 mentions_only: false,
                 limit: 50,
+                channel: None,
             },
             110,
         ),
@@ -737,6 +807,7 @@ fn seqs_honors_limit_and_mentions_only() {
                 seqs: vec![quiet, named],
                 mentions_only: true,
                 limit: 1,
+                channel: None,
             },
             110,
         )
@@ -773,6 +844,7 @@ fn stopped_reader_wakes_when_an_unacknowledged_mention_is_still_unread() {
                 seqs: Vec::new(),
                 mentions_only: false,
                 limit: 50,
+                channel: None,
             },
             103,
         )
@@ -804,6 +876,7 @@ fn mentions_only_returns_indexed_mentions_including_all() {
                 seqs: Vec::new(),
                 mentions_only: true,
                 limit: 50,
+                channel: None,
             },
             110,
         )
@@ -1370,4 +1443,325 @@ fn current_board_schema_still_opens_and_applies_known_migrations() {
 
     BoardStore::open(&path).expect("current schema opens and applies known migrations");
     assert_eq!(applied_versions(&path), known);
+}
+
+#[test]
+fn channels_gate_default_reads_and_keep_history_after_archive() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join_role(&store, "lead", "coordinator");
+    join_role(&store, "parser", "worker");
+    join_role(&store, "ui", "worker");
+    join_role(&store, "voice", "narrator");
+
+    let BoardReply::ChannelSaved { channel, .. } = store
+        .apply(
+            channel_cmd("lead", ChannelOp::Create, Some("parser"), None),
+            110,
+        )
+        .unwrap()
+    else {
+        panic!("expected channel saved")
+    };
+    assert_eq!(channel.as_deref(), Some("parser"));
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Subscribe, Some("parser"), Some("parser")),
+            111,
+        )
+        .unwrap();
+
+    let BoardReply::Channels { channels } = store
+        .apply(channel_cmd("lead", ChannelOp::List, None, None), 112)
+        .unwrap()
+    else {
+        panic!("expected channel list")
+    };
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].name, "parser");
+    assert_eq!(channels[0].topic, "area work");
+    assert_eq!(channels[0].created_by, "lead");
+    assert_eq!(channels[0].subscribers, 2);
+    assert!(!channels[0].archived);
+
+    let early = send(
+        &store,
+        post_on(
+            "lead",
+            None,
+            "work",
+            "early parser note",
+            None,
+            Some("parser"),
+        ),
+    );
+    let main = send(&store, post("lead", None, "work", "main note", None));
+    let later_hidden = inbox(&store, read_channel("ui", None));
+    assert!(later_hidden.iter().any(|message| message.seq == main));
+    assert!(!later_hidden.iter().any(|message| message.seq == early));
+    let history = inbox(&store, read_channel("ui", Some("parser")));
+    assert_eq!(
+        history
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
+        [early]
+    );
+    let all = inbox(&store, read_channel("ui", Some("*")));
+    assert!(all.iter().any(|message| message.seq == early));
+    assert!(all.iter().any(|message| message.seq == main));
+    let narrator = inbox(&store, read_channel("voice", None));
+    assert!(narrator.iter().any(|message| message.seq == early));
+
+    store
+        .apply(
+            channel_cmd("ui", ChannelOp::Subscribe, Some("parser"), None),
+            113,
+        )
+        .unwrap();
+    let still_hidden = inbox(&store, read_channel("ui", None));
+    assert!(!still_hidden.iter().any(|message| message.seq == early));
+    let later = send(
+        &store,
+        post_on(
+            "lead",
+            None,
+            "work",
+            "later parser note",
+            None,
+            Some("parser"),
+        ),
+    );
+    let after = inbox(&store, read_channel("ui", None));
+    assert!(after.iter().any(|message| message.seq == later));
+    assert!(!after.iter().any(|message| message.seq == early));
+
+    let unknown = store.apply(
+        post_on("lead", None, "work", "missing", None, Some("ghost")),
+        114,
+    );
+    assert!(matches!(
+        unknown,
+        Err(StoreError::Board(BoardError::Invalid("channel")))
+    ));
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Archive, Some("parser"), None),
+            115,
+        )
+        .unwrap();
+    let archived = store.apply(
+        post_on("lead", None, "work", "after archive", None, Some("parser")),
+        116,
+    );
+    assert!(matches!(
+        archived,
+        Err(StoreError::Board(BoardError::Invalid("channel")))
+    ));
+    let kept = inbox(&store, read_channel("ui", Some("parser")));
+    assert!(kept.iter().any(|message| message.seq == early));
+    assert!(kept.iter().any(|message| message.seq == later));
+    let BoardReply::Export { messages, .. } = store.apply(BoardCommand::Export, 117).unwrap()
+    else {
+        panic!("expected export")
+    };
+    assert!(!messages.iter().any(|message| message.body == "missing"));
+    assert!(!messages
+        .iter()
+        .any(|message| message.body == "after archive"));
+}
+
+#[test]
+fn unsubscribe_hides_later_channel_posts_and_all_still_crosses_channels() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join_role(&store, "lead", "coordinator");
+    join_role(&store, "parser", "worker");
+    join_role(&store, "ui", "worker");
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Create, Some("parser"), None),
+            110,
+        )
+        .unwrap();
+    store
+        .apply(
+            channel_cmd("ui", ChannelOp::Subscribe, Some("parser"), None),
+            111,
+        )
+        .unwrap();
+    let seen = send(
+        &store,
+        post_on(
+            "lead",
+            None,
+            "work",
+            "while subscribed",
+            None,
+            Some("parser"),
+        ),
+    );
+    assert!(inbox(&store, read_channel("ui", None))
+        .iter()
+        .any(|message| message.seq == seen));
+    store
+        .apply(
+            channel_cmd("ui", ChannelOp::Unsubscribe, Some("parser"), None),
+            112,
+        )
+        .unwrap();
+    let hidden = send(
+        &store,
+        post_on(
+            "lead",
+            None,
+            "work",
+            "after unsubscribe",
+            None,
+            Some("parser"),
+        ),
+    );
+    assert!(!inbox(&store, read_channel("ui", None))
+        .iter()
+        .any(|message| message.seq == hidden));
+    let history = inbox(&store, read_channel("ui", Some("parser")));
+    assert!(history.iter().any(|message| message.seq == hidden));
+
+    let named = send(
+        &store,
+        post_on(
+            "lead",
+            None,
+            "work",
+            "@ui look at parser",
+            None,
+            Some("parser"),
+        ),
+    );
+    let BoardReply::Messages {
+        mentioned,
+        messages,
+        ..
+    } = store.apply(read_channel("ui", None), 120).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(mentioned);
+    assert!(messages.iter().any(|message| message.seq == named));
+
+    let everyone = send(
+        &store,
+        post_on("lead", None, "work", "@all decide", None, Some("parser")),
+    );
+    let BoardReply::Messages {
+        mentioned,
+        messages,
+        ..
+    } = store.apply(read_channel("ui", None), 121).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(mentioned);
+    assert!(messages.iter().any(|message| message.seq == everyone));
+}
+
+#[test]
+fn channel_mentions_wake_subscribers_and_roles_that_see_every_channel() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join_role(&store, "lead", "coordinator");
+    join_role(&store, "parser", "worker");
+    join_role(&store, "ui", "worker");
+    join_role(&store, "voice", "monitor");
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Create, Some("parser"), None),
+            110,
+        )
+        .unwrap();
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Subscribe, Some("parser"), Some("parser")),
+            111,
+        )
+        .unwrap();
+
+    send(
+        &store,
+        post("ui", None, "work", "@parser look at this", None),
+    );
+    let named = store.apply(read_channel("parser", None), 120).unwrap();
+    let BoardReply::Messages {
+        mentioned,
+        messages,
+        ..
+    } = named
+    else {
+        panic!("expected inbox")
+    };
+    assert!(mentioned);
+    assert!(messages
+        .iter()
+        .any(|message| message.body.contains("@parser")));
+
+    let channel_call = send(
+        &store,
+        post("ui", None, "work", "@#parser is the AST stable?", None),
+    );
+    for agent in ["parser", "lead", "voice"] {
+        let BoardReply::Messages { mentioned, .. } =
+            store.apply(read_channel(agent, None), 121).unwrap()
+        else {
+            panic!("expected inbox")
+        };
+        assert!(mentioned, "{agent} should be called by @#parser");
+    }
+    let BoardReply::Messages { mentioned, .. } =
+        store.apply(read_channel("ui", None), 121).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(!mentioned);
+
+    // `mentioned` stays true until the channel call is acknowledged.
+    store
+        .apply(
+            BoardCommand::Read {
+                agent: id("parser"),
+                ack_through: Some(channel_call),
+                topic: None,
+                since: None,
+                seqs: Vec::new(),
+                mentions_only: false,
+                limit: 50,
+                channel: None,
+            },
+            121,
+        )
+        .unwrap();
+
+    send(&store, post("ui", None, "work", "@#ghost nobody", None));
+    let BoardReply::Messages { mentioned, .. } =
+        store.apply(read_channel("parser", None), 122).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(!mentioned);
+
+    store
+        .apply(
+            channel_cmd("lead", ChannelOp::Archive, Some("parser"), None),
+            123,
+        )
+        .unwrap();
+    send(
+        &store,
+        post("ui", None, "work", "@#parser after archive", None),
+    );
+    let BoardReply::Messages { mentioned, .. } =
+        store.apply(read_channel("parser", None), 124).unwrap()
+    else {
+        panic!("expected inbox")
+    };
+    assert!(!mentioned);
 }

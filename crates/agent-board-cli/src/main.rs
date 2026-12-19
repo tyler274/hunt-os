@@ -15,8 +15,9 @@ agent-board setup [--all | --target NAME ...] [--scope project|user] [--dry-run]
 agent-board doctor  Check the binary, the board, and IDE registrations
 agent-board join --agent ID --harness NAME --role ROLE [--state active|waiting]
 agent-board brief --agent ID (--worker ID | --tasks ID,ID | --worker NAME --n K) --role ROLE --body TEXT
-agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY]
-agent-board read --agent ID [--topic NAME | --ack-through SEQ | --since SEQ | --seqs SEQ,SEQ] [--mentions-only] [--limit N]
+agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY] [--channel NAME]
+agent-board read --agent ID [--topic NAME | --ack-through SEQ | --since SEQ | --seqs SEQ,SEQ] [--mentions-only] [--limit N] [--channel NAME|*]
+agent-board channel --agent ID --op create|subscribe|unsubscribe|list|archive [--channel NAME] [--topic TEXT] [--member ID]
 agent-board wait --agent ID --since SEQ [--mentions-only | --all] [--timeout-secs N]
 agent-board claim --agent ID --resource KEY ... [--ttl-secs N] [--note TEXT]
 agent-board release --agent ID --resource KEY ...

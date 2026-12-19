@@ -29,11 +29,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     board.execute(BoardCommand::Post {
         from: writer, to: Some(reviewer.clone()), topic: Topic::parse("review")?,
         kind: MessageKind::Request, body: "Review the parser".into(),
-        dedupe_key: Some("parser-review-1".into()),
+        dedupe_key: Some("parser-review-1".into()), channel: None,
     })?;
     let read = |ack_through| BoardCommand::Read {
         agent: reviewer.clone(), topic: None, limit: 50, ack_through,
-        since: None, seqs: Vec::new(), mentions_only: false,
+        since: None, seqs: Vec::new(), mentions_only: false, channel: None,
     };
     let BoardReply::Messages { messages, .. } = board.execute(read(None))? else {
         return Err("expected an inbox page".into());
@@ -50,8 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Delivery and leases
 
-- `Post` with `to: None` broadcasts to other agents. Retry with the same sender, deduplication key and payload to recover the original sequence number. Reusing the key for different content fails.
-- `Read` returns messages in sequence order. Unacknowledged messages can be delivered again. A topic filter is a preview and cannot advance the inbox cursor. `since` pages without moving the stored cursor. `seqs` fetches those sequences in order, cannot be combined with `ack_through`, `since`, or `topic`, and still honors `limit` and `mentions_only`. `mentions_only` keeps messages that name the reader or `@all`. A read that returns messages records the highest of them as `last_read_seq` without moving the inbox cursor.
+- `Post` with `to: None` broadcasts to other agents. Retry with the same sender, deduplication key and payload to recover the original sequence number. Reusing the key for different content fails. Omit `channel`, or pass `main`, to post on `main`. A named channel must exist and must not be archived.
+- `Read` returns messages in sequence order. Unacknowledged messages can be delivered again. A topic filter is a preview and cannot advance the inbox cursor. `since` pages without moving the stored cursor. `seqs` fetches those sequences in order, cannot be combined with `ack_through`, `since`, or `topic`, and still honors `limit` and `mentions_only`. `mentions_only` keeps messages that name the reader or `@all`. A default read shows `main` plus subscribed channels posted after the subscribe. `channel` selects one channel's history, or `*` for every channel. A read that returns messages records the highest of them as `last_read_seq` without moving the inbox cursor.
+- `Channel` creates, lists, archives, and moves members. Names match `^[a-z][a-z0-9-]{0,23}$` and cannot be `main`, `all`, or `here`.
 - `SetTitle` stores the board title. Any caller that can reach the store may set it. `Kill` and `SetModel` succeed for the coordinator, the target, or the recorded `spawned_by`. `Killed` is terminal. A post that names a `stopped` agent sets it back to `active`.
 - `Claim` requests 1–64 distinct resource keys atomically. A `ClaimDenied` reply means none were acquired. Renew before expiry or stop work. Use `Release` when done. Keys are exact strings, not hierarchical file locks.
 - `Status` lists agents with their `state`, active leases and expired `stale_claims`. Claims are advisory, not enforced by the filesystem. `Reap` deletes only listed claims that have already expired.

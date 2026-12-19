@@ -70,6 +70,7 @@ fn poll_once(store: &BoardStore, request: &WaitRequest) -> Result<BoardReply, Cl
         seqs: Vec::new(),
         mentions_only: request.filter == WaitFilter::Mentions,
         limit: 50,
+        channel: None,
     })?;
     Ok(reply)
 }
