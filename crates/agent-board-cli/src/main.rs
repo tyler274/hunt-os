@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use agent_board::{
-    AgentId, AgentState, BoardCommand, BoardMessage, BoardReply, BoardStore, MessageKind, Task,
-    TaskId, TaskStatus, Topic,
+    project_narrator_view, AgentId, AgentState, BoardCommand, BoardMessage, BoardReply, BoardStore,
+    MessageKind, Task, TaskId, TaskStatus, Topic,
 };
 use agent_board_cli::{doctor, mcp, parse, runtime, setup, wait, Action};
 use std::{
@@ -32,7 +32,7 @@ agent-board kill --authority ID --target ID
 agent-board roster
 agent-board monitor [--watch] [--interval-secs N] [--once] [--silence-secs N] [--mention-secs N]
 agent-board task --op create|claim|update|list|dag ...
-agent-board overview --op set-goal|upsert-group|add-artifact|show ...
+agent-board overview --op set-goal|upsert-group|add-artifact|show|view ...
 agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch] [--run true|false]
 agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base REV] [--force]
 agent-board status
@@ -266,6 +266,26 @@ fn run() -> Result<ExitCode> {
                     }
                     std::thread::sleep(Duration::from_secs(interval_secs));
                 }
+            }
+            Action::NarratorView { db_path } => {
+                let path = resolve(db_path)?;
+                let store = BoardStore::open(&path)?;
+                let BoardReply::Export {
+                    stale_claims,
+                    tasks,
+                    overview,
+                    head,
+                    ..
+                } = store.execute(BoardCommand::Export)?
+                else {
+                    return Err("export did not return the board".into());
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_secs() as i64)
+                    .unwrap_or(0);
+                let view = project_narrator_view(&overview, &tasks, &stale_claims, head, now);
+                println!("{}", serde_json::to_string(&view)?);
             }
         },
     }

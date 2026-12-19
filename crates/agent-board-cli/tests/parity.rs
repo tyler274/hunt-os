@@ -788,3 +788,89 @@ fn monitor_watch_fails_when_monitor_is_not_registered() {
     let after = expect(dir, &["export", "--board-db", db_arg], 0);
     assert_eq!(before, after);
 }
+
+#[test]
+fn overview_view_prints_narrator_json_and_does_not_write() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    let empty = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let empty: serde_json::Value = serde_json::from_str(&empty).unwrap();
+    assert_eq!(empty["headline"], "No goal set.");
+    assert_eq!(empty["attention"], serde_json::json!([]));
+    assert_eq!(empty["workstreams"], serde_json::json!([]));
+    assert!(empty.get("phase").is_none());
+    assert!(empty.get("view.html").is_none());
+    let before = expect(dir, &["export", "--board-db", db_arg], 0);
+
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db_arg,
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-goal",
+            "--agent",
+            "lead",
+            "--goal",
+            "ship the note",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "upsert-group",
+            "--agent",
+            "lead",
+            "--id",
+            "notes",
+            "--title",
+            "Notes",
+            "--status",
+            "active",
+            "--owner",
+            "lead",
+            "--summary",
+            "drafting",
+        ],
+        0,
+    );
+    let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(view["headline"], "ship the note; phase: Notes");
+    assert_eq!(view["phase"]["label"], "Notes");
+    assert_eq!(view["phase"]["index"], 1);
+    assert_eq!(view["phase"]["total"], 1);
+    assert_eq!(view["workstreams"][0]["owners"][0], "lead");
+    assert_eq!(view["workstreams"][0]["state"], "active");
+    assert_eq!(view["workstreams"][0]["refs"][0]["member"], "lead");
+    let after = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_ne!(before, after);
+    let again = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let exported = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_eq!(after, exported);
+    assert!(again.contains("ship the note"));
+}
