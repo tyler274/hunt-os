@@ -9,6 +9,7 @@ pub mod browser;
 pub mod charts;
 pub mod client;
 pub mod contracts;
+pub mod discover;
 pub mod fundraising;
 pub mod ledger;
 pub mod nav;

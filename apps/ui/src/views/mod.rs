@@ -5,6 +5,7 @@
 pub mod answers;
 pub mod apply;
 pub mod contracts;
+pub mod discover;
 pub mod fundraising;
 pub mod ledger;
 pub mod practice;
