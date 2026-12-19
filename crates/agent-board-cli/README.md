@@ -34,6 +34,8 @@ Board actions select `--board-db PATH`, then `HUNT_BOARD_DB`, then the nearest i
 
 Actions print JSON. A denied claim exits 2; errors exit 1. Acknowledge processed messages with `read --agent ID --ack-through SEQ`. See `agent-board --help` for flags. A board file migrated by a newer binary exits 1 and names the unknown migrations plus a rebuild hint. The command does not rewrite that file.
 
+`agent-board spawn` prints the harness command and reports `ran: false`. `spawn --run true` starts `claude --print` or `codex exec` from `PATH`, waits for that process, and reports `ran: true` only after a zero exit. Any other harness, a missing binary, or a non-zero exit fails the command. `agent-board mcp` does not expose spawn.
+
 Use only trusted peers: IDs are not authentication, leases are advisory, and messages are stored in plaintext. Do not post secrets. Git ignore rules do not protect already tracked files.
 
 [Library API](https://docs.rs/agent-board) · MIT

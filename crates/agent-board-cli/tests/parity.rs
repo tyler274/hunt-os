@@ -411,7 +411,9 @@ fn parity_subcommands_exit_clean() {
     );
     let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
     assert_eq!(plan["program"], "claude");
+    assert_eq!(plan["args"], serde_json::json!(["--print", "look only"]));
     assert_eq!(plan["workspace"], "inherit");
+    assert_eq!(plan["ran"], false);
 
     expect(
         dir,

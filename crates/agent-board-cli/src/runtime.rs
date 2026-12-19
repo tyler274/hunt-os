@@ -1,7 +1,6 @@
-//! Opt-in worker supervisor. Adapters only format a command line. They never
-//! start a harness that messages a person or submits work. `spawn` may start
-//! the formatted command inside a temporary git worktree when a test or the
-//! operator asks it to; the default is to print the plan and stop.
+//! Opt-in worker supervisor. The default prints a command plan and stops.
+//! `--run true` starts `claude` or `codex` with that harness's documented
+//! headless argv. Other harnesses stay plan-only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -65,8 +64,8 @@ impl HarnessKind {
     }
 }
 
-/// A command the supervisor would run. Nothing here is executed unless
-/// [`SpawnPlan::launch`] is called with an explicit program override.
+/// A command the supervisor would run. Nothing here is executed unless the
+/// caller opts in with `spawn --run true` or a test calls [`launch_local`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: String,
@@ -74,17 +73,23 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
 }
 
-/// Format the harness command for one worker. The prompt is passed as an
-/// argument so a later runner can feed it; this function does not invoke it.
+/// Format the harness command for one worker. Claude Code and Codex use each
+/// harness's documented headless argv. Board identity stays in the environment;
+/// Claude's `--agent` flag selects a session agent, not a board member.
 pub fn launch_spec(kind: HarnessKind, agent: &AgentId, prompt: &str) -> LaunchSpec {
-    LaunchSpec {
-        program: kind.program().to_owned(),
-        args: vec![
+    let args = match kind {
+        HarnessKind::ClaudeCode => vec!["--print".to_owned(), prompt.to_owned()],
+        HarnessKind::Codex => vec!["exec".to_owned(), prompt.to_owned()],
+        _ => vec![
             "--print".to_owned(),
             "--agent".to_owned(),
             agent.as_str().to_owned(),
             prompt.to_owned(),
         ],
+    };
+    LaunchSpec {
+        program: kind.program().to_owned(),
+        args,
         env: vec![
             ("AGENT_BOARD_AGENT".to_owned(), agent.as_str().to_owned()),
             ("AGENT_BOARD_HARNESS".to_owned(), kind.as_str().to_owned()),
@@ -100,8 +105,7 @@ pub struct WorkspacePlan {
     pub branch: Option<String>,
 }
 
-/// One spawn request. `launch` is set only when the caller wants a local
-/// process (tests). A real harness binary is never the default.
+/// One spawn request. Planning never starts a harness. Execution is opt-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnRequest {
     pub agent: AgentId,
@@ -121,7 +125,7 @@ pub struct SpawnRequest {
     pub base: Option<String>,
 }
 
-/// What `spawn` prepared. `ran` is true only after an explicit local launch.
+/// What `spawn` prepared. `ran` is true only after `claude` or `codex` exits zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPlan {
     pub workspace: WorkspacePlan,
@@ -219,6 +223,36 @@ pub fn plan_spawn(request: &SpawnRequest) -> Result<SpawnPlan, CliError> {
         launch,
         ran: false,
     })
+}
+
+/// Start the planned `claude` or `codex` process and wait for it. Any other
+/// harness is refused before a process starts. A missing binary or a non-zero
+/// exit is an error; the caller must not report `ran: true`.
+pub fn execute_spawn(plan: &SpawnPlan, kind: HarnessKind) -> Result<(), CliError> {
+    if !matches!(kind, HarnessKind::ClaudeCode | HarnessKind::Codex) {
+        return Err(CliError::InvalidArgs(format!(
+            "spawn --run true starts only claude or codex; {} stays plan-only",
+            kind.as_str()
+        )));
+    }
+    let mut command = Command::new(&plan.launch.program);
+    command
+        .args(&plan.launch.args)
+        .current_dir(&plan.workspace.path);
+    for (key, value) in &plan.launch.env {
+        command.env(key, value);
+    }
+    command.env("AGENT_BOARD_WORKSPACE", &plan.workspace.path);
+    let status = command.status().map_err(|error| {
+        CliError::InvalidArgs(format!("failed to start {}: {error}", plan.launch.program))
+    })?;
+    if !status.success() {
+        return Err(CliError::InvalidArgs(format!(
+            "{} exited {status}",
+            plan.launch.program
+        )));
+    }
+    Ok(())
 }
 
 /// Run a caller-supplied program with the planned environment. Used by tests
