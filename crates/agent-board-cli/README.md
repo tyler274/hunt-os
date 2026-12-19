@@ -34,6 +34,8 @@ Board actions select `--board-db PATH`, then `HUNT_BOARD_DB`, then the nearest i
 
 Actions print JSON. A denied claim exits 2; errors exit 1. Acknowledge processed messages with `read --agent ID --ack-through SEQ`. See `agent-board --help` for flags. A board file migrated by a newer binary exits 1 and names the unknown migrations plus a rebuild hint. The command does not rewrite that file.
 
+`agent-board swarm --json --watch [--db PATH] SWARM_ID` streams one NDJSON document per change. The first line is a full snapshot (`since` 0). Later lines carry messages after the previous head, or an empty `messages` list when only the roster or channels changed. The watcher exits 0 when stdin reaches EOF and does not write the board. `agent-board swarm --json --roster-only [--db PATH] SWARM_ID ...` prints one roster line per id and exits. `--board-db` and `HUNT_BOARD_DB` still select the file. One board file is one swarm; the requested id is echoed.
+
 `agent-board spawn` prints the harness command and reports `ran: false`. `spawn --run true` starts `claude --print`, `codex exec`, `opencode run`, `gemini -p`, `agy -p`, or `hermes -z` from `PATH`, waits for that process, and reports `ran: true` only after a zero exit. `orca` stays plan-only because it has no documented one-shot argv; its plan does not invent `--print --agent`. A missing binary or a non-zero exit fails the command. `agent-board mcp` does not expose spawn.
 
 Use only trusted peers: IDs are not authentication, leases are advisory, and messages are stored in plaintext. Do not post secrets. Git ignore rules do not protect already tracked files.

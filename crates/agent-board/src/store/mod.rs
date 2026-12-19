@@ -20,6 +20,7 @@ use sea_orm::{
     sea_query::{Expr, OnConflict},
     ActiveModelTrait, ColumnTrait, Condition, Database, DatabaseConnection, DatabaseTransaction,
     EntityName, EntityTrait, NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TransactionTrait,
 };
 use sea_orm_migration::{
     seaql_migrations, IntoSchemaManagerConnection, MigratorTrait, SchemaManager,
@@ -108,6 +109,17 @@ pub fn board_db_path(explicit: Option<PathBuf>) -> PathBuf {
         })
 }
 
+/// Roster, messages, title, head, and channels for a read-only viewer.
+/// Loading this does not refresh any member's `last_seen`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerSnapshot {
+    pub agents: Vec<BoardAgent>,
+    pub messages: Vec<BoardMessage>,
+    pub channels: Vec<ChannelInfo>,
+    pub head: Option<Seq>,
+    pub title: Option<String>,
+}
+
 /// Synchronous handle to a persistent local board. Open one per cooperating process.
 #[derive(Debug)]
 pub struct BoardStore {
@@ -173,6 +185,39 @@ impl BoardStore {
     /// Prefer [`Self::execute`] for live boards so peers agree on lease expiry.
     pub fn apply(&self, cmd: BoardCommand, now: i64) -> Result<BoardReply, StoreError> {
         self.run(cmd, || Ok(now))
+    }
+
+    /// Roster, messages, title, head, and channels without refreshing `last_seen`.
+    /// The remote swarm watcher polls this. It does not write the board.
+    pub fn viewer_snapshot(&self) -> Result<ViewerSnapshot, StoreError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .ok_or_else(|| StoreError::Backend("invalid system clock".into()))?;
+        self.rt.run(async move {
+            // Deferred so a poll does not take the writer lock or touch `last_seen`.
+            let tx = self.db.begin().await?;
+            let (agents, _) = snapshot(&tx, now).await?;
+            let messages = message::Entity::find()
+                .order_by_asc(message::Column::Seq)
+                .all(&tx)
+                .await?
+                .into_iter()
+                .map(decode_message)
+                .collect::<Result<_, _>>()?;
+            let channels = list_channels(&tx).await?;
+            let head = board_head(&tx).await?;
+            let title = board_title(&tx).await?;
+            tx.commit().await?;
+            Ok(ViewerSnapshot {
+                agents,
+                messages,
+                channels,
+                head,
+                title,
+            })
+        })
     }
 
     fn run(

@@ -1,16 +1,24 @@
 #![forbid(unsafe_code)]
 
 use agent_board::{
-    project_narrator_view, AgentId, AgentState, BoardCommand, BoardMessage, BoardReply, BoardStore,
-    MessageKind, Task, TaskId, TaskStatus, Topic,
+    format_iso8601_utc, project_narrator_view, AgentId, AgentState, BoardAgent, BoardCommand,
+    BoardMessage, BoardReply, BoardStore, ChannelInfo, MessageKind, Task, TaskId, TaskStatus,
+    Topic, ViewerSnapshot, MAIN_CHANNEL,
 };
 use agent_board_cli::{doctor, mcp, parse, runtime, setup, wait, Action};
 use std::{
+    collections::BTreeMap,
     env,
     error::Error,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
     time::Duration,
 };
 
@@ -33,6 +41,7 @@ agent-board roster
 agent-board monitor [--watch] [--interval-secs N] [--once] [--silence-secs N] [--mention-secs N]
 agent-board task --op create|claim|update|list|dag ...
 agent-board overview --op set-goal|upsert-group|add-artifact|show|view ...
+agent-board swarm --json (--watch SWARM_ID | --roster-only SWARM_ID ...) [--db PATH]
 agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch] [--run true|false]
 agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base REV] [--force]
 agent-board status
@@ -41,6 +50,7 @@ agent-board export
 agent-board mcp [--board-db PATH]
 
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
+swarm also accepts --db PATH. It only reads the board.
 mcp starts only from --board-db PATH or HUNT_BOARD_DB.
 Denied claims return exit code 2. Other errors return 1.
 spawn prints a harness command and does not start one unless --run true. --run true starts claude --print, codex exec, opencode run, gemini -p, agy -p, or hermes -z. orca stays plan-only because it has no documented one-shot argv. worktree kill refuses a dirty or unmerged worktree unless --force.";
@@ -82,9 +92,7 @@ fn init(no_add: bool) -> Result<()> {
     }
     match builder.create(dir) {
         Ok(()) => (),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::AlreadyExists
-                && dir.symlink_metadata()?.is_dir() => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.symlink_metadata()?.is_dir() => {}
         Err(e) => return Err(e.into()),
     }
     let ignore = dir.join(".gitignore");
@@ -94,7 +102,7 @@ fn init(no_add: bool) -> Result<()> {
             file.write_all(b"*\n")?;
         }
         Err(e)
-            if e.kind() == std::io::ErrorKind::AlreadyExists
+            if e.kind() == io::ErrorKind::AlreadyExists
                 && ignore.symlink_metadata()?.is_file()
                 && fs::read_to_string(&ignore)?.trim_end_matches(['\r', '\n']) == "*" => {}
         Err(e) => {
@@ -237,8 +245,8 @@ fn run() -> Result<ExitCode> {
             }
             Action::Mcp { db_path } => {
                 let path = mcp_board_path(db_path)?;
-                let stdin = std::io::stdin();
-                let stdout = std::io::stdout();
+                let stdin = io::stdin();
+                let stdout = io::stdout();
                 mcp::serve(&path, stdin.lock(), stdout.lock())?;
             }
             Action::KillWorktree {
@@ -264,7 +272,7 @@ fn run() -> Result<ExitCode> {
                     if once {
                         break;
                     }
-                    std::thread::sleep(Duration::from_secs(interval_secs));
+                    thread::sleep(Duration::from_secs(interval_secs));
                 }
             }
             Action::NarratorView { db_path } => {
@@ -286,6 +294,27 @@ fn run() -> Result<ExitCode> {
                     .unwrap_or(0);
                 let view = project_narrator_view(&overview, &tasks, &stale_claims, head, now);
                 println!("{}", serde_json::to_string(&view)?);
+            }
+            Action::Swarm {
+                db_path,
+                watch,
+                roster_only,
+                swarm_ids,
+            } => {
+                let path = resolve(db_path)?;
+                if !path.is_file() {
+                    return Err(format!("board database does not exist: {}", path.display()).into());
+                }
+                if roster_only {
+                    return swarm_roster(&path, &swarm_ids);
+                }
+                if watch {
+                    let swarm_id = swarm_ids
+                        .first()
+                        .ok_or("swarm --watch requires exactly one swarm id")?;
+                    return swarm_watch(&path, swarm_id);
+                }
+                return Err("swarm requires --watch or --roster-only".into());
             }
         },
     }
@@ -385,6 +414,191 @@ fn already_nudged(messages: &[BoardMessage], owner: &AgentId, task: &TaskId) -> 
         return message.from.as_str() == "monitor" && message.body.starts_with(&prefix);
     }
     false
+}
+
+/// One board file is one swarm. Each requested id is echoed with this roster.
+fn swarm_roster(path: &Path, swarm_ids: &[String]) -> Result<ExitCode> {
+    let store = BoardStore::open(path)?;
+    let snapshot = store.viewer_snapshot()?;
+    let members = swarm_members(&snapshot);
+    let title = snapshot.title.unwrap_or_default();
+    let mut stdout = io::stdout().lock();
+    for swarm_id in swarm_ids {
+        writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "swarm_id": swarm_id,
+                "title": title,
+                "members": members,
+            }))?
+        )?;
+    }
+    stdout.flush()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Stream one NDJSON document per change until stdin reaches EOF.
+fn swarm_watch(path: &Path, swarm_id: &str) -> Result<ExitCode> {
+    let store = BoardStore::open(path)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let mut buf = [0u8; 256];
+        loop {
+            match io::Read::read(&mut stdin, &mut buf) {
+                Ok(0) | Err(_) => {
+                    flag.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+    });
+
+    let mut last_head = 0;
+    let mut last_members = serde_json::Value::Null;
+    let mut last_channels = serde_json::Value::Null;
+    let mut first = true;
+    let mut stdout = io::stdout().lock();
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let snapshot = store.viewer_snapshot()?;
+        let head = snapshot.head.map(|seq| seq.get()).unwrap_or(0);
+        let members = swarm_members(&snapshot);
+        let channels = swarm_channels(&snapshot.channels);
+        let changed =
+            first || head != last_head || members != last_members || channels != last_channels;
+        if changed {
+            let since = if first { 0 } else { last_head };
+            let messages = swarm_messages(&snapshot.messages, since);
+            writeln!(
+                stdout,
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "version": 1,
+                    "swarm_id": swarm_id,
+                    "title": snapshot.title.unwrap_or_default(),
+                    "head": head,
+                    "since": since,
+                    "members": members,
+                    "messages": messages,
+                    "channels": channels,
+                }))?
+            )?;
+            stdout.flush()?;
+            last_head = head;
+            last_members = members;
+            last_channels = channels;
+            first = false;
+        }
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn swarm_members(snapshot: &ViewerSnapshot) -> serde_json::Value {
+    let node_id = swarm_node_id();
+    let head = snapshot.head.map(|seq| seq.get()).unwrap_or(0);
+    let mut members = BTreeMap::new();
+    for agent in &snapshot.agents {
+        members.insert(
+            agent.agent.as_str().to_owned(),
+            swarm_member(agent, &node_id, head),
+        );
+    }
+    serde_json::Value::Object(members.into_iter().collect())
+}
+
+fn swarm_member(agent: &BoardAgent, node_id: &str, head: i64) -> serde_json::Value {
+    let last_read_seq = agent.last_read_seq.map(|seq| seq.get()).unwrap_or(0);
+    let owner_kind = if agent.harness == "shell" || agent.role == "coordinator" {
+        "HUMAN"
+    } else {
+        "AGENT"
+    };
+    let phase = match agent.state {
+        AgentState::Active => "RUNNING",
+        AgentState::Waiting => "WAITING",
+        AgentState::Stopped => "STOPPED",
+        AgentState::Killed => "KILLED",
+    };
+    let desired_state = match agent.state {
+        AgentState::Active => "ACTIVE",
+        AgentState::Waiting => "WAITING",
+        AgentState::Stopped => "STOPPED",
+        AgentState::Killed => "KILLED",
+    };
+    serde_json::json!({
+        "node_id": node_id,
+        "owner_kind": owner_kind,
+        "owner_label": format!("{}@{node_id}", agent.agent.as_str())
+            .chars()
+            .take(32)
+            .collect::<String>(),
+        "updated_at": format_iso8601_utc(agent.last_seen),
+        "phase": phase,
+        "desired_state": desired_state,
+        "conversation_id": "",
+        "role": agent.role,
+        "model": agent.model.clone().unwrap_or_default(),
+        "wake_mode": "",
+        "wait_since": 0,
+        "last_read_seq": last_read_seq,
+        "unread": (head - last_read_seq).max(0),
+        "last_nudged_seq": 0,
+        "last_park_blocked_seq": 0,
+        "killed": agent.state == AgentState::Killed,
+    })
+}
+
+fn swarm_channels(channels: &[ChannelInfo]) -> serde_json::Value {
+    serde_json::Value::Array(
+        channels
+            .iter()
+            .filter(|channel| channel.name != MAIN_CHANNEL)
+            .map(|channel| {
+                serde_json::json!({
+                    "name": channel.name,
+                    "topic": channel.topic,
+                    "created_by": channel.created_by,
+                    "archived": channel.archived,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn swarm_messages(messages: &[BoardMessage], since: i64) -> serde_json::Value {
+    serde_json::Value::Array(
+        messages
+            .iter()
+            .filter(|message| message.seq.get() > since)
+            .map(|message| {
+                serde_json::json!({
+                    "seq": message.seq.get(),
+                    "agent": message.from.as_str(),
+                    "text": message.body,
+                    "time": format_iso8601_utc(message.created_at),
+                    "channel": message.channel,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn swarm_node_id() -> String {
+    env::var("HOSTNAME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var("HOST").ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "local".into())
 }
 
 fn main() -> ExitCode {

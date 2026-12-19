@@ -874,3 +874,315 @@ fn overview_view_prints_narrator_json_and_does_not_write() {
     assert_eq!(after, exported);
     assert!(again.contains("ship the note"));
 }
+
+fn swarm_board(dir: &Path) -> (tempfile::TempDir, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("board.db");
+    let db_arg = db.to_str().unwrap().to_owned();
+    expect(
+        dir,
+        &["title", "--board-db", &db_arg, "--title", "remote watch"],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            &db_arg,
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "coordinator",
+            "--model",
+            "opus",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            &db_arg,
+            "--agent",
+            "worker",
+            "--harness",
+            "claude",
+            "--role",
+            "implementation",
+            "--model",
+            "sonnet",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "channel",
+            "--board-db",
+            &db_arg,
+            "--agent",
+            "lead",
+            "--op",
+            "create",
+            "--channel",
+            "review",
+            "--topic",
+            "code review",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "post",
+            "--board-db",
+            &db_arg,
+            "--from",
+            "lead",
+            "--topic",
+            "work",
+            "--body",
+            "first post",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "post",
+            "--board-db",
+            &db_arg,
+            "--from",
+            "worker",
+            "--topic",
+            "work",
+            "--body",
+            "second post",
+            "--channel",
+            "review",
+        ],
+        0,
+    );
+    (temp, db_arg)
+}
+
+fn wait_for_line(
+    lines: &std::sync::mpsc::Receiver<String>,
+    timeout: Duration,
+) -> serde_json::Value {
+    let line = lines
+        .recv_timeout(timeout)
+        .unwrap_or_else(|_| panic!("timed out waiting for a watcher line"));
+    assert!(!line.trim().is_empty(), "watcher closed stdout");
+    serde_json::from_str(line.trim()).unwrap()
+}
+
+#[test]
+fn swarm_watch_streams_snapshot_and_deltas_then_exits_on_stdin_eof() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let (_db_dir, db_arg) = swarm_board(dir);
+
+    let mut child = Command::new(bin())
+        .args([
+            "swarm",
+            "--json",
+            "--watch",
+            "--db",
+            &db_arg,
+            "swarm-remote",
+        ])
+        .current_dir(dir)
+        .env_remove("HUNT_BOARD_DB")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match stdout.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let snapshot = wait_for_line(&lines, Duration::from_secs(5));
+    assert_eq!(snapshot["swarm_id"], "swarm-remote");
+    assert_eq!(snapshot["since"], 0);
+    assert_eq!(snapshot["title"], "remote watch");
+    assert_eq!(snapshot["head"], 2);
+    assert_eq!(snapshot["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(snapshot["messages"][0]["seq"], 1);
+    assert_eq!(snapshot["messages"][0]["agent"], "lead");
+    assert_eq!(snapshot["messages"][0]["text"], "first post");
+    assert_eq!(snapshot["messages"][0]["channel"], "main");
+    assert!(snapshot["messages"][0]["time"]
+        .as_str()
+        .unwrap()
+        .ends_with('Z'));
+    assert_eq!(snapshot["messages"][1]["seq"], 2);
+    assert_eq!(snapshot["messages"][1]["channel"], "review");
+    assert_eq!(snapshot["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["channels"][0]["name"], "review");
+    assert_eq!(snapshot["channels"][0]["topic"], "code review");
+    assert_eq!(snapshot["channels"][0]["created_by"], "lead");
+    assert_eq!(snapshot["channels"][0]["archived"], false);
+    let lead = &snapshot["members"]["lead"];
+    assert_eq!(lead["role"], "coordinator");
+    assert_eq!(lead["model"], "opus");
+    assert_eq!(lead["killed"], false);
+    assert_eq!(lead["last_read_seq"], 0);
+    assert_eq!(lead["unread"], 2);
+    assert_eq!(lead["owner_kind"], "HUMAN");
+    assert!(lead["owner_label"].as_str().unwrap().starts_with("lead@"));
+    assert!(lead["owner_label"].as_str().unwrap().chars().count() <= 32);
+    assert!(!lead["node_id"].as_str().unwrap().is_empty());
+    assert_eq!(lead["phase"], "RUNNING");
+    assert_eq!(lead["desired_state"], "ACTIVE");
+    assert!(lead["updated_at"].as_str().unwrap().ends_with('Z'));
+    let worker = &snapshot["members"]["worker"];
+    assert_eq!(worker["owner_kind"], "AGENT");
+    assert_eq!(worker["role"], "implementation");
+    assert_eq!(worker["model"], "sonnet");
+
+    expect(
+        dir,
+        &[
+            "post",
+            "--board-db",
+            &db_arg,
+            "--from",
+            "lead",
+            "--topic",
+            "work",
+            "--body",
+            "third post",
+        ],
+        0,
+    );
+    let delta = wait_for_line(&lines, Duration::from_secs(5));
+    assert_eq!(delta["since"], 2);
+    assert_eq!(delta["head"], 3);
+    assert_eq!(delta["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["messages"][0]["seq"], 3);
+    assert_eq!(delta["messages"][0]["text"], "third post");
+
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            &db_arg,
+            "--agent",
+            "worker",
+            "--harness",
+            "claude",
+            "--role",
+            "implementation",
+            "--state",
+            "waiting",
+            "--model",
+            "sonnet",
+        ],
+        0,
+    );
+    let state = wait_for_line(&lines, Duration::from_secs(5));
+    assert_eq!(state["since"], 3);
+    assert_eq!(state["messages"], serde_json::json!([]));
+    assert_eq!(state["members"]["worker"]["phase"], "WAITING");
+    assert_eq!(state["members"]["worker"]["desired_state"], "WAITING");
+
+    let settled = expect(dir, &["export", "--board-db", &db_arg], 0);
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    let after = expect(dir, &["export", "--board-db", &db_arg], 0);
+    let settled: serde_json::Value = serde_json::from_str(&settled).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(
+        settled["agents"][0]["last_seen"],
+        after["agents"][0]["last_seen"]
+    );
+    assert_eq!(
+        settled["agents"][1]["last_seen"],
+        after["agents"][1]["last_seen"]
+    );
+}
+
+#[test]
+fn swarm_roster_only_prints_one_line_per_id_and_exits() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let (_db_dir, db_arg) = swarm_board(dir);
+    let before = expect(dir, &["export", "--board-db", &db_arg], 0);
+    let stdout = expect(
+        dir,
+        &[
+            "swarm",
+            "--json",
+            "--roster-only",
+            "--db",
+            &db_arg,
+            "id-1",
+            "id-2",
+        ],
+        0,
+    );
+    let lines: Vec<_> = stdout.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines.len(), 2);
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(first["swarm_id"], "id-1");
+    assert_eq!(second["swarm_id"], "id-2");
+    assert_eq!(first["title"], "remote watch");
+    assert_eq!(second["title"], "remote watch");
+    assert_eq!(first["members"]["lead"]["role"], "coordinator");
+    assert_eq!(second["members"]["worker"]["role"], "implementation");
+    let after = expect(dir, &["export", "--board-db", &db_arg], 0);
+    let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(
+        before["agents"][0]["last_seen"],
+        after["agents"][0]["last_seen"]
+    );
+    assert_eq!(
+        before["agents"][1]["last_seen"],
+        after["agents"][1]["last_seen"]
+    );
+}
+
+#[test]
+fn swarm_rejects_bad_argv_with_empty_stdout() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    for args in [
+        &["swarm", "--watch", "swarm-1"][..],
+        &["swarm", "--json", "swarm-1"],
+        &["swarm", "--json", "--watch", "--roster-only", "swarm-1"],
+        &["swarm", "--json", "--watch"],
+        &["swarm", "--json", "--watch", "a", "b"],
+        &["swarm", "--json", "--roster-only"],
+    ] {
+        let (code, stdout, stderr) = run(dir, args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(!stderr.is_empty());
+    }
+}
