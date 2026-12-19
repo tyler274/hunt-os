@@ -2,8 +2,10 @@
 
 use agent_board::{
     channel_mention_calls, channel_mentions, channel_name_grammar, default_channel_visible,
-    sees_every_channel, AgentId, BoardCommand, BoardError, ChannelName, ChannelSight, ResourceKey,
-    Seq, Topic,
+    format_iso8601_utc, project_narrator_view, sees_every_channel, AgentId, BoardClaim,
+    BoardCommand, BoardError, ChannelName, ChannelSight, GroupId, GroupStatus,
+    NarratorAttentionKind, NarratorWorkstreamState, Overview, OverviewGroup, ResourceKey, Seq,
+    Task, TaskId, TaskPriority, TaskStatus, Topic,
 };
 use serde_json::{json, Value};
 
@@ -237,4 +239,201 @@ fn default_reads_hide_unsubscribed_channel_posts_until_subscribe() {
         subscribed_seq: None,
         mentioned: false,
     }));
+}
+
+fn group(
+    id: &str,
+    title: &str,
+    position: i32,
+    status: GroupStatus,
+    owner: Option<&str>,
+    summary: &str,
+) -> OverviewGroup {
+    OverviewGroup {
+        id: GroupId::parse(id).unwrap(),
+        title: title.into(),
+        position,
+        status,
+        owner: owner.map(|name| AgentId::parse(name).unwrap()),
+        summary: summary.into(),
+    }
+}
+
+fn owned_task(id: &str, title: &str, owner: Option<&str>, status: TaskStatus) -> Task {
+    Task {
+        id: TaskId::parse(id).unwrap(),
+        title: title.into(),
+        group: None,
+        owner: owner.map(|name| AgentId::parse(name).unwrap()),
+        status,
+        depends_on: Vec::new(),
+        priority: TaskPriority::default(),
+        artifact_refs: Vec::new(),
+        claimed_resources: Vec::new(),
+        updated_at: 1,
+    }
+}
+
+fn id_ok(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 40
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+#[test]
+fn narrator_view_covers_goal_phase_owned_work_and_ranked_attention() {
+    let overview = Overview {
+        goal: Some("ship the parser".into()),
+        groups: vec![
+            group(
+                "parse",
+                "Parse",
+                1,
+                GroupStatus::Active,
+                Some("alpha"),
+                "parsing",
+            ),
+            group("later", "Later", 2, GroupStatus::Pending, None, ""),
+            group("ship", "Ship", 3, GroupStatus::Done, Some("beta"), "landed"),
+        ],
+        artifacts: Vec::new(),
+    };
+    let tasks = vec![
+        owned_task("broken", "Broken parse", Some("alpha"), TaskStatus::Failed),
+        owned_task("wait", "Wait on schema", Some("beta"), TaskStatus::Blocked),
+        owned_task("orphan", "Unowned fail", None, TaskStatus::Failed),
+    ];
+    let stale = vec![BoardClaim {
+        resource: ResourceKey::parse("path:src/lib.rs").unwrap(),
+        agent: AgentId::parse("alpha").unwrap(),
+        expires_at: 1,
+        note: String::new(),
+    }];
+    let view = project_narrator_view(
+        &overview,
+        &tasks,
+        &stale,
+        Some(Seq::try_from(4).unwrap()),
+        0,
+    );
+    assert_eq!(view.version, 1);
+    assert_eq!(view.as_of_seq.unwrap().get(), 4);
+    assert_eq!(view.updated_at, "1970-01-01T00:00:00Z");
+    assert_eq!(view.headline, "ship the parser; phase: Parse");
+    let phase = view.phase.as_ref().expect("phase");
+    assert_eq!(phase.label, "Parse");
+    assert_eq!(phase.index, 1);
+    assert_eq!(phase.total, 3);
+    assert_eq!(view.workstreams.len(), 2);
+    assert_eq!(view.workstreams[0].id, "ws-parse");
+    assert_eq!(view.workstreams[0].state, NarratorWorkstreamState::Active);
+    assert_eq!(view.workstreams[0].owners[0].as_str(), "alpha");
+    assert_eq!(
+        view.workstreams[0].refs[0]
+            .member
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "alpha"
+    );
+    assert_eq!(view.workstreams[0].note, "parsing");
+    assert_eq!(view.workstreams[1].id, "ws-ship");
+    assert_eq!(view.workstreams[1].state, NarratorWorkstreamState::Done);
+    assert!(view
+        .workstreams
+        .iter()
+        .all(|item| id_ok(&item.id) && !item.refs.is_empty()));
+    assert_eq!(view.attention.len(), 3);
+    assert_eq!(view.attention[0].kind, NarratorAttentionKind::Failure);
+    assert_eq!(view.attention[0].id, "att-task-broken");
+    assert_eq!(
+        view.attention[0].refs[0].member.as_ref().unwrap().as_str(),
+        "alpha"
+    );
+    assert_eq!(view.attention[1].kind, NarratorAttentionKind::Stuck);
+    assert_eq!(view.attention[1].id, "att-task-wait");
+    assert_eq!(
+        view.attention[1].refs[0].member.as_ref().unwrap().as_str(),
+        "beta"
+    );
+    assert_eq!(view.attention[2].kind, NarratorAttentionKind::Stuck);
+    assert_eq!(view.attention[2].id, "att-claim-path-src-lib-rs");
+    assert_eq!(
+        view.attention[2].refs[0].member.as_ref().unwrap().as_str(),
+        "alpha"
+    );
+    assert!(view
+        .attention
+        .iter()
+        .all(|item| item.kind != NarratorAttentionKind::Quota && id_ok(&item.id)));
+    let json = serde_json::to_value(&view).unwrap();
+    assert!(json.get("headline").is_some());
+    assert!(json.get("phase").is_some());
+    assert!(json.get("attention").is_some());
+    assert!(json.get("workstreams").is_some());
+    assert!(json.get("view.html").is_none());
+}
+
+#[test]
+fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
+    let overview = Overview {
+        goal: None,
+        groups: vec![group(
+            "parse",
+            "Parse",
+            1,
+            GroupStatus::Active,
+            Some("alpha"),
+            "parsing",
+        )],
+        artifacts: Vec::new(),
+    };
+    let tasks = vec![owned_task(
+        "broken",
+        "Broken parse",
+        Some("alpha"),
+        TaskStatus::Failed,
+    )];
+    let view = project_narrator_view(&overview, &tasks, &[], None, 1_700_000_000);
+    assert_eq!(view.headline, "No goal set.");
+    assert!(view.phase.is_none());
+    assert!(view.attention.is_empty());
+    assert!(view.workstreams.is_empty());
+    assert!(view.as_of_seq.is_none());
+    assert_eq!(view.updated_at, format_iso8601_utc(1_700_000_000));
+    assert_eq!(format_iso8601_utc(0), "1970-01-01T00:00:00Z");
+}
+
+#[test]
+fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
+    let blocked = Overview {
+        goal: Some("ship".into()),
+        groups: vec![
+            group("one", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("two", "Two", 2, GroupStatus::Blocked, Some("beta"), ""),
+        ],
+        artifacts: Vec::new(),
+    };
+    let view = project_narrator_view(&blocked, &[], &[], None, 0);
+    let phase = view.phase.expect("phase");
+    assert_eq!(phase.label, "Two");
+    assert_eq!(phase.index, 2);
+    assert_eq!(view.headline, "ship; phase: Two");
+
+    let done = Overview {
+        goal: Some("ship".into()),
+        groups: vec![
+            group("one", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("two", "Two", 2, GroupStatus::Done, Some("beta"), ""),
+        ],
+        artifacts: Vec::new(),
+    };
+    let view = project_narrator_view(&done, &[], &[], None, 0);
+    let phase = view.phase.expect("phase");
+    assert_eq!(phase.label, "Two");
+    assert_eq!(phase.index, 2);
+    assert_eq!(phase.total, 2);
 }

@@ -625,6 +625,94 @@ pub struct Overview {
     pub artifacts: Vec<Artifact>,
 }
 
+/// Narrator `view.json` subset projected from the overview export.
+/// Optional narrator fields outside this subset are not part of the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorView {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of_seq: Option<Seq>,
+    pub updated_at: String,
+    pub headline: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<NarratorPhase>,
+    pub attention: Vec<NarratorAttention>,
+    pub workstreams: Vec<NarratorWorkstream>,
+}
+
+/// Current overview group, with a 1-based index among the ordered groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorPhase {
+    pub label: String,
+    pub index: u32,
+    pub total: u32,
+}
+
+/// Closed narrator attention kinds. This export emits `failure` and `stuck` only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarratorAttentionKind {
+    Decision,
+    Failure,
+    Review,
+    Stuck,
+    Quota,
+    Error,
+    Fyi,
+}
+
+/// Closed narrator severities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarratorSeverity {
+    High,
+    Med,
+    Low,
+}
+
+/// A board sequence or a roster member. Every exported item cites one of these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<AgentId>,
+}
+
+/// One ranked narrator attention item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorAttention {
+    pub id: String,
+    pub kind: NarratorAttentionKind,
+    pub severity: NarratorSeverity,
+    pub title: String,
+    pub why: String,
+    pub refs: Vec<NarratorRef>,
+}
+
+/// Closed narrator workstream states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarratorWorkstreamState {
+    Queued,
+    Active,
+    Blocked,
+    Review,
+    Done,
+    Failed,
+}
+
+/// One owned overview group, cited by its owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorWorkstream {
+    pub id: String,
+    pub title: String,
+    pub owners: Vec<AgentId>,
+    pub state: NarratorWorkstreamState,
+    pub note: String,
+    pub refs: Vec<NarratorRef>,
+}
+
 /// Why the watchdog thinks progress has stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -76,6 +76,10 @@ pub enum Action {
         interval_secs: u64,
         once: bool,
     },
+    /// Print the narrator `view.json` subset. Does not write the board.
+    NarratorView {
+        db_path: Option<PathBuf>,
+    },
 }
 
 fn member_authority(raw: &str) -> Result<MemberAuthority, CliError> {
@@ -568,9 +572,13 @@ fn parse_overview<'a>(
             group: flags.remove("--group").map(GroupId::parse).transpose()?,
         },
         "show" => BoardCommand::Overview,
+        "view" => {
+            reject_unknown("overview", flags)?;
+            return Ok(Action::NarratorView { db_path });
+        }
         other => {
             return Err(CliError::InvalidArgs(format!(
-                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, or show"
+                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, show, or view"
             )));
         }
     };
@@ -810,5 +818,12 @@ mod tests {
         assert!(parse(&args(&["monitor", "--once"])).is_err());
         assert!(parse(&args(&["monitor", "--interval-secs", "180"])).is_err());
         assert!(parse(&args(&["monitor", "--watch", "--interval-secs", "0"])).is_err());
+    }
+
+    #[test]
+    fn overview_view_prints_the_narrator_subset() {
+        let action = parse(&args(&["overview", "--op", "view"])).unwrap();
+        assert_eq!(action, Action::NarratorView { db_path: None });
+        assert!(parse(&args(&["overview", "--op", "view", "--goal", "x"])).is_err());
     }
 }
