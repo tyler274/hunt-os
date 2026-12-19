@@ -260,7 +260,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     }));
     assert_eq!(ping["result"], json!({}));
 
-    // 2. tools/list returns every Python-identifier tool, including the twelve board tools
+    // 2. tools/list returns every Python-identifier tool, including the eighteen board tools
     let list_resp = mcp.request(&json!({
         "jsonrpc": "2.0",
         "id": 3,
@@ -269,7 +269,7 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 41);
+    assert_eq!(tools.len(), 44);
     let names: BTreeSet<&str> = tools
         .iter()
         .map(|t| t["name"].as_str().expect("tool name"))
@@ -290,6 +290,9 @@ fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
         "board_overview",
         "board_monitor",
         "board_export",
+        "board_title",
+        "board_model",
+        "board_kill",
         "list_opportunities",
         "get_opportunity",
         "check_company_policy",

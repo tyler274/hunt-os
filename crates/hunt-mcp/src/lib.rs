@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn default_registry_contains_all_34_python_identifier_tools_with_exact_gates() {
         let registry = ToolRegistry::default_hunt_tools().expect("valid default registry");
-        assert_eq!(registry.list().len(), 41);
+        assert_eq!(registry.list().len(), 44);
 
         let status = registry
             .get("credential_status")
@@ -534,6 +534,9 @@ mod tests {
             "board_overview",
             "board_monitor",
             "board_export",
+            "board_title",
+            "board_model",
+            "board_kill",
         ] {
             let spec = registry.get(name).expect("coordination tool registered");
             assert_eq!(spec.capability, ToolCapability::AgentCoordination);
