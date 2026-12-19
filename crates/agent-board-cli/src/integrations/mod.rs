@@ -286,18 +286,31 @@ impl Registration {
     }
 }
 
+/// Board database a project registration points at.
+pub fn board_db_path(project: &Path) -> PathBuf {
+    let root = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    root.join(".agent-board/board.db")
+}
+
+fn board_db_text(board_db: &Path) -> String {
+    board_db.to_string_lossy().into_owned()
+}
+
 /// JSON object registered under a harness MCP table.
-pub fn server_entry(table: &str) -> serde_json::Value {
-    let command = serde_json::json!({
-        "command": "agent-board",
-        "args": ["mcp"],
-    });
+/// The child receives the board path both as `--board-db` and as `HUNT_BOARD_DB`.
+pub fn server_entry(table: &str, board_db: &Path) -> serde_json::Value {
+    let path = board_db_text(board_db);
+    let args = serde_json::json!(["mcp", "--board-db", path]);
+    let env = serde_json::json!({ "HUNT_BOARD_DB": path });
     match table {
         // Zed names the binary `command` and keeps args beside it.
         "context_servers" => serde_json::json!({
             "agent_board": {
                 "command": "agent-board",
-                "args": ["mcp"],
+                "args": args,
+                "env": env,
             }
         }),
         // VS Code and Orca use a flat server id with a `type`.
@@ -305,34 +318,52 @@ pub fn server_entry(table: &str) -> serde_json::Value {
             "agent-board": {
                 "type": "stdio",
                 "command": "agent-board",
-                "args": ["mcp"],
+                "args": args,
+                "env": env,
             }
         }),
         // OpenCode nests the transport under `mcp`.
         "mcp" => serde_json::json!({
             "agent_board": {
                 "type": "local",
-                "command": ["agent-board", "mcp"],
+                "command": ["agent-board", "mcp", "--board-db", path],
+                "environment": env,
                 "enabled": true,
             }
         }),
-        _ => serde_json::json!({ "agent_board": command }),
+        _ => serde_json::json!({
+            "agent_board": {
+                "command": "agent-board",
+                "args": args,
+                "env": env,
+            }
+        }),
     }
 }
 
-pub const TOML_TABLE: &str = "\
-[mcp_servers.agent_board]
-command = \"agent-board\"
-args = [\"mcp\"]
-";
+/// Codex registration. `board_db` is an absolute path.
+pub fn toml_table(board_db: &Path) -> String {
+    let path = board_db_text(board_db);
+    format!(
+        "[mcp_servers.agent_board]\ncommand = \"agent-board\"\nargs = [\"mcp\", \"--board-db\", \"{path}\"]\n\n[mcp_servers.agent_board.env]\nHUNT_BOARD_DB = \"{path}\"\n"
+    )
+}
 
-pub const YAML_BLOCK: &str = "\
-mcp_servers:
-  - name: agent_board
-    command: agent-board
-    args:
-      - mcp
-";
+/// Hermes registration. `board_db` is an absolute path.
+pub fn yaml_block(board_db: &Path) -> String {
+    let path = board_db_text(board_db);
+    format!(
+        "mcp_servers:\n  - name: agent_board\n    command: agent-board\n    args:\n      - mcp\n      - --board-db\n      - \"{path}\"\n    env:\n      HUNT_BOARD_DB: \"{path}\"\n"
+    )
+}
+
+/// True when an existing registration is the agent-board server but lacks the board path.
+pub fn registration_lacks_board(text: &str) -> bool {
+    text.contains("agent-board")
+        && text.contains("mcp")
+        && !text.contains("--board-db")
+        && !text.contains("HUNT_BOARD_DB")
+}
 
 const MARKER: &str = "agent-board-registration";
 
@@ -394,7 +425,7 @@ description: Coordinate through the local agent board from Hermes.
 
 # agent-board
 
-Register the server with `hermes mcp add agent_board --command agent-board --args mcp`. Join, read, claim, post, and release through that server. Keep posts free of secrets and personal contact details.
+Register the server with `hermes mcp add agent_board --command agent-board --args mcp --board-db PATH`, or set `HUNT_BOARD_DB`. Join, read, claim, post, and release through that server. Keep posts free of secrets and personal contact details.
 ";
 
 /// True when a generated markdown body is already present.

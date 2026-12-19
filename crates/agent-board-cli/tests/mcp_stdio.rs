@@ -265,3 +265,112 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
     );
     assert_eq!(bad_wait["status"], "error");
 }
+
+#[test]
+fn mcp_without_a_board_path_names_both_sources() {
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .arg("mcp")
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run agent-board mcp");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--board-db"), "{stderr}");
+    assert!(stderr.contains("HUNT_BOARD_DB"), "{stderr}");
+}
+
+#[test]
+fn mcp_starts_from_hunt_board_db() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let db = temp.path().join("board.db");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .arg("mcp")
+        .env("HUNT_BOARD_DB", &db)
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn agent-board mcp");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read initialize");
+    let _ = child.kill();
+    let _ = child.wait();
+    let response: Value = serde_json::from_str(&line).expect("json response");
+    assert_eq!(response["result"]["serverInfo"]["name"], "agent-board");
+}
+
+#[test]
+fn setup_written_cursor_config_completes_initialize() {
+    let project = tempfile::tempdir().expect("project");
+    let home = tempfile::tempdir().expect("home");
+    let setup = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args(["setup", "--target", "cursor", "--scope", "project", "--yes"])
+        .current_dir(project.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("HUNT_BOARD_DB")
+        .output()
+        .expect("setup");
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    let written = std::fs::read_to_string(project.path().join(".cursor/mcp.json")).expect("config");
+    let json: Value = serde_json::from_str(&written).expect("json");
+    let command = json["mcpServers"]["agent_board"]["command"]
+        .as_str()
+        .expect("command");
+    assert_eq!(command, "agent-board");
+    let args: Vec<&str> = json["mcpServers"]["agent_board"]["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .map(|value| value.as_str().expect("arg"))
+        .collect();
+    assert_eq!(args[0], "mcp");
+    assert_eq!(args[1], "--board-db");
+    let board = args[2];
+    assert!(board.ends_with(".agent-board/board.db"), "{board}");
+    let env_board = json["mcpServers"]["agent_board"]["env"]["HUNT_BOARD_DB"]
+        .as_str()
+        .expect("HUNT_BOARD_DB");
+    assert_eq!(env_board, board);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args(&args)
+        .env("HUNT_BOARD_DB", env_board)
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("exec setup config");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read initialize");
+    let _ = child.kill();
+    let _ = child.wait();
+    let response: Value = serde_json::from_str(&line).expect("json response");
+    assert_eq!(response["result"]["serverInfo"]["name"], "agent-board");
+}

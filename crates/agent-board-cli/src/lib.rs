@@ -53,8 +53,10 @@ pub enum Action {
         request: SpawnRequest,
     },
     /// Serve the twelve board tools over stdio MCP.
+    /// `db_path` is set only when `--board-db` was passed. The binary also
+    /// accepts `HUNT_BOARD_DB`.
     Mcp {
-        db_path: PathBuf,
+        db_path: Option<PathBuf>,
     },
     /// Remove a supervisor worktree after the dirty and merged checks.
     KillWorktree {
@@ -127,11 +129,8 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
     }
     let db_path = flags.remove("--board-db").map(PathBuf::from);
     if action == "mcp" {
-        let Some(path) = db_path else {
-            return Err(CliError::InvalidArgs("mcp requires --board-db PATH".into()));
-        };
         reject_unknown("mcp", &flags)?;
-        return Ok(Action::Mcp { db_path: path });
+        return Ok(Action::Mcp { db_path });
     }
     if action == "wait" {
         return parse_wait(db_path, &mut flags);
