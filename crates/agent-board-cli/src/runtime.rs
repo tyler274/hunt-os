@@ -1,6 +1,6 @@
 //! Opt-in worker supervisor. The default prints a command plan and stops.
-//! `--run true` starts `claude` or `codex` with that harness's documented
-//! headless argv. Other harnesses stay plan-only.
+//! `--run true` starts a harness that has a documented one-shot argv.
+//! `orca` stays plan-only because it has no documented one-shot argv.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -73,19 +73,20 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
 }
 
-/// Format the harness command for one worker. Claude Code and Codex use each
-/// harness's documented headless argv. Board identity stays in the environment;
-/// Claude's `--agent` flag selects a session agent, not a board member.
+/// Format the harness command for one worker. Launchable harnesses use each
+/// tool's documented one-shot argv. Board identity stays in the environment;
+/// a harness `--agent` flag selects a session agent, not a board member.
+/// `orca` has no documented one-shot argv, so its plan carries no invented flags.
 pub fn launch_spec(kind: HarnessKind, agent: &AgentId, prompt: &str) -> LaunchSpec {
     let args = match kind {
         HarnessKind::ClaudeCode => vec!["--print".to_owned(), prompt.to_owned()],
         HarnessKind::Codex => vec!["exec".to_owned(), prompt.to_owned()],
-        _ => vec![
-            "--print".to_owned(),
-            "--agent".to_owned(),
-            agent.as_str().to_owned(),
-            prompt.to_owned(),
-        ],
+        HarnessKind::OpenCode => vec!["run".to_owned(), prompt.to_owned()],
+        HarnessKind::GeminiCli | HarnessKind::Antigravity => {
+            vec!["-p".to_owned(), prompt.to_owned()]
+        }
+        HarnessKind::Hermes => vec!["-z".to_owned(), prompt.to_owned()],
+        HarnessKind::Orca => Vec::new(),
     };
     LaunchSpec {
         program: kind.program().to_owned(),
@@ -125,7 +126,7 @@ pub struct SpawnRequest {
     pub base: Option<String>,
 }
 
-/// What `spawn` prepared. `ran` is true only after `claude` or `codex` exits zero.
+/// What `spawn` prepared. `ran` is true only after a launched harness exits zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPlan {
     pub workspace: WorkspacePlan,
@@ -225,15 +226,15 @@ pub fn plan_spawn(request: &SpawnRequest) -> Result<SpawnPlan, CliError> {
     })
 }
 
-/// Start the planned `claude` or `codex` process and wait for it. Any other
-/// harness is refused before a process starts. A missing binary or a non-zero
-/// exit is an error; the caller must not report `ran: true`.
+/// Start the planned harness process and wait for it. `orca` is refused before
+/// a process starts because it has no documented one-shot argv. A missing
+/// binary or a non-zero exit is an error; the caller must not report `ran: true`.
 pub fn execute_spawn(plan: &SpawnPlan, kind: HarnessKind) -> Result<(), CliError> {
-    if !matches!(kind, HarnessKind::ClaudeCode | HarnessKind::Codex) {
-        return Err(CliError::InvalidArgs(format!(
-            "spawn --run true starts only claude or codex; {} stays plan-only",
-            kind.as_str()
-        )));
+    if matches!(kind, HarnessKind::Orca) {
+        return Err(CliError::InvalidArgs(
+            "spawn --run true: orca stays plan-only because it has no documented one-shot argv"
+                .to_owned(),
+        ));
     }
     let mut command = Command::new(&plan.launch.program);
     command

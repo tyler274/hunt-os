@@ -43,7 +43,7 @@ agent-board mcp [--board-db PATH]
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
 mcp starts only from --board-db PATH or HUNT_BOARD_DB.
 Denied claims return exit code 2. Other errors return 1.
-spawn prints a harness command and does not start one unless --run true. --run true starts only claude --print or codex exec. worktree kill refuses a dirty or unmerged worktree unless --force.";
+spawn prints a harness command and does not start one unless --run true. --run true starts claude --print, codex exec, opencode run, gemini -p, agy -p, or hermes -z. orca stays plan-only because it has no documented one-shot argv. worktree kill refuses a dirty or unmerged worktree unless --force.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

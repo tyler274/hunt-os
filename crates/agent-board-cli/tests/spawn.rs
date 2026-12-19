@@ -1,4 +1,4 @@
-//! Opt-in spawn starts fake `claude` and `codex` binaries from PATH.
+//! Opt-in spawn starts fake harness binaries from PATH.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -79,7 +79,53 @@ fn spawn_without_run_does_not_start_the_fake_binary() {
 }
 
 #[test]
-fn spawn_run_starts_fake_claude_and_codex_with_documented_argv() {
+fn spawn_plan_uses_documented_argv_and_does_not_invent_orca_flags() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = root.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let inherit = root.path().to_str().unwrap();
+
+    for (harness, program, expected_args) in [
+        ("claude", "claude", vec!["--print", "look only"]),
+        ("codex", "codex", vec!["exec", "look only"]),
+        ("opencode", "opencode", vec!["run", "look only"]),
+        ("gemini", "gemini", vec!["-p", "look only"]),
+        ("antigravity", "agy", vec!["-p", "look only"]),
+        ("hermes", "hermes", vec!["-z", "look only"]),
+        ("orca", "orca", Vec::<&str>::new()),
+    ] {
+        let (code, stdout, stderr) = run(
+            root.path(),
+            &path_with(&empty),
+            &[
+                "spawn",
+                "--agent",
+                "worker",
+                "--harness",
+                harness,
+                "--prompt",
+                "look only",
+                "--workspace",
+                "inherit",
+                "--inherit-path",
+                inherit,
+            ],
+        );
+        assert_eq!(code, 0, "{harness} stderr: {stderr}\nstdout: {stdout}");
+        let plan: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(plan["ran"], false);
+        assert_eq!(plan["program"], program);
+        assert_eq!(plan["args"], serde_json::json!(expected_args));
+        assert!(!plan["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--agent"));
+    }
+}
+
+#[test]
+fn spawn_run_starts_fake_harnesses_with_documented_argv() {
     let root = tempfile::tempdir().unwrap();
     let bin_dir = root.path().join("bin");
     fs::create_dir(&bin_dir).unwrap();
@@ -88,6 +134,10 @@ fn spawn_run_starts_fake_claude_and_codex_with_documented_argv() {
     for (harness, program, expected_args) in [
         ("claude", "claude", vec!["--print", "look only"]),
         ("codex", "codex", vec!["exec", "look only"]),
+        ("opencode", "opencode", vec!["run", "look only"]),
+        ("gemini", "gemini", vec!["-p", "look only"]),
+        ("antigravity", "agy", vec!["-p", "look only"]),
+        ("hermes", "hermes", vec!["-z", "look only"]),
     ] {
         let record = root.path().join(format!("record-{harness}"));
         fs::create_dir(&record).unwrap();
@@ -142,7 +192,7 @@ fn spawn_run_starts_fake_claude_and_codex_with_documented_argv() {
 }
 
 #[test]
-fn spawn_run_fails_closed_for_missing_binary_nonzero_exit_and_other_harnesses() {
+fn spawn_run_fails_closed_for_missing_binary_nonzero_exit_and_orca() {
     let root = tempfile::tempdir().unwrap();
     let empty = root.path().join("empty");
     let bin_dir = root.path().join("bin");
@@ -199,7 +249,7 @@ fn spawn_run_fails_closed_for_missing_binary_nonzero_exit_and_other_harnesses() 
     assert!(!failed.1.contains("\"ran\":true"));
     assert!(failed.2.contains("claude exited"), "{}", failed.2);
 
-    write_fake(&bin_dir, "opencode", &recorder(&record));
+    write_fake(&bin_dir, "orca", &recorder(&record));
     let other = run(
         root.path(),
         &path_with(&bin_dir),
@@ -208,7 +258,7 @@ fn spawn_run_fails_closed_for_missing_binary_nonzero_exit_and_other_harnesses() 
             "--agent",
             "worker",
             "--harness",
-            "opencode",
+            "orca",
             "--prompt",
             "look only",
             "--inherit-path",
@@ -220,7 +270,7 @@ fn spawn_run_fails_closed_for_missing_binary_nonzero_exit_and_other_harnesses() 
     assert_ne!(other.0, 0, "{}", other.1);
     assert!(!other.1.contains("\"ran\":true"));
     assert!(
-        other.2.contains("starts only claude or codex"),
+        other.2.contains("orca stays plan-only") && other.2.contains("no documented one-shot argv"),
         "{}",
         other.2
     );
