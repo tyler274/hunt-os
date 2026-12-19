@@ -43,9 +43,9 @@ thing against the same routes and has been checked in a browser.
 | [ ] | Answer Vault (`answers`) | Answer CRUD, filters, inline edit, two-click delete, copy verified answers for the swarm | `/api/answers*` | TYL-181 |
 | [ ] | Resumes (`resumes`) | Resume list, tailor, compile, 1-page gate verification | `/api/resumes*` | TYL-181 |
 | [x] | Interview Prep (`prep`) | Prep packs per opportunity, generate, Markdown download, prep studio modules, quiz progress, glossary, cited tooltips | `/api/prep*` | DAB-117 |
-| [ ] | Practice Lab (`practice`) | Problems, timer, run solution, attempts, custom problems, screenshot solve | `/api/practice/*` | TYL-181 |
+| [x] | Practice Lab (`practice`) | Problems, timer, run solution, attempts, custom problems, screenshot solve | `/api/practice/*` | TYL-181 |
 | [ ] | Work Style (`workstyle`) | WSA trainer: setup, questions, coach feedback, results radar and trait bars, debrief, history | `/api/work-style/*` | TYL-181 |
-| [ ] | Fundraising (`fundraising`) | Firm list, import file, patch firm, follow-up due, drafts | `/api/fundraising*` | TYL-181 |
+| [x] | Fundraising (`fundraising`) | Firm list, import file, patch firm, follow-up due, drafts | `/api/fundraising*` | DAB-223 |
 | [ ] | Browser (`browser`) | Open URL, user agent, viewport, saved scripts CRUD (desktop IPC or HTTP) | `/api/browser/*` | TYL-181 |
 | [ ] | Vault & Sync (`vault`) | Vault availability, unlock, decrypted view | `data/encrypted-vault.json` | TYL-181 |
 
