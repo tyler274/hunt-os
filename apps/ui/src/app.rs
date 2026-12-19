@@ -12,6 +12,7 @@ use crate::views::answers::AnswersView;
 use crate::views::apply::ApplyView;
 use crate::views::contracts::ContractsView;
 use crate::views::ledger::LedgerView;
+use crate::views::practice::PracticeView;
 use crate::views::resumes::ResumesView;
 use crate::views::swarm::SwarmView;
 use crate::views::threads::ThreadsView;
@@ -451,6 +452,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Resumes => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <ResumesView active=active/> }.into_any()
+                    }
+                    DashboardView::Practice => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <PracticeView active=active/> }.into_any()
                     }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
