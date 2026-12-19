@@ -34,17 +34,17 @@ thing against the same routes and has been checked in a browser.
 | --- | --- | --- | --- | --- |
 | [~] | Overview (`overview`) | **Today panels ported:** daily cap with per-channel split, queue by status, `action_needed` inbox with inline answers, 7-day deadlines, apply runs. **Not ported:** KPI header, velocity/funnel/track/ATS charts, click-to-filter from charts | `/api/stats`, `/api/applications`, `/api/answers`, `/api/assessments`, `/api/apply/runs` | TYL-273, TYL-181 |
 | [ ] | Swarm & Chat (`swarm`) | Swarm status strip, chat log, conversations, proposals, self-improve | `/api/swarm/status`, `/api/swarm/chat`, `/api/swarm/self-improve` | TYL-181 |
-| [ ] | Ledger (`ledger`) | Filterable table (status/track/ATS/search), application editor, CSV and JSON export | `/api/applications`, `PATCH /api/applications/{id}` | TYL-181 |
-| [ ] | Discover (`discover`) | ATS discovery run, results, queue a role | `/api/discover`, `/api/opportunities/queue` | TYL-181 |
-| [ ] | Watchlist (`watchlist`) | Watched companies CRUD, sync from applications, scan one/all, queue or dismiss postings | `/api/watchlist*` | TYL-181 |
-| [ ] | Apply Queue (`apply`) | Candidates, safe batch suggestion, review, create/start/cancel runs, verification codes, apply profile, vault status, capabilities strip | `/api/apply/*` | TYL-181 |
-| [ ] | Threads (`threads`) | Recruiter threads, draft reply, approve draft | `/api/threads*` | TYL-181 |
-| [ ] | Contracts & B2B (`contracts`) | Contracts table, deadlines and assessments CRUD, B2B lead CRM (stages, pitch draft, copy, edit, delete) | `/api/contracts`, `/api/assessments*`, `/api/b2b-leads*` | TYL-181 |
-| [ ] | Answer Vault (`answers`) | Answer CRUD, filters, inline edit, two-click delete, copy verified answers for the swarm | `/api/answers*` | TYL-181 |
-| [ ] | Resumes (`resumes`) | Resume list, tailor, compile, 1-page gate verification | `/api/resumes*` | TYL-181 |
+| [x] | Ledger (`ledger`) | Filterable table (status/track/ATS/search), application editor, CSV and JSON export | `/api/applications`, `PATCH /api/applications/{id}` | DAB-186 |
+| [x] | Discover (`discover`) | ATS discovery run, results, queue a role | `/api/discover`, `/api/opportunities/queue` | DAB-244 |
+| [x] | Watchlist (`watchlist`) | Watched companies CRUD, sync from applications, scan one/all, queue or dismiss postings | `/api/watchlist*` | DAB-140 |
+| [x] | Apply Queue (`apply`) | Candidates, safe batch suggestion, review, create/start/cancel runs, verification codes, apply profile, vault status, capabilities strip | `/api/apply/*` | DAB-176 |
+| [x] | Threads (`threads`) | Recruiter threads, draft reply, approve draft | `/api/threads*` | DAB-135 |
+| [x] | Contracts & B2B (`contracts`) | Contracts table, deadlines and assessments CRUD, B2B lead CRM (stages, pitch draft, copy, edit, delete) | `/api/contracts`, `/api/assessments*`, `/api/b2b-leads*` | DAB-132 |
+| [x] | Answer Vault (`answers`) | Answer CRUD, filters, inline edit, two-click delete, copy verified answers for the swarm | `/api/answers*` | DAB-167 |
+| [x] | Resumes (`resumes`) | Resume list, tailor, compile, 1-page gate verification | `/api/resumes*` | DAB-126 |
 | [x] | Interview Prep (`prep`) | Prep packs per opportunity, generate, Markdown download, prep studio modules, quiz progress, glossary, cited tooltips | `/api/prep*` | DAB-117 |
 | [x] | Practice Lab (`practice`) | Problems, timer, run solution, attempts, custom problems, screenshot solve | `/api/practice/*` | TYL-181 |
-| [ ] | Work Style (`workstyle`) | WSA trainer: setup, questions, coach feedback, results radar and trait bars, debrief, history | `/api/work-style/*` | TYL-181 |
+| [x] | Work Style (`workstyle`) | WSA trainer: setup, questions, coach feedback, results radar and trait bars, debrief, history | `/api/work-style/*` | DAB-129 |
 | [x] | Fundraising (`fundraising`) | Firm list, import file, patch firm, follow-up due, drafts | `/api/fundraising*` | DAB-223 |
 | [ ] | Browser (`browser`) | Open URL, user agent, viewport, saved scripts CRUD (desktop IPC or HTTP) | `/api/browser/*` | TYL-181 |
 | [ ] | Vault & Sync (`vault`) | Vault availability, unlock, decrypted view | `data/encrypted-vault.json` | TYL-181 |

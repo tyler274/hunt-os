@@ -11,6 +11,7 @@ use crate::nav::{storage_keys, DashboardView, DisplayMode, NavGroup, Theme};
 use crate::views::answers::AnswersView;
 use crate::views::apply::ApplyView;
 use crate::views::contracts::ContractsView;
+use crate::views::discover::DiscoverView;
 use crate::views::fundraising::FundraisingView;
 use crate::views::ledger::LedgerView;
 use crate::views::practice::PracticeView;
@@ -438,6 +439,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Threads => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <ThreadsView active=active/> }.into_any()
+                    }
+                    DashboardView::Discover => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <DiscoverView active=active/> }.into_any()
                     }
                     DashboardView::Watchlist => {
                         let active = Signal::derive(move || shell.view.get() == view);
