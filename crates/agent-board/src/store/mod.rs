@@ -189,6 +189,57 @@ impl BoardStore {
             Ok(reply)
         })
     }
+
+    /// Why a wait page woke `agent`: `mention`, `broadcast`, or `timeout`.
+    ///
+    /// A personal call is a directed `to`, `@agent`, or a live `@#channel` that
+    /// calls on the agent. `@all` alone is a broadcast. An empty page is a timeout.
+    pub fn wake_reason(
+        &self,
+        agent: &AgentId,
+        messages: &[BoardMessage],
+    ) -> Result<&'static str, StoreError> {
+        if messages.is_empty() {
+            return Ok("timeout");
+        }
+        self.rt.run(async {
+            let tx = immediate(&self.db).await?;
+            let row = registered(&tx, agent).await?;
+            let memberships: Vec<String> = channel_member::Entity::find()
+                .filter(channel_member::Column::AgentId.eq(row.id.as_str()))
+                .all(&tx)
+                .await?
+                .into_iter()
+                .map(|member| member.channel)
+                .collect();
+            let sees_all = sees_every_channel(&row.role, &row.id);
+            let active: Vec<String> = channel::Entity::find()
+                .filter(channel::Column::Archived.eq(false))
+                .all(&tx)
+                .await?
+                .into_iter()
+                .map(|channel| channel.name)
+                .collect();
+            tx.commit().await?;
+            for message in messages {
+                if message.to.as_ref() == Some(agent) {
+                    return Ok("mention");
+                }
+                if mention_targets(&message.body)
+                    .iter()
+                    .any(|target| target == agent.as_str())
+                {
+                    return Ok("mention");
+                }
+                if channel_mention_calls(&message.body, &memberships, sees_all, |name| {
+                    active.iter().any(|live| live == name)
+                }) {
+                    return Ok("mention");
+                }
+            }
+            Ok("broadcast")
+        })
+    }
 }
 
 async fn registered(tx: &DatabaseTransaction, id: &AgentId) -> Result<agent::Model, StoreError> {
@@ -533,7 +584,11 @@ async fn dispatch(
                 };
                 seqs.iter()
                     .filter_map(|seq| rows.iter().find(|row| row.seq == seq.get()).cloned())
-                    .filter(|row| !mentions_only || mentioned.contains(&row.seq))
+                    .filter(|row| {
+                        !mentions_only
+                            || mentioned.contains(&row.seq)
+                            || row.recipient.as_deref() == Some(agent.as_str())
+                    })
                     .take(usize::from(limit))
                     .collect()
             };
@@ -884,7 +939,11 @@ async fn visible_inbox(
         .await?
         .into_iter()
         .filter(|row| view.allows(row))
-        .filter(|row| !mentions_only || mentioned.contains(&row.seq))
+        .filter(|row| {
+            !mentions_only
+                || mentioned.contains(&row.seq)
+                || row.recipient.as_deref() == Some(id.as_str())
+        })
         .collect())
 }
 

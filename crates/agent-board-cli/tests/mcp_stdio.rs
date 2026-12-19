@@ -375,6 +375,7 @@ fn stdio_roundtrip_covers_all_nineteen_tools_and_rejects_bad_schemas() {
     );
     assert_eq!(waited["status"], "messages", "wait payload: {waited}");
     assert_eq!(waited["outcome"], "timed_out", "wait payload: {waited}");
+    assert_eq!(waited["wake_reason"], "timeout", "wait payload: {waited}");
     assert!(waited["messages"]
         .as_array()
         .is_some_and(|rows| rows.is_empty()));

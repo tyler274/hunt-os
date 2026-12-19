@@ -123,7 +123,7 @@ pub fn tools() -> [BoardTool; 19] {
         read_tool(agent.clone(), topic.clone(), seq.clone()),
         tool(
             "board_wait",
-            "Park a registered agent until a new message arrives or the timeout elapses. Does not launch a process.",
+            "Park a registered agent until a new message arrives or the timeout elapses. The reply records wake_reason as mention, broadcast, or timeout. Does not launch a process.",
             &["agent"],
             json!({
                 "agent": agent.clone(),
@@ -524,9 +524,16 @@ fn wait(store: &BoardStore, request: &WaitRequest) -> Result<Value, ToolError> {
         delay = (delay * 2).min(POLL_CEILING);
     };
     park(store, &request.agent, AgentState::Active, None)?;
+    let wake_reason = match &reply {
+        BoardReply::Messages { messages, .. } => store
+            .wake_reason(&request.agent, messages)
+            .map_err(store_error)?,
+        _ => "timeout",
+    };
     let mut value = serde_json::to_value(reply).map_err(ToolError::Encode)?;
     if let Some(object) = value.as_object_mut() {
         object.insert("outcome".into(), Value::from(outcome));
+        object.insert("wake_reason".into(), Value::from(wake_reason));
     }
     Ok(value)
 }
