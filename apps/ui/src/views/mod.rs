@@ -14,5 +14,6 @@ pub mod resumes;
 pub mod swarm;
 pub mod threads;
 pub mod today;
+pub mod vault;
 pub mod watchlist;
 pub mod workstyle;

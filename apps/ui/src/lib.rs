@@ -19,6 +19,7 @@ pub mod resumes;
 pub mod swarm;
 pub mod threads;
 pub mod today;
+pub mod vault;
 #[cfg(target_arch = "wasm32")]
 pub mod views;
 pub mod watchlist;

@@ -47,7 +47,7 @@ thing against the same routes and has been checked in a browser.
 | [x] | Work Style (`workstyle`) | WSA trainer: setup, questions, coach feedback, results radar and trait bars, debrief, history | `/api/work-style/*` | DAB-129 |
 | [x] | Fundraising (`fundraising`) | Firm list, import file, patch firm, follow-up due, drafts | `/api/fundraising*` | DAB-223 |
 | [ ] | Browser (`browser`) | Open URL, user agent, viewport, saved scripts CRUD (desktop IPC or HTTP) | `/api/browser/*` | TYL-181 |
-| [ ] | Vault & Sync (`vault`) | Vault availability, unlock, decrypted view | `data/encrypted-vault.json` | TYL-181 |
+| [x] | Vault & Sync (`vault`) | Vault availability, unlock, decrypted view | `data/encrypted-vault.json` | DAB-171 |
 
 ## Retirement
 

@@ -20,6 +20,7 @@ use crate::views::resumes::ResumesView;
 use crate::views::swarm::SwarmView;
 use crate::views::threads::ThreadsView;
 use crate::views::today::TodayView;
+use crate::views::vault::VaultView;
 use crate::views::watchlist::WatchlistView;
 use crate::views::workstyle::WorkStyleView;
 
@@ -471,6 +472,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Fundraising => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <FundraisingView active=active/> }.into_any()
+                    }
+                    DashboardView::Vault => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <VaultView active=active/> }.into_any()
                     }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
