@@ -222,3 +222,19 @@ fn invalid_arguments_are_not_claim_denials() {
     }
     assert!(!db.exists());
 }
+
+#[test]
+fn hunt_board_refuses_swarm() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = tmp.path().join("board.db");
+    let output = run(&db, &["swarm", "--json", "--watch", "swarm-1"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "wait, batch, spawn, worktree kill, mcp, monitor watch, narrator view, and swarm run through agent-board, not hunt board"
+        ),
+        "{stderr}"
+    );
+}

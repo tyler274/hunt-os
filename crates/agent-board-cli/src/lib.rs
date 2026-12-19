@@ -80,6 +80,14 @@ pub enum Action {
     NarratorView {
         db_path: Option<PathBuf>,
     },
+    /// Stream the remote swarm board, or print one roster line per swarm id.
+    /// The command only reads the board.
+    Swarm {
+        db_path: Option<PathBuf>,
+        watch: bool,
+        roster_only: bool,
+        swarm_ids: Vec<String>,
+    },
 }
 
 fn member_authority(raw: &str) -> Result<MemberAuthority, CliError> {
@@ -126,6 +134,9 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
     }
     if action == "monitor" {
         return parse_monitor(args);
+    }
+    if action == "swarm" {
+        return parse_swarm(args);
     }
     let mut flags = BTreeMap::new();
     let mut resources = Vec::new();
@@ -624,6 +635,92 @@ fn parse_spawn<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, Cli
     Ok(Action::Spawn { request, run })
 }
 
+/// `swarm` mixes bare flags and positional swarm ids, so it cannot use `chunks(2)`.
+fn parse_swarm(args: &[String]) -> Result<Action, CliError> {
+    let mut json = false;
+    let mut watch = false;
+    let mut roster_only = false;
+    let mut db_path = None;
+    let mut swarm_ids = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        if matches!(flag, "-h" | "--help") {
+            return Ok(Action::Help);
+        }
+        match flag {
+            "--json" => {
+                if json {
+                    return Err(CliError::InvalidArgs("duplicate flag --json".into()));
+                }
+                json = true;
+                index += 1;
+            }
+            "--watch" => {
+                if watch {
+                    return Err(CliError::InvalidArgs("duplicate flag --watch".into()));
+                }
+                watch = true;
+                index += 1;
+            }
+            "--roster-only" => {
+                if roster_only {
+                    return Err(CliError::InvalidArgs("duplicate flag --roster-only".into()));
+                }
+                roster_only = true;
+                index += 1;
+            }
+            "--db" | "--board-db" => {
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or_else(|| CliError::InvalidArgs(format!("missing value for {flag}")))?;
+                if db_path.is_some() {
+                    return Err(CliError::InvalidArgs(format!("duplicate flag {flag}")));
+                }
+                db_path = Some(PathBuf::from(value));
+                index += 2;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unknown flag for board swarm: {other}"
+                )));
+            }
+            other => {
+                if other.is_empty() {
+                    return Err(CliError::InvalidArgs("swarm id must not be empty".into()));
+                }
+                swarm_ids.push(other.to_owned());
+                index += 1;
+            }
+        }
+    }
+    if !json {
+        return Err(CliError::InvalidArgs("swarm requires --json".into()));
+    }
+    if watch == roster_only {
+        return Err(CliError::InvalidArgs(
+            "swarm requires exactly one of --watch or --roster-only".into(),
+        ));
+    }
+    if watch && swarm_ids.len() != 1 {
+        return Err(CliError::InvalidArgs(
+            "swarm --watch requires exactly one swarm id".into(),
+        ));
+    }
+    if roster_only && swarm_ids.is_empty() {
+        return Err(CliError::InvalidArgs(
+            "swarm --roster-only requires at least one swarm id".into(),
+        ));
+    }
+    Ok(Action::Swarm {
+        db_path,
+        watch,
+        roster_only,
+        swarm_ids,
+    })
+}
+
 /// `monitor` accepts bare `--watch` and `--once`, so it cannot use `chunks(2)`.
 fn parse_monitor(args: &[String]) -> Result<Action, CliError> {
     let mut db_path = None;
@@ -825,5 +922,59 @@ mod tests {
         let action = parse(&args(&["overview", "--op", "view"])).unwrap();
         assert_eq!(action, Action::NarratorView { db_path: None });
         assert!(parse(&args(&["overview", "--op", "view", "--goal", "x"])).is_err());
+    }
+
+    #[test]
+    fn swarm_watch_and_roster_only_parse_the_pane_argv() {
+        let watch = parse(&args(&[
+            "swarm",
+            "--json",
+            "--watch",
+            "--db",
+            "/tmp/board.db",
+            "swarm-1",
+        ]))
+        .unwrap();
+        assert_eq!(
+            watch,
+            Action::Swarm {
+                db_path: Some(PathBuf::from("/tmp/board.db")),
+                watch: true,
+                roster_only: false,
+                swarm_ids: vec!["swarm-1".into()],
+            }
+        );
+        let roster = parse(&args(&[
+            "swarm",
+            "--json",
+            "--roster-only",
+            "--board-db",
+            "/tmp/board.db",
+            "id-1",
+            "id-2",
+        ]))
+        .unwrap();
+        assert_eq!(
+            roster,
+            Action::Swarm {
+                db_path: Some(PathBuf::from("/tmp/board.db")),
+                watch: false,
+                roster_only: true,
+                swarm_ids: vec!["id-1".into(), "id-2".into()],
+            }
+        );
+        assert!(parse(&args(&["swarm", "--watch", "swarm-1"])).is_err());
+        assert!(parse(&args(&["swarm", "--json", "swarm-1"])).is_err());
+        assert!(parse(&args(&[
+            "swarm",
+            "--json",
+            "--watch",
+            "--roster-only",
+            "swarm-1"
+        ]))
+        .is_err());
+        assert!(parse(&args(&["swarm", "--json", "--watch"])).is_err());
+        assert!(parse(&args(&["swarm", "--json", "--watch", "a", "b"])).is_err());
+        assert!(parse(&args(&["swarm", "--json", "--roster-only"])).is_err());
     }
 }
