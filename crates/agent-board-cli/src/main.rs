@@ -24,7 +24,7 @@ use std::{
 
 const HELP: &str = "agent-board init [--no-add]  Set up the current Cargo package
 agent-board setup [--all | --target NAME ...] [--scope project|user] [--dry-run] [--yes]
-agent-board doctor  Check the binary, the board, and IDE registrations
+agent-board doctor  Check the binary, the board, IDE registrations, and the shipped VS Code extension
 agent-board join --agent ID --harness NAME --role ROLE [--state active|waiting]
 agent-board brief --agent ID (--worker ID | --tasks ID,ID | --worker NAME --n K) --role ROLE --body TEXT
 agent-board post --from ID --topic NAME --body TEXT [--to ID] [--kind note|request | --reply-to SEQ] [--dedupe-key KEY] [--channel NAME]

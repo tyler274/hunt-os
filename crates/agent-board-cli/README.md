@@ -9,7 +9,7 @@ agent-board setup --all --yes
 agent-board doctor
 ```
 
-`setup --all` writes harness files for `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes one of them. Without `--yes`, `setup` prints the plan and writes nothing. `doctor` reports which files are present and runs a live `mcp` initialize handshake. `agent-board mcp` starts only from `--board-db PATH` or `HUNT_BOARD_DB`; setup writes that path into each harness registration.
+`setup --all` writes harness files for `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes one of them. Without `--yes`, `setup` prints the plan and writes nothing. `doctor` reports which files are present and runs a live `mcp` initialize handshake. If the project contains `integrations/agent-board/vscode-extension/extension.js`, doctor fails when that extension does not pass `--board-db`. `agent-board mcp` starts only from `--board-db PATH` or `HUNT_BOARD_DB`; setup writes that path into each harness registration.
 
 Install the `agent-board` binary and initialize a Rust package:
 
