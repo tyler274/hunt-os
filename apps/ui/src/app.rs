@@ -11,6 +11,7 @@ use crate::nav::{storage_keys, DashboardView, DisplayMode, NavGroup, Theme};
 use crate::views::answers::AnswersView;
 use crate::views::apply::ApplyView;
 use crate::views::contracts::ContractsView;
+use crate::views::fundraising::FundraisingView;
 use crate::views::ledger::LedgerView;
 use crate::views::practice::PracticeView;
 use crate::views::prep::PrepView;
@@ -461,6 +462,10 @@ fn ViewPanel(view: DashboardView) -> impl IntoView {
                     DashboardView::Prep => {
                         let active = Signal::derive(move || shell.view.get() == view);
                         view! { <PrepView active=active/> }.into_any()
+                    }
+                    DashboardView::Fundraising => {
+                        let active = Signal::derive(move || shell.view.get() == view);
+                        view! { <FundraisingView active=active/> }.into_any()
                     }
                     _ => view! {
                         <p class="empty-state">"This view has not been ported to the Rust dashboard yet."</p>
