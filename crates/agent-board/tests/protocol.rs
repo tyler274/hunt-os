@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-use agent_board::{AgentId, BoardCommand, BoardError, ResourceKey, Seq, Topic};
+use agent_board::{
+    channel_mention_calls, channel_mentions, channel_name_grammar, default_channel_visible,
+    sees_every_channel, AgentId, BoardCommand, BoardError, ChannelName, ChannelSight, ResourceKey,
+    Seq, Topic,
+};
 use serde_json::{json, Value};
 
 fn validate(input: Value) -> Result<(), BoardError> {
@@ -78,4 +82,159 @@ fn commands_bound_payloads_and_lease_duration() {
             Err(BoardError::Invalid("body"))
         );
     }
+}
+
+#[test]
+fn channel_names_follow_the_native_grammar_and_refuse_reserved_names() {
+    for name in ["parser", "ui", "a", "a1", "parser-2"] {
+        assert!(channel_name_grammar(name), "{name}");
+        assert_eq!(ChannelName::parse(name).unwrap().as_str(), name);
+    }
+    for name in [
+        "",
+        "Parser",
+        "1parser",
+        "parser_ui",
+        "parser.ui",
+        &"a".repeat(25),
+    ] {
+        assert!(
+            !channel_name_grammar(name) || ChannelName::parse(name).is_err(),
+            "{name}"
+        );
+        assert!(ChannelName::parse(name).is_err(), "{name}");
+    }
+    for reserved in ["main", "all", "here"] {
+        assert!(channel_name_grammar(reserved), "{reserved}");
+        assert_eq!(
+            ChannelName::parse(reserved),
+            Err(BoardError::Invalid("channel"))
+        );
+        assert_eq!(
+            validate(json!({"action":"channel","agent":"lead","op":"create","channel":reserved})),
+            Err(BoardError::Invalid("channel"))
+        );
+    }
+    assert_eq!(
+        validate(json!({"action":"post","from":"a","topic":"t","body":"hi","channel":"main"})),
+        Ok(())
+    );
+    assert_eq!(
+        validate(json!({"action":"post","from":"a","topic":"t","body":"hi @#main"})),
+        Err(BoardError::Invalid("channel_mention"))
+    );
+    assert_eq!(
+        validate(json!({"action":"read","agent":"a","channel":"*"})),
+        Ok(())
+    );
+}
+
+#[test]
+fn channel_mentions_match_the_native_extraction_and_call_rules() {
+    assert_eq!(
+        channel_mentions("see @#Parser and @#ui, then @#parser again"),
+        ["parser", "ui"]
+    );
+    assert_eq!(channel_mentions("ask @#main"), ["main"]);
+    assert!(channel_mentions("x@#parser").is_empty());
+    assert_eq!(channel_mentions("@#all @#here @#Parser"), ["parser"]);
+    assert!(channel_mention_calls(
+        "@#parser is the AST stable?",
+        &["parser".into()],
+        false,
+        |name| name == "parser"
+    ));
+    assert!(!channel_mention_calls(
+        "@#parser is the AST stable?",
+        &[],
+        false,
+        |name| name == "parser"
+    ));
+    assert!(channel_mention_calls(
+        "@#parser is the AST stable?",
+        &[],
+        true,
+        |name| name == "parser"
+    ));
+    assert!(!channel_mention_calls(
+        "@#main",
+        &["parser".into()],
+        true,
+        |_| true
+    ));
+    assert!(!channel_mention_calls(
+        "@#parser",
+        &["parser".into()],
+        false,
+        |_| false
+    ));
+}
+
+#[test]
+fn default_reads_hide_unsubscribed_channel_posts_until_subscribe() {
+    assert!(sees_every_channel("coordinator", "lead"));
+    assert!(sees_every_channel("narrator", "voice"));
+    assert!(sees_every_channel("monitor", "watch"));
+    assert!(sees_every_channel("worker", "narrator-2"));
+    assert!(!sees_every_channel("worker", "parser"));
+    assert!(default_channel_visible(ChannelSight {
+        reader: "reader",
+        role: "worker",
+        sender: "writer",
+        recipient: None,
+        channel: "main",
+        seq: 2,
+        subscribed_seq: None,
+        mentioned: false,
+    }));
+    assert!(!default_channel_visible(ChannelSight {
+        reader: "reader",
+        role: "worker",
+        sender: "writer",
+        recipient: None,
+        channel: "parser",
+        seq: 2,
+        subscribed_seq: None,
+        mentioned: false,
+    }));
+    assert!(!default_channel_visible(ChannelSight {
+        reader: "reader",
+        role: "worker",
+        sender: "writer",
+        recipient: None,
+        channel: "parser",
+        seq: 2,
+        subscribed_seq: Some(2),
+        mentioned: false,
+    }));
+    assert!(default_channel_visible(ChannelSight {
+        reader: "reader",
+        role: "worker",
+        sender: "writer",
+        recipient: None,
+        channel: "parser",
+        seq: 3,
+        subscribed_seq: Some(2),
+        mentioned: false,
+    }));
+    assert!(default_channel_visible(ChannelSight {
+        reader: "reader",
+        role: "worker",
+        sender: "writer",
+        recipient: None,
+        channel: "parser",
+        seq: 2,
+        subscribed_seq: None,
+        mentioned: true,
+    }));
+    assert!(default_channel_visible(ChannelSight {
+        reader: "lead",
+        role: "coordinator",
+        sender: "writer",
+        recipient: None,
+        channel: "parser",
+        seq: 2,
+        subscribed_seq: None,
+        mentioned: false,
+    }));
 }

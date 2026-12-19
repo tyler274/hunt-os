@@ -689,6 +689,184 @@ fn standalone_mcp_stdio_roundtrip() {
     let _ = child.wait();
 }
 
+/// The same channel name, `@#` extraction, and visibility cases run through
+/// the Rust protocol and the vendored native `channels.mjs`, and both sides must agree.
+#[test]
+fn channel_rules_match_channels_mjs() {
+    let script = r#"
+import { pathToFileURL } from 'node:url';
+const channels = await import(pathToFileURL(process.argv[1]).href);
+const names = ['parser', 'ui', 'a1', 'Parser', '1parser', 'main', 'all', 'here', 'parser_ui', ''];
+const texts = [
+  'see @#Parser and @#ui, then @#parser again',
+  'ask @#main',
+  'x@#parser',
+  '@#all @#here',
+  '@#parser is the AST stable?',
+];
+const roles = [
+  ['coordinator', 'lead'],
+  ['narrator', 'voice'],
+  ['monitor', 'watch'],
+  ['worker', 'narrator-2'],
+  ['worker', 'parser'],
+  ['', 'monitor'],
+];
+const grammar = /^[a-z][a-z0-9-]{0,23}$/;
+const reserved = new Set(['main', 'all', 'here']);
+process.stdout.write(JSON.stringify({
+  names: names.map((name) => ({
+    name,
+    grammar: grammar.test(name),
+    creatable: grammar.test(name) && !reserved.has(name),
+  })),
+  mentions: texts.map((text) => channels.channelMentions(text)),
+  roles: roles.map(([role, name]) => ({
+    role,
+    name,
+    all: channels.effectiveChannels(role, null, name).includes('*'),
+  })),
+  calls: [
+    channels.mentionsIn('@#parser ready', 'parser', ['parser'], (c) => c === 'parser'),
+    channels.mentionsIn('@#parser ready', 'ui', [], (c) => c === 'parser'),
+    channels.mentionsIn('@#parser ready', 'lead', ['*'], (c) => c === 'parser'),
+    channels.mentionsIn('@#main', 'lead', ['*'], () => true),
+    channels.mentionsIn('@#parser ready', 'parser', ['parser'], () => false),
+  ],
+  sees: [
+    channels.seesIn('reader', [], { channel: 'main', agent: 'writer', text: 'hi' }, () => true),
+    channels.seesIn('reader', [], { channel: 'parser', agent: 'writer', text: 'hi' }, () => true),
+    channels.seesIn('reader', ['parser'], { channel: 'parser', agent: 'writer', text: 'hi' }, () => true),
+    channels.seesIn('reader', ['*'], { channel: 'parser', agent: 'writer', text: 'hi' }, () => true),
+    channels.seesIn('reader', [], { channel: 'parser', agent: 'reader', text: 'hi' }, () => true),
+    channels.seesIn('parser', ['parser'], { channel: 'main', agent: 'ui', text: '@#parser ready' }, (c) => c === 'parser'),
+  ],
+}));
+"#;
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/channels.mjs");
+    assert!(
+        source.is_file(),
+        "vendored channels.mjs fixture is missing: {}",
+        source.display()
+    );
+    let out = Command::new("node")
+        .args([
+            "--input-type=module",
+            "-e",
+            script,
+            source.to_str().expect("utf-8 fixture path"),
+        ])
+        .output()
+        .expect("node on PATH");
+    assert!(
+        out.status.success(),
+        "channels.mjs interop failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let js: Value = serde_json::from_slice(&out.stdout).expect("channels.mjs json");
+
+    for case in js["names"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        assert_eq!(
+            agent_board::channel_name_grammar(name),
+            case["grammar"].as_bool().unwrap(),
+            "grammar {name}"
+        );
+        assert_eq!(
+            agent_board::ChannelName::parse(name).is_ok(),
+            case["creatable"].as_bool().unwrap(),
+            "creatable {name}"
+        );
+    }
+    let texts = [
+        "see @#Parser and @#ui, then @#parser again",
+        "ask @#main",
+        "x@#parser",
+        "@#all @#here",
+        "@#parser is the AST stable?",
+    ];
+    for (index, text) in texts.iter().enumerate() {
+        let expected: Vec<String> = js["mentions"][index]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(agent_board::channel_mentions(text), expected, "{text}");
+    }
+    for case in js["roles"].as_array().unwrap() {
+        assert_eq!(
+            agent_board::sees_every_channel(
+                case["role"].as_str().unwrap(),
+                case["name"].as_str().unwrap()
+            ),
+            case["all"].as_bool().unwrap()
+        );
+    }
+    let calls = [
+        agent_board::channel_mention_calls("@#parser ready", &["parser".into()], false, |name| {
+            name == "parser"
+        }),
+        agent_board::channel_mention_calls("@#parser ready", &[], false, |name| name == "parser"),
+        agent_board::channel_mention_calls("@#parser ready", &[], true, |name| name == "parser"),
+        agent_board::channel_mention_calls("@#main", &[], true, |_| true),
+        agent_board::channel_mention_calls("@#parser ready", &["parser".into()], false, |_| false),
+    ];
+    for (index, rust) in calls.iter().enumerate() {
+        assert_eq!(*rust, js["calls"][index].as_bool().unwrap(), "call {index}");
+    }
+    let sight = |reader, role, sender, recipient, channel, seq, subscribed_seq, mentioned| {
+        agent_board::ChannelSight {
+            reader,
+            role,
+            sender,
+            recipient,
+            channel,
+            seq,
+            subscribed_seq,
+            mentioned,
+        }
+    };
+    let sees = [
+        agent_board::default_channel_visible(sight(
+            "reader", "worker", "writer", None, "main", 2, None, false,
+        )),
+        agent_board::default_channel_visible(sight(
+            "reader", "worker", "writer", None, "parser", 2, None, false,
+        )),
+        agent_board::default_channel_visible(sight(
+            "reader",
+            "worker",
+            "writer",
+            None,
+            "parser",
+            3,
+            Some(2),
+            false,
+        )),
+        agent_board::default_channel_visible(sight(
+            "reader",
+            "coordinator",
+            "writer",
+            None,
+            "parser",
+            2,
+            None,
+            false,
+        )),
+        agent_board::default_channel_visible(sight(
+            "reader", "worker", "reader", None, "parser", 2, None, false,
+        )),
+        agent_board::default_channel_visible(sight(
+            "parser", "worker", "ui", None, "main", 2, None, true,
+        )),
+    ];
+    for (index, rust) in sees.iter().enumerate() {
+        assert_eq!(*rust, js["sees"][index].as_bool().unwrap(), "sees {index}");
+    }
+}
+
 /// The protocol crate builds for wasm32 with the store compiled out.
 #[test]
 fn protocol_crate_builds_for_wasm32_without_default_features() {

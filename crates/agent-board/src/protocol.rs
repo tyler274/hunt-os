@@ -68,6 +68,214 @@ key!(ResourceKey, 512, ":/");
 key!(TaskId, 64, "");
 key!(GroupId, 64, "");
 
+/// Channel every member always sees. It is not a creatable channel name.
+pub const MAIN_CHANNEL: &str = "main";
+/// Read selector for every channel.
+pub const ALL_CHANNELS: &str = "*";
+
+const RESERVED_CHANNELS: [&str; 3] = ["main", "all", "here"];
+
+/// A creatable channel name: `^[a-z][a-z0-9-]{0,23}$`, and not `main`, `all`, or `here`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ChannelName(String);
+
+impl ChannelName {
+    pub fn parse(raw: impl AsRef<str>) -> Result<Self, BoardError> {
+        let raw = raw.as_ref();
+        if !channel_name_grammar(raw) || RESERVED_CHANNELS.contains(&raw) {
+            return Err(BoardError::Invalid("channel"));
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ChannelName {
+    type Error = BoardError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl std::fmt::Display for ChannelName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `^[a-z][a-z0-9-]{0,23}$`. ASCII only, so the protocol crate stays wasm32-clean.
+pub fn channel_name_grammar(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 24 || !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// Post destination. `None` and `main` are `main`. Any other value must be a channel name.
+pub fn post_channel(raw: Option<&str>) -> Result<String, BoardError> {
+    match raw {
+        None | Some(MAIN_CHANNEL) => Ok(MAIN_CHANNEL.to_owned()),
+        Some(name) => ChannelName::parse(name).map(|channel| channel.as_str().to_owned()),
+    }
+}
+
+/// Read selector. `None` is the reader's own view. `*` is every channel.
+/// `main` and a channel name select that channel's history.
+pub fn read_channel(raw: Option<&str>) -> Result<Option<String>, BoardError> {
+    match raw {
+        None => Ok(None),
+        Some(ALL_CHANNELS) | Some(MAIN_CHANNEL) => Ok(raw.map(str::to_owned)),
+        Some(name) => ChannelName::parse(name).map(|channel| Some(channel.as_str().to_owned())),
+    }
+}
+
+fn name_rune(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+/// Channels addressed with `@#name`, in order of first appearance, lowercased.
+/// `main` is included. Reserved `all` and `here`, and names outside the grammar, are not.
+pub fn channel_mentions(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] != b'@' || bytes[index + 1] != b'#' {
+            index += 1;
+            continue;
+        }
+        if index > 0 && name_rune(bytes[index - 1]) {
+            index += 1;
+            continue;
+        }
+        let start = index + 2;
+        let mut end = start;
+        while end < bytes.len() && name_rune(bytes[end]) {
+            end += 1;
+        }
+        let name = &lower[start..end];
+        if (name == MAIN_CHANNEL
+            || (channel_name_grammar(name) && !RESERVED_CHANNELS.contains(&name)))
+            && !out.iter().any(|seen| seen == name)
+        {
+            out.push(name.to_owned());
+        }
+        index = end.max(index + 1);
+    }
+    out
+}
+
+/// Coordinator, narrator, and monitor see every channel. A worker named
+/// `narrator`, `monitor`, or `<that>-<digits>` does too.
+pub fn sees_every_channel(role: &str, name: &str) -> bool {
+    if matches!(role, "coordinator" | "narrator" | "monitor") {
+        return true;
+    }
+    if role.is_empty() || role == "worker" {
+        return role_worker_name(name);
+    }
+    false
+}
+
+fn role_worker_name(name: &str) -> bool {
+    let rest = name
+        .strip_prefix("narrator")
+        .or_else(|| name.strip_prefix("monitor"));
+    match rest {
+        Some("") => true,
+        Some(suffix) => suffix
+            .strip_prefix('-')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// Whether `text` calls on `name` through `@#channel`.
+/// `subscribed` is the reader's channels. `active` reports a channel that exists and is not archived.
+/// `@#main` calls on nobody.
+pub fn channel_mention_calls(
+    text: &str,
+    subscribed: &[String],
+    sees_all: bool,
+    active: impl Fn(&str) -> bool,
+) -> bool {
+    channel_mentions(text).into_iter().any(|channel| {
+        channel != MAIN_CHANNEL
+            && (sees_all || subscribed.iter().any(|held| held == &channel))
+            && active(&channel)
+    })
+}
+
+/// One message and one reader, for the default inbox view.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelSight<'a> {
+    pub reader: &'a str,
+    pub role: &'a str,
+    pub sender: &'a str,
+    pub recipient: Option<&'a str>,
+    pub channel: &'a str,
+    pub seq: i64,
+    pub subscribed_seq: Option<i64>,
+    pub mentioned: bool,
+}
+
+/// Default-view visibility for one message, matching the channel rules:
+/// `main`, the reader's own post, a direct recipient, a mention, every channel,
+/// or a subscribed channel posted after the subscription.
+pub fn default_channel_visible(sight: ChannelSight<'_>) -> bool {
+    if sight.channel == MAIN_CHANNEL
+        || sight.sender == sight.reader
+        || sight.recipient == Some(sight.reader)
+        || sight.mentioned
+    {
+        return true;
+    }
+    if sees_every_channel(sight.role, sight.reader) {
+        return true;
+    }
+    sight.subscribed_seq.is_some_and(|since| sight.seq > since)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelOp {
+    Create,
+    Subscribe,
+    Unsubscribe,
+    List,
+    Archive,
+}
+
+impl ChannelOp {
+    pub fn parse(raw: &str) -> Result<Self, BoardError> {
+        match raw {
+            "create" => Ok(Self::Create),
+            "subscribe" => Ok(Self::Subscribe),
+            "unsubscribe" => Ok(Self::Unsubscribe),
+            "list" => Ok(Self::List),
+            "archive" => Ok(Self::Archive),
+            _ => Err(BoardError::Invalid("channel")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelInfo {
+    pub name: String,
+    pub topic: String,
+    pub created_by: String,
+    pub subscribers: u64,
+    pub archived: bool,
+}
+
 impl AgentId {
     /// Reserved roster name for the coordinator. It is not a registered worker.
     pub const COORDINATOR: &'static str = "coordinator";
@@ -544,6 +752,9 @@ pub enum BoardCommand {
         kind: MessageKind,
         body: String,
         dedupe_key: Option<String>,
+        /// `None` or `main` posts to `main`. Any other value is a channel name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
     },
     /// Read up to 200 messages after optionally acknowledging a visible sequence.
     /// A topic filter cannot be combined with an acknowledgment.
@@ -570,6 +781,9 @@ pub enum BoardCommand {
         mentions_only: bool,
         #[serde(default = "default_limit")]
         limit: u16,
+        /// `None` is the reader's own view. `*` is every channel. A name is that channel's history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
     },
     /// Acquire or renew all requested keys for 1–14,400 seconds, or acquire none.
     Claim {
@@ -667,6 +881,17 @@ pub enum BoardCommand {
     /// Return the roster, leases, every message and the mention graph as one
     /// document. It contains no path to the database.
     Export,
+    /// Create, subscribe, unsubscribe, list, or archive a channel.
+    Channel {
+        agent: AgentId,
+        op: ChannelOp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<AgentId>,
+    },
 }
 
 /// One directed mention, weighted by the posts that created it.
@@ -748,11 +973,21 @@ impl BoardCommand {
                 text("body", &brief_body(worker, role, body), 8192)?;
             }
             Self::Post {
-                body, dedupe_key, ..
+                body,
+                dedupe_key,
+                channel,
+                ..
             } => {
                 text("body", body, 8192)?;
                 if let Some(key) = dedupe_key {
                     text("dedupe_key", key, 128)?;
+                }
+                post_channel(channel.as_deref())?;
+                if channel_mentions(body)
+                    .iter()
+                    .any(|name| name == MAIN_CHANNEL)
+                {
+                    return Err(BoardError::Invalid("channel_mention"));
                 }
             }
             Self::Read {
@@ -761,6 +996,7 @@ impl BoardCommand {
                 since,
                 seqs,
                 limit,
+                channel,
                 ..
             } => {
                 if !(1..=MAX_PAGE_SIZE).contains(limit) {
@@ -776,6 +1012,7 @@ impl BoardCommand {
                 if seqs.len() > usize::from(MAX_PAGE_SIZE) {
                     return Err(BoardError::Invalid("seqs"));
                 }
+                read_channel(channel.as_deref())?;
             }
             Self::UpsertTask {
                 title,
@@ -879,6 +1116,59 @@ impl BoardCommand {
                 }
             }
             Self::Status | Self::Graph | Self::Export => {}
+            Self::Channel {
+                agent,
+                op,
+                channel,
+                topic,
+                member,
+            } => {
+                if agent.is_coordinator() {
+                    return Err(BoardError::Invalid("agent"));
+                }
+                match op {
+                    ChannelOp::List => {
+                        if channel.is_some() || topic.is_some() || member.is_some() {
+                            return Err(BoardError::Invalid("channel"));
+                        }
+                    }
+                    ChannelOp::Create => {
+                        let Some(name) = channel.as_deref() else {
+                            return Err(BoardError::Invalid("channel"));
+                        };
+                        ChannelName::parse(name)?;
+                        if member.is_some() {
+                            return Err(BoardError::Invalid("channel"));
+                        }
+                        if let Some(topic) = topic {
+                            if topic.len() > 256 {
+                                return Err(BoardError::Invalid("topic"));
+                            }
+                        }
+                    }
+                    ChannelOp::Archive => {
+                        let Some(name) = channel.as_deref() else {
+                            return Err(BoardError::Invalid("channel"));
+                        };
+                        ChannelName::parse(name)?;
+                        if topic.is_some() || member.is_some() {
+                            return Err(BoardError::Invalid("channel"));
+                        }
+                    }
+                    ChannelOp::Subscribe | ChannelOp::Unsubscribe => {
+                        let Some(name) = channel.as_deref() else {
+                            return Err(BoardError::Invalid("channel"));
+                        };
+                        ChannelName::parse(name)?;
+                        if topic.is_some() {
+                            return Err(BoardError::Invalid("channel"));
+                        }
+                        if member.as_ref().is_some_and(AgentId::is_coordinator) {
+                            return Err(BoardError::Invalid("member"));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -929,6 +1219,13 @@ pub struct BoardMessage {
     pub kind: MessageKind,
     pub body: String,
     pub created_at: i64,
+    /// Channel the post was stored on. Existing rows are `main`.
+    #[serde(default = "default_main_channel")]
+    pub channel: String,
+}
+
+fn default_main_channel() -> String {
+    MAIN_CHANNEL.to_owned()
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -1018,5 +1315,12 @@ pub enum BoardReply {
     },
     Killed {
         agent: AgentId,
+    },
+    Channels {
+        channels: Vec<ChannelInfo>,
+    },
+    ChannelSaved {
+        op: ChannelOp,
+        channel: Option<String>,
     },
 }

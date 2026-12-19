@@ -10,8 +10,9 @@ pub mod runtime;
 pub mod wait;
 
 use agent_board::{
-    AgentId, AgentState, ArtifactKind, BoardCommand, GroupId, GroupStatus, MemberAuthority,
-    MessageKind, ResourceKey, Seq, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
+    AgentId, AgentState, ArtifactKind, BoardCommand, ChannelOp, GroupId, GroupStatus,
+    MemberAuthority, MessageKind, ResourceKey, Seq, TaskId, TaskPriority, TaskStatus, Topic,
+    WorkspaceMode,
 };
 pub use runtime::{HarnessKind, SpawnRequest};
 pub use wait::{WaitFilter, WaitRequest};
@@ -53,7 +54,7 @@ pub enum Action {
         request: SpawnRequest,
         run: bool,
     },
-    /// Serve the eighteen board tools over stdio MCP.
+    /// Serve the nineteen board tools over stdio MCP.
     /// `db_path` is set only when `--board-db` was passed. The binary also
     /// accepts `HUNT_BOARD_DB`.
     Mcp {
@@ -151,6 +152,9 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
     if action == "overview" {
         return parse_overview(db_path, &mut flags);
     }
+    if action == "channel" {
+        return parse_channel(db_path, &mut flags);
+    }
     let mut required = |flag: &str| {
         flags
             .remove(flag)
@@ -229,6 +233,7 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
                 }
             },
             dedupe_key: flags.remove("--dedupe-key").map(str::to_owned),
+            channel: flags.remove("--channel").map(str::to_owned),
         },
         "read" => BoardCommand::Read {
             agent: AgentId::parse(required("--agent")?)?,
@@ -248,6 +253,7 @@ pub fn parse(args: &[String]) -> Result<Action, CliError> {
             mentions_only: flags
                 .remove("--mentions-only")
                 .is_some_and(|v| v != "false"),
+            channel: flags.remove("--channel").map(str::to_owned),
         },
         "claim" => BoardCommand::Claim {
             agent: AgentId::parse(required("--agent")?)?,
@@ -304,6 +310,31 @@ fn take<'a>(
     flags
         .remove(flag)
         .ok_or_else(|| CliError::InvalidArgs(format!("board {action} requires {flag}")))
+}
+
+fn parse_channel<'a>(
+    db_path: Option<PathBuf>,
+    flags: &mut BTreeMap<&'a str, &'a str>,
+) -> Result<Action, CliError> {
+    let agent = AgentId::parse(take(flags, "channel", "--agent")?)?;
+    let op = ChannelOp::parse(take(flags, "channel", "--op")?)?;
+    let command = BoardCommand::Channel {
+        agent,
+        op,
+        channel: flags.remove("--channel").map(str::to_owned),
+        topic: flags.remove("--topic").map(str::to_owned),
+        member: flags.remove("--member").map(AgentId::parse).transpose()?,
+    };
+    if let Some(flag) = flags.keys().next() {
+        return Err(CliError::InvalidArgs(format!(
+            "unknown flag for board channel: {flag}"
+        )));
+    }
+    command.validate()?;
+    Ok(Action::Board {
+        db_path,
+        command: Box::new(command),
+    })
 }
 
 fn parse_seqs(raw: &str) -> Result<Vec<Seq>, CliError> {

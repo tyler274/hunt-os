@@ -303,8 +303,9 @@ pub fn usage_text() -> &'static str {
   hunt watchlist <sync|scan> --db <db_path> [--limit <20>]
   hunt board join --agent ID --harness NAME --role ROLE [--state active|waiting]
   hunt board brief --agent ID --worker ID --role ROLE --body TEXT
-  hunt board post --from ID --topic TOPIC [--to ID] [--kind note|request | --reply-to SEQ] --body TEXT [--dedupe-key KEY]
-  hunt board read --agent ID [--topic TOPIC | --ack-through SEQ] [--limit N]
+  hunt board post --from ID --topic TOPIC [--to ID] [--kind note|request | --reply-to SEQ] --body TEXT [--dedupe-key KEY] [--channel NAME]
+  hunt board read --agent ID [--topic TOPIC | --ack-through SEQ] [--limit N] [--channel NAME|*]
+  hunt board channel --agent ID --op create|subscribe|unsubscribe|list|archive [--channel NAME] [--topic TEXT] [--member ID]
   hunt board claim --agent ID --resource KEY [--resource KEY ...] [--ttl-secs N] [--note TEXT]
   hunt board release --agent ID --resource KEY [--resource KEY ...]
   hunt board reap --agent ID --resource KEY [--resource KEY ...]

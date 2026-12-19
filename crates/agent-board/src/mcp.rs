@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 
 use crate::store::BoardStore;
 use crate::{
-    AgentId, AgentState, ArtifactKind, BoardCommand, BoardError, BoardReply, GroupId, GroupStatus,
-    MemberAuthority, MessageKind, ResourceKey, Seq, StoreError, TaskId, TaskPriority, TaskStatus,
-    Topic, WorkspaceMode,
+    AgentId, AgentState, ArtifactKind, BoardCommand, BoardError, BoardReply, ChannelOp, GroupId,
+    GroupStatus, MemberAuthority, MessageKind, ResourceKey, Seq, StoreError, TaskId, TaskPriority,
+    TaskStatus, Topic, WorkspaceMode,
 };
 
 const POLL_FLOOR: Duration = Duration::from_millis(50);
@@ -40,8 +40,8 @@ pub enum ToolError {
     Encode(#[source] serde_json::Error),
 }
 
-/// The eighteen board tools. Schemas reject unknown fields.
-pub fn tools() -> [BoardTool; 18] {
+/// The nineteen board tools. Schemas reject unknown fields.
+pub fn tools() -> [BoardTool; 19] {
     let agent = json!({
         "type": "string",
         "pattern": "^[A-Za-z0-9._-]+$",
@@ -113,7 +113,11 @@ pub fn tools() -> [BoardTool; 18] {
                     "maxLength": 8192,
                     "description": "1–8192 UTF-8 bytes"
                 },
-                "dedupe_key": {"anyOf": [label.clone(), {"type": "null"}]}
+                "dedupe_key": {"anyOf": [label.clone(), {"type": "null"}]},
+                "channel": {"anyOf": [
+                    {"type": "string", "minLength": 1, "maxLength": 24},
+                    {"type": "null"}
+                ]}
             }),
         ),
         read_tool(agent.clone(), topic.clone(), seq.clone()),
@@ -318,10 +322,28 @@ pub fn tools() -> [BoardTool; 18] {
             &[],
             json!({}),
         ),
+        tool(
+            "board_channel",
+            "Create, subscribe, unsubscribe, list, or archive a board channel.",
+            &["agent", "op"],
+            json!({
+                "agent": agent.clone(),
+                "op": {"type": "string", "enum": ["create", "subscribe", "unsubscribe", "list", "archive"]},
+                "channel": {"anyOf": [
+                    {"type": "string", "minLength": 1, "maxLength": 24},
+                    {"type": "null"}
+                ]},
+                "topic": {"anyOf": [
+                    {"type": "string", "maxLength": 256},
+                    {"type": "null"}
+                ]},
+                "member": {"anyOf": [agent, {"type": "null"}]}
+            }),
+        ),
     ]
 }
 
-/// Look up one of the eighteen tools by name.
+/// Look up one of the nineteen tools by name.
 pub fn find(name: &str) -> Option<BoardTool> {
     tools().into_iter().find(|spec| spec.name == name)
 }
@@ -345,6 +367,7 @@ pub fn command(name: &str, args: &Value) -> Result<ToolCall, ToolError> {
             kind: kind(fields.get("kind"))?,
             body: required_text(fields, "body", 8192)?,
             dedupe_key: optional_text(fields, "dedupe_key", 128)?,
+            channel: optional_text(fields, "channel", 24)?,
         }),
         "board_read" => ToolCall::Command(BoardCommand::Read {
             agent: required(fields, "agent", agent_id)?,
@@ -354,6 +377,7 @@ pub fn command(name: &str, args: &Value) -> Result<ToolCall, ToolError> {
             seqs: seqs(fields.get("seqs"))?,
             mentions_only: flag(fields, "mentions_only")?,
             limit: limit(fields)?,
+            channel: optional_text(fields, "channel", 24)?,
         }),
         "board_wait" => ToolCall::Wait(WaitRequest {
             agent: required(fields, "agent", agent_id)?,
@@ -415,6 +439,13 @@ pub fn command(name: &str, args: &Value) -> Result<ToolCall, ToolError> {
         }),
         "board_graph" => ToolCall::Command(BoardCommand::Graph),
         "board_export" => ToolCall::Command(BoardCommand::Export),
+        "board_channel" => ToolCall::Command(BoardCommand::Channel {
+            agent: required(fields, "agent", agent_id)?,
+            op: ChannelOp::parse(required_str(fields, "op")?).map_err(ToolError::from)?,
+            channel: optional_text(fields, "channel", 24)?,
+            topic: optional_text(fields, "topic", 256)?,
+            member: optional(fields, "member", agent_id)?,
+        }),
         _ => return Err(ToolError::InvalidArguments),
     };
     if let ToolCall::Command(command) = &call {
@@ -478,6 +509,7 @@ fn wait(store: &BoardStore, request: &WaitRequest) -> Result<Value, ToolError> {
                 seqs: Vec::new(),
                 mentions_only: request.mentions_only,
                 limit: 50,
+                channel: None,
             })
             .map_err(store_error)?;
         let woke = matches!(&reply, BoardReply::Messages { messages, .. } if !messages.is_empty());
@@ -622,7 +654,11 @@ fn read_tool(agent: Value, topic: Value, seq: Value) -> BoardTool {
             "since": {"anyOf": [seq, {"type": "null"}]},
             "seqs": {"type": "array", "maxItems": 200, "items": seq},
             "mentions_only": {"type": "boolean", "default": false},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+            "channel": {"anyOf": [
+                {"type": "string", "minLength": 1, "maxLength": 24},
+                {"type": "null"}
+            ]}
         }),
     );
     spec.input_schema["not"] = json!({
