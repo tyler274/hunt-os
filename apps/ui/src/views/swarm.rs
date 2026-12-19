@@ -123,7 +123,7 @@ pub fn SwarmView() -> impl IntoView {
             <div class="today-toolbar">
                 <p class="card-desc">
                     {move || format!(
-                        "Snapshot from {}. The board file stays on disk; this view does not open it.",
+                        "File snapshot from {}. The board file stays on disk; this view parses an uploaded export or fixture and is not the live Swarm Overview panel.",
                         source.get()
                     )}
                 </p>

@@ -12,7 +12,7 @@ agent-board setup --all --yes
 
 `init` adds the crate and creates a Git-ignored `.agent-board/board.db`. `setup --all` writes one harness file per supported IDE: `antigravity`, `claude`, `cursor`, `vscode`, `codex`, `opencode`, `windsurf`, `zed`, `gemini`, `hermes`, and `orca`. `agent-board setup --target cursor --yes` writes a single harness. Without `--yes`, `setup` prints the plan and writes nothing. `agent-board doctor` reports which of them exist. `agent-board mcp --board-db PATH` or `HUNT_BOARD_DB` serves the same board over stdio for any client that speaks MCP. `setup` writes that path into every harness registration.
 
-The HuntOS dashboard reads the same file. Its Swarm Overview panel calls `GET /api/swarm/overview` and renders the goal, work groups, artifact timeline, roster, task graph, active and stale claims, and a filterable message stream. The panel holds no board state of its own.
+The HuntOS dashboard reads the same file. Its Swarm Overview panel calls `GET /api/swarm/overview` and renders the goal, work groups, artifact timeline, mention edges, roster unread (`head` minus `last_read_seq`), task blockers and artifact ids, active and stale claims, and a filterable message stream. The panel holds no board state of its own. The Leptos Swarm view is a separate file snapshot of an uploaded export; it is not that live panel.
 
 ## Import the board in another project
 
