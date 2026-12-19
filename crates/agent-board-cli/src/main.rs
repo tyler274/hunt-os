@@ -100,7 +100,7 @@ fn init(no_add: bool) -> Result<()> {
     if !no_add
         && !has_board
         && !Command::new("cargo")
-            .args(["add", "agent-board@0.1"])
+            .args(["add", "agent-board@0.2"])
             .status()?
             .success()
     {

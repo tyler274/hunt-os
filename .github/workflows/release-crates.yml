@@ -1,0 +1,137 @@
+name: Release crates
+
+# Publishes agent-board-sqlite, agent-board, and agent-board-cli to crates.io.
+# A push to main whose published versions already exist on crates.io is a no-op.
+# Publishing uses crates.io trusted publishing (OIDC). This workflow never reads
+# a stored registry token, and the repository stores none.
+#
+# One-time setup, once per crate, at https://crates.io/settings/trusted-publishers
+# (or the crate's Settings, "Add a trusted publisher"):
+#   Repository owner:    tyler274
+#   Repository name:     hunt-os
+#   Workflow filename:   release-crates.yml
+#   Environment:         (leave empty; this job sets none)
+# Register agent-board-sqlite first, then agent-board, then agent-board-cli.
+# A crate without that registration fails its publish instead of using a token.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "crates/local-sqlite/**"
+      - "crates/agent-board/**"
+      - "crates/agent-board-cli/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/release-crates.sh"
+      - ".github/workflows/release-crates.yml"
+
+# A newer push of the same ref waits for a run that may already be publishing.
+# The version check makes a second run of the same versions a no-op.
+concurrency:
+  group: release-crates-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Refuse a release off main
+    if: github.ref != 'refs/heads/main' || github.repository != 'tyler274/hunt-os'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Stop
+        run: |
+          echo "release-crates publishes only from tyler274/hunt-os main" >&2
+          exit 1
+
+  plan:
+    name: Decide which crates are ahead of crates.io
+    if: github.ref == 'refs/heads/main' && github.repository == 'tyler274/hunt-os'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install fast Linux linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-crates
+          cache-on-failure: true
+
+      - name: Package crates that are ahead of crates.io
+        id: plan
+        run: |
+          scripts/release-crates.sh --check | tee /tmp/release-plan.txt
+          if grep -q 'nothing to do' /tmp/release-plan.txt; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Publish crates ahead of crates.io
+    needs: [plan]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # crates.io exchanges this OIDC token for a short-lived publish token.
+      id-token: write
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install fast Linux linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-crates
+          cache-on-failure: true
+
+      - name: Authenticate with crates.io trusted publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish crates newer than crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: scripts/release-crates.sh --publish

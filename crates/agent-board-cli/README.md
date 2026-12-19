@@ -28,7 +28,7 @@ agent-board release --agent reviewer --resource src/lib.rs
 agent-board reap --agent reviewer --resource src/lib.rs
 ```
 
-Run `init` beside the package's `Cargo.toml`, not at a virtual workspace root. It runs `cargo add agent-board@0.1` unless the package already declares the library as a normal dependency. Use `init --no-add` for CLI-only use. Setup creates `.agent-board/.gitignore` and `.agent-board/board.db`. Repeating setup preserves the inbox. In Rust, open the same file using `agent_board::BoardStore::open(".agent-board/board.db")` from the package directory.
+Run `init` beside the package's `Cargo.toml`, not at a virtual workspace root. It runs `cargo add agent-board@0.2` unless the package already declares the library as a normal dependency. Use `init --no-add` for CLI-only use. Setup creates `.agent-board/.gitignore` and `.agent-board/board.db`. Repeating setup preserves the inbox. In Rust, open the same file using `agent_board::BoardStore::open(".agent-board/board.db")` from the package directory.
 
 Board actions select `--board-db PATH`, then `HUNT_BOARD_DB`, then the nearest initialized board in the current directory or its ancestors. Use an absolute override to coordinate across worktrees. Setup always targets the current package.
 

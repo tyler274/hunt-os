@@ -1,6 +1,6 @@
 [package]
 name = "agent-board-sqlite"
-version.workspace = true
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish = ["crates-io"]

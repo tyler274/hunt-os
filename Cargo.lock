@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "agent-board"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-board-sqlite",
  "getrandom 0.4.4",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "agent-board-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-board",
  "serde_json",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "agent-board-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sea-orm",
  "tokio",
