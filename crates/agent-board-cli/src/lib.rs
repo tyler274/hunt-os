@@ -48,9 +48,10 @@ pub enum Action {
         db_path: Option<PathBuf>,
         request: WaitRequest,
     },
-    /// Print the spawn plan. Does not launch a harness.
+    /// Print the spawn plan. `run` starts `claude` or `codex` when true.
     Spawn {
         request: SpawnRequest,
+        run: bool,
     },
     /// Serve the eighteen board tools over stdio MCP.
     /// `db_path` is set only when `--board-db` was passed. The binary also
@@ -570,8 +571,19 @@ fn parse_spawn<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, Cli
         inherit_path: flags.remove("--inherit-path").map(PathBuf::from),
         base: flags.remove("--base").map(str::to_owned),
     };
+    let run = flags
+        .remove("--run")
+        .map(|raw| match raw {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(CliError::InvalidArgs(format!(
+                "invalid --run {raw}; expected true or false"
+            ))),
+        })
+        .transpose()?
+        .unwrap_or(false);
     reject_unknown("spawn", flags)?;
-    Ok(Action::Spawn { request })
+    Ok(Action::Spawn { request, run })
 }
 
 fn parse_worktree<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, CliError> {

@@ -28,7 +28,7 @@ agent-board roster
 agent-board monitor [--silence-secs N] [--mention-secs N]
 agent-board task --op create|claim|update|list|dag ...
 agent-board overview --op set-goal|upsert-group|add-artifact|show ...
-agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch]
+agent-board spawn --agent ID --harness NAME --prompt TEXT [--workspace inherit|share|branch] [--run true|false]
 agent-board worktree --op kill --repo PATH --worktree PATH --branch NAME [--base REV] [--force]
 agent-board status
 agent-board graph
@@ -38,7 +38,7 @@ agent-board mcp [--board-db PATH]
 Board actions accept --board-db PATH or HUNT_BOARD_DB instead of the nearest initialized board.
 mcp starts only from --board-db PATH or HUNT_BOARD_DB.
 Denied claims return exit code 2. Other errors return 1.
-spawn prints a harness command and does not start one. worktree kill refuses a dirty or unmerged worktree unless --force.";
+spawn prints a harness command and does not start one unless --run true. --run true starts only claude --print or codex exec. worktree kill refuses a dirty or unmerged worktree unless --force.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -211,8 +211,12 @@ fn run() -> Result<ExitCode> {
                 let result = wait::wait(&resolve(db_path)?, &request)?;
                 println!("{}", serde_json::to_string(&result.reply)?);
             }
-            Action::Spawn { request } => {
-                let plan = runtime::plan_spawn(&request)?;
+            Action::Spawn { request, run } => {
+                let mut plan = runtime::plan_spawn(&request)?;
+                if run {
+                    runtime::execute_spawn(&plan, request.harness)?;
+                    plan.ran = true;
+                }
                 println!(
                     "{}",
                     serde_json::json!({
@@ -222,6 +226,7 @@ fn run() -> Result<ExitCode> {
                         "program": plan.launch.program,
                         "args": plan.launch.args,
                         "env": plan.launch.env,
+                        "ran": plan.ran,
                     })
                 );
             }
