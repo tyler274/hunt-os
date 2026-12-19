@@ -33,6 +33,7 @@ pub(super) fn execute(store: &BoardStore, call: ToolCall) -> Result<Value, Strin
 
 fn public_error(error: ToolError) -> String {
     match error {
+        ToolError::SchemaNewerThanBinary(message) => message,
         ToolError::Store(_) => "board database operation failed".into(),
         other => other.to_string(),
     }

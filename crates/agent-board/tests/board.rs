@@ -1240,3 +1240,134 @@ fn stall_monitor_names_the_member_who_can_unstick_progress() {
         StallKind::Silence
     );
 }
+
+const FUTURE_MIGRATION: &str = "m29991231_000001_future_feature";
+
+fn record_future_migration(path: &std::path::Path) {
+    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, Set};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::ActiveModel {
+            version: Set(FUTURE_MIGRATION.to_owned()),
+            applied_at: Set(0),
+        }
+        .insert(&db)
+        .await
+        .expect("record future migration");
+    });
+}
+
+fn delete_migration(path: &std::path::Path, version: &str) {
+    use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::Entity::delete_many()
+            .filter(seaql_migrations::Column::Version.eq(version))
+            .exec(&db)
+            .await
+            .expect("delete migration row");
+    });
+}
+
+fn applied_versions(path: &std::path::Path) -> Vec<String> {
+    use sea_orm::{ConnectOptions, Database, EntityTrait, QueryOrder};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::Entity::find()
+            .order_by_asc(seaql_migrations::Column::Version)
+            .all(&db)
+            .await
+            .expect("read migrations")
+            .into_iter()
+            .map(|row| row.version)
+            .collect()
+    })
+}
+
+#[test]
+fn newer_board_schema_is_refused_without_rewriting_the_file() {
+    let dir = BoardDir::new();
+    let path = dir.0.join("board.db");
+    drop(dir.open());
+    record_future_migration(&path);
+
+    match BoardStore::open(&path) {
+        Err(StoreError::SchemaNewerThanBinary { unknown }) => {
+            assert_eq!(unknown, vec![FUTURE_MIGRATION.to_owned()]);
+            let message = StoreError::SchemaNewerThanBinary {
+                unknown: unknown.clone(),
+            }
+            .to_string();
+            assert!(message.contains("database schema is newer than this binary"));
+            assert!(message.contains(FUTURE_MIGRATION));
+            assert!(message.contains("rebuild from current main"));
+            assert!(!message.contains("migration file is missing"));
+        }
+        other => panic!("expected SchemaNewerThanBinary, got {other:?}"),
+    }
+
+    let versions = applied_versions(&path);
+    assert!(
+        versions.iter().any(|version| version == FUTURE_MIGRATION),
+        "unknown migration row was rewritten: {versions:?}"
+    );
+    match BoardStore::open(&path) {
+        Err(StoreError::SchemaNewerThanBinary { unknown }) => {
+            assert_eq!(unknown, vec![FUTURE_MIGRATION.to_owned()]);
+        }
+        other => panic!("second open rewrote the schema: {other:?}"),
+    }
+}
+
+#[test]
+fn current_board_schema_still_opens_and_applies_known_migrations() {
+    let dir = BoardDir::new();
+    let path = dir.0.join("board.db");
+    drop(dir.open());
+    let known = applied_versions(&path);
+    assert!(!known.is_empty(), "fresh board records its migrations");
+    let pending = known.last().expect("at least one migration").clone();
+    delete_migration(&path, &pending);
+    assert!(
+        !applied_versions(&path)
+            .iter()
+            .any(|version| version == &pending),
+        "test fixture still lists {pending}"
+    );
+
+    BoardStore::open(&path).expect("current schema opens and applies known migrations");
+    assert_eq!(applied_versions(&path), known);
+}

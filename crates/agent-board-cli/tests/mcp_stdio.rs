@@ -493,3 +493,95 @@ fn setup_written_cursor_config_completes_initialize() {
     let response: Value = serde_json::from_str(&line).expect("json response");
     assert_eq!(response["result"]["serverInfo"]["name"], "agent-board");
 }
+
+fn record_future_board_migration(path: &std::path::Path) {
+    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, Set};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::ActiveModel {
+            version: Set("m29991231_000001_future_feature".to_owned()),
+            applied_at: Set(0),
+        }
+        .insert(&db)
+        .await
+        .expect("record future migration");
+    });
+}
+
+#[test]
+fn mcp_refuses_a_newer_board_schema_with_a_rebuild_hint() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let db = temp.path().join("board.db");
+    {
+        let mut server = Server::spawn(&db);
+        let status = server.call("board_status", json!({}));
+        assert_eq!(status["status"], "status");
+    }
+    record_future_board_migration(&db);
+
+    let mut server = Server::spawn(&db);
+    let response = server.request(
+        "tools/call",
+        json!({"name": "board_status", "arguments": {}}),
+    );
+    assert!(response.get("error").is_none(), "rpc error: {response}");
+    assert_eq!(response["result"]["isError"], true);
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    let payload: Value = serde_json::from_str(text).expect("tool payload");
+    assert_eq!(payload["status"], "error");
+    let error = payload["error"].as_str().expect("error text");
+    assert!(
+        error.contains(
+            "database schema is newer than this binary (unknown migrations: m29991231_000001_future_feature); rebuild from current main"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("migration file is missing"), "{error}");
+}
+
+#[test]
+fn agent_board_status_refuses_a_newer_schema_with_a_rebuild_hint() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let db = temp.path().join("board.db");
+    let created = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args(["status", "--board-db", db.to_str().expect("utf-8 path")])
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .output()
+        .expect("create board");
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    record_future_board_migration(&db);
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args(["status", "--board-db", db.to_str().expect("utf-8 path")])
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .output()
+        .expect("open newer board");
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains(
+            "database schema is newer than this binary (unknown migrations: m29991231_000001_future_feature); rebuild from current main"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("migration file is missing"), "{stderr}");
+}

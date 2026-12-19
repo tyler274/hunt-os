@@ -21,7 +21,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
 tempfile = { version = "3", default-features = false }
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -309,8 +309,14 @@ impl McpServer {
         let board = match &mut self.board {
             Some(board) => board,
             None => self.board.insert(
-                BoardStore::open(board_db_path(self.board_path.clone()))
-                    .map_err(|_private_error| "failed to open board database")?,
+                BoardStore::open(board_db_path(self.board_path.clone())).map_err(|error| {
+                    match error {
+                        schema @ agent_board::StoreError::SchemaNewerThanBinary { .. } => {
+                            schema.to_string()
+                        }
+                        _ => "failed to open board database".into(),
+                    }
+                })?,
             ),
         };
         crate::board::execute(board, call)

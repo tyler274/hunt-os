@@ -191,6 +191,65 @@ fn board_stdio_is_lazy_strict_and_independent_of_approval() {
     mcp.shutdown();
 }
 
+fn record_future_board_migration(path: &std::path::Path) {
+    use sea_orm::{ActiveModelTrait, ConnectOptions, Database, Set};
+    use sea_orm_migration::seaql_migrations;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let filename = path.to_path_buf();
+        let mut opts = ConnectOptions::new("sqlite://board.db");
+        opts.max_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |sqlite| sqlite.filename(&filename));
+        let db = Database::connect(opts).await.expect("connect");
+        seaql_migrations::ActiveModel {
+            version: Set("m29991231_000001_future_feature".to_owned()),
+            applied_at: Set(0),
+        }
+        .insert(&db)
+        .await
+        .expect("record future migration");
+    });
+}
+
+#[test]
+fn hunt_mcp_board_tools_refuse_a_newer_schema_with_a_rebuild_hint() {
+    let tmp = TempDirGuard::new("hunt-mcp-newer-board");
+    let db = tmp.path.join("hunt.db");
+    let board = tmp.path.join("board.db");
+    let facts = tmp.path.join("facts.json");
+    fs::write(&facts, serde_json::to_vec(&FactGraph::default()).unwrap()).unwrap();
+    {
+        let mut mcp = McpStdioHarness::spawn(&db, &facts);
+        let (status, err) = mcp.call_tool(1, "board_status", json!({}));
+        assert!(!err, "{status}");
+        mcp.shutdown();
+    }
+    record_future_board_migration(&board);
+
+    let mut mcp = McpStdioHarness::spawn(&db, &facts);
+    let (payload, err) = mcp.call_tool(1, "board_status", json!({}));
+    assert!(err, "{payload}");
+    let error = payload["error"].as_str().expect("error text");
+    assert!(
+        error.contains(
+            "database schema is newer than this binary (unknown migrations: m29991231_000001_future_feature); rebuild from current main"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("migration file is missing"), "{error}");
+    assert!(
+        !error.contains("board database operation failed"),
+        "{error}"
+    );
+    assert!(!error.contains("failed to open board database"), "{error}");
+    mcp.shutdown();
+}
+
 #[test]
 fn hunt_mcp_stdio_roundtrip_enforces_all_safety_gates_and_sqlite_persistence() {
     let tmp = TempDirGuard::new("hunt-mcp-stdio");
