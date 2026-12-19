@@ -3969,6 +3969,33 @@ body.tv-mode .deadline-card:focus-visible {
   transition: width 0.25s ease;
 }
 
+.prep-mastery-svg {
+  display: block;
+  width: 100%;
+  height: 8px;
+}
+
+.prep-mastery-svg .prep-mastery-fill {
+  fill: var(--c-cyan);
+  height: auto;
+  width: auto;
+  transition: none;
+}
+
+.prep-cite-inspector {
+  position: static;
+  width: auto;
+  margin: 8px 0 12px;
+}
+
+.cite-pill-missing {
+  cursor: default;
+  border-color: rgba(245, 196, 81, 0.55);
+  background: rgba(245, 196, 81, 0.14);
+  color: var(--c-gold);
+  vertical-align: baseline;
+}
+
 .prep-studio-workspace {
   display: grid;
   grid-template-columns: minmax(250px, 320px) 1fr;

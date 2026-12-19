@@ -42,7 +42,7 @@ thing against the same routes and has been checked in a browser.
 | [ ] | Contracts & B2B (`contracts`) | Contracts table, deadlines and assessments CRUD, B2B lead CRM (stages, pitch draft, copy, edit, delete) | `/api/contracts`, `/api/assessments*`, `/api/b2b-leads*` | TYL-181 |
 | [ ] | Answer Vault (`answers`) | Answer CRUD, filters, inline edit, two-click delete, copy verified answers for the swarm | `/api/answers*` | TYL-181 |
 | [ ] | Resumes (`resumes`) | Resume list, tailor, compile, 1-page gate verification | `/api/resumes*` | TYL-181 |
-| [ ] | Interview Prep (`prep`) | Prep packs per opportunity, generate, Markdown download, prep studio modules, quiz progress, glossary, cited tooltips | `/api/prep*` | TYL-181 |
+| [x] | Interview Prep (`prep`) | Prep packs per opportunity, generate, Markdown download, prep studio modules, quiz progress, glossary, cited tooltips | `/api/prep*` | DAB-117 |
 | [ ] | Practice Lab (`practice`) | Problems, timer, run solution, attempts, custom problems, screenshot solve | `/api/practice/*` | TYL-181 |
 | [ ] | Work Style (`workstyle`) | WSA trainer: setup, questions, coach feedback, results radar and trait bars, debrief, history | `/api/work-style/*` | TYL-181 |
 | [ ] | Fundraising (`fundraising`) | Firm list, import file, patch firm, follow-up due, drafts | `/api/fundraising*` | TYL-181 |
