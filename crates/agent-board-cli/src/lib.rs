@@ -52,7 +52,7 @@ pub enum Action {
     Spawn {
         request: SpawnRequest,
     },
-    /// Serve the twelve board tools over stdio MCP.
+    /// Serve the eighteen board tools over stdio MCP.
     /// `db_path` is set only when `--board-db` was passed. The binary also
     /// accepts `HUNT_BOARD_DB`.
     Mcp {

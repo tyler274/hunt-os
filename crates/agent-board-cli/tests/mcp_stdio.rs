@@ -1,4 +1,4 @@
-//! Stdio JSON-RPC roundtrip for the twelve board tools.
+//! Stdio JSON-RPC roundtrip for the eighteen board tools.
 //! The server process uses a temporary board database and never reads `$HOME`.
 
 #![forbid(unsafe_code)]
@@ -60,6 +60,22 @@ impl Server {
     }
 }
 
+fn cli_json(db: &std::path::Path, args: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-board"))
+        .args(args)
+        .args(["--board-db", db.to_str().expect("utf-8 path")])
+        .env_remove("HUNT_BOARD_DB")
+        .env_remove("HOME")
+        .output()
+        .expect("cli");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("cli json")
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -68,7 +84,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
+fn stdio_roundtrip_covers_all_eighteen_tools_and_rejects_bad_schemas() {
     let temp = tempfile::tempdir().expect("temp dir");
     let db = temp.path().join("board.db");
     let mut server = Server::spawn(&db);
@@ -112,14 +128,24 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
             "board_task",
             "board_overview",
             "board_monitor",
+            "board_join",
+            "board_title",
+            "board_model",
+            "board_kill",
+            "board_graph",
+            "board_export",
         ]
     );
+    assert!(!names.iter().any(|name| name.contains("spawn")));
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
 
-    let unknown = server.request("tools/call", json!({"name": "board_join", "arguments": {}}));
+    let unknown = server.request(
+        "tools/call",
+        json!({"name": "board_spawn", "arguments": {}}),
+    );
     assert_eq!(unknown["error"]["code"], -32602);
 
     let bad_post = server.call(
@@ -128,40 +154,96 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
     );
     assert_eq!(bad_post["status"], "error");
 
-    let joined = Command::new(env!("CARGO_BIN_EXE_agent-board"))
-        .args([
+    let joined = server.call(
+        "board_join",
+        json!({"agent": "a", "harness": "shell", "role": "peer"}),
+    );
+    assert_eq!(joined["status"], "joined");
+    let joined_b = server.call(
+        "board_join",
+        json!({"agent": "b", "harness": "shell", "role": "peer", "spawned_by": "a"}),
+    );
+    assert_eq!(joined_b["status"], "joined");
+    let cli_join = cli_json(
+        &db,
+        &[
             "join",
-            "--board-db",
-            db.to_str().unwrap(),
             "--agent",
+            "c",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ],
+    );
+    assert_eq!(cli_join["status"], "joined");
+
+    let titled = server.call("board_title", json!({"title": "swarm"}));
+    assert_eq!(titled["status"], "title_set");
+    assert_eq!(titled["title"], "swarm");
+    let cli_title = cli_json(&db, &["title", "--title", "swarm"]);
+    assert_eq!(cli_title["status"], titled["status"]);
+    assert_eq!(cli_title["title"], titled["title"]);
+
+    let modeled = server.call(
+        "board_model",
+        json!({"authority": "coordinator", "target": "a", "model": "local"}),
+    );
+    assert_eq!(modeled["status"], "model_set");
+    assert_eq!(modeled["agent"], "a");
+    assert_eq!(modeled["model"], "local");
+    let cli_model = cli_json(
+        &db,
+        &[
+            "model",
+            "--authority",
+            "coordinator",
+            "--target",
             "a",
-            "--harness",
-            "shell",
-            "--role",
-            "peer",
-        ])
-        .env_remove("HUNT_BOARD_DB")
-        .env_remove("HOME")
-        .status()
-        .expect("join");
-    assert!(joined.success());
-    let joined_b = Command::new(env!("CARGO_BIN_EXE_agent-board"))
-        .args([
-            "join",
-            "--board-db",
-            db.to_str().unwrap(),
-            "--agent",
-            "b",
-            "--harness",
-            "shell",
-            "--role",
-            "peer",
-        ])
-        .env_remove("HUNT_BOARD_DB")
-        .env_remove("HOME")
-        .status()
-        .expect("join b");
-    assert!(joined_b.success());
+            "--model",
+            "local",
+        ],
+    );
+    assert_eq!(cli_model["status"], modeled["status"]);
+    assert_eq!(cli_model["model"], modeled["model"]);
+
+    let bad_join = server.call(
+        "board_join",
+        json!({"agent": "a", "harness": "shell", "role": "peer", "extra": true}),
+    );
+    assert_eq!(bad_join["status"], "error");
+    let killed_state = server.call(
+        "board_join",
+        json!({"agent": "a", "harness": "shell", "role": "peer", "state": "killed"}),
+    );
+    assert_eq!(killed_state["status"], "error");
+
+    let stranger = server.call(
+        "board_model",
+        json!({"authority": "stranger", "target": "a", "model": "other"}),
+    );
+    assert_eq!(stranger["status"], "error");
+    assert!(stranger["error"]
+        .as_str()
+        .is_some_and(|error| error.contains("caller cannot change this member")));
+    let stranger_kill = server.call(
+        "board_kill",
+        json!({"authority": "stranger", "target": "b"}),
+    );
+    assert_eq!(stranger_kill["status"], "error");
+    let roster = server.call("board_roster", json!({}));
+    let agents = roster["agents"].as_array().expect("agents");
+    let member_a = agents
+        .iter()
+        .find(|agent| agent["agent"] == "a")
+        .expect("a");
+    assert_eq!(member_a["model"], "local");
+    assert_eq!(member_a["state"], "active");
+    let member_b = agents
+        .iter()
+        .find(|agent| agent["agent"] == "b")
+        .expect("b");
+    assert_eq!(member_b["state"], "active");
 
     let posted = server.call(
         "board_post",
@@ -199,6 +281,26 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
     assert!(agents.iter().any(|agent| agent["agent"] == "a"));
     assert!(roster.get("claims").is_none());
 
+    let graph = server.call("board_graph", json!({}));
+    assert_eq!(graph["status"], "graph");
+    assert!(graph["edges"]
+        .as_array()
+        .expect("edges")
+        .iter()
+        .any(|edge| edge["from"] == "a" && edge["to"] == "b"));
+    let cli_graph = cli_json(&db, &["graph"]);
+    assert_eq!(cli_graph["status"], graph["status"]);
+    assert_eq!(cli_graph["edges"], graph["edges"]);
+
+    let exported = server.call("board_export", json!({}));
+    assert_eq!(exported["status"], "export");
+    assert_eq!(exported["title"], "swarm");
+    assert!(exported.get("path").is_none());
+    let cli_export = cli_json(&db, &["export"]);
+    assert_eq!(cli_export["status"], exported["status"]);
+    assert_eq!(cli_export["title"], exported["title"]);
+    assert_eq!(cli_export["edges"], exported["edges"]);
+
     let released = server.call(
         "board_release",
         json!({"agent": "a", "resources": ["src/lib.rs"]}),
@@ -217,6 +319,23 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
     );
     assert_eq!(reaped["status"], "reaped");
     assert_eq!(reaped["claims"][0]["resource"], "src/lib.rs");
+
+    let killed = server.call("board_kill", json!({"authority": "a", "target": "b"}));
+    assert_eq!(killed["status"], "killed");
+    assert_eq!(killed["agent"], "b");
+    let cli_kill = cli_json(
+        &db,
+        &["kill", "--authority", "coordinator", "--target", "c"],
+    );
+    assert_eq!(cli_kill["status"], "killed");
+    let after = server.call("board_roster", json!({}));
+    let killed_b = after["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|agent| agent["agent"] == "b")
+        .expect("b");
+    assert_eq!(killed_b["state"], "killed");
 
     let created = server.call(
         "board_task",
@@ -251,7 +370,7 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
     let head = server.call("board_status", json!({}))["head"].clone();
     let waited = server.call(
         "board_wait",
-        json!({"agent": "b", "since": head, "timeout_secs": 1, "all": true, "mentions_only": false}),
+        json!({"agent": "a", "since": head, "timeout_secs": 1, "all": true, "mentions_only": false}),
     );
     assert_eq!(waited["status"], "messages", "wait payload: {waited}");
     assert_eq!(waited["outcome"], "timed_out", "wait payload: {waited}");
@@ -261,7 +380,7 @@ fn stdio_roundtrip_covers_all_twelve_tools_and_rejects_bad_schemas() {
 
     let bad_wait = server.call(
         "board_wait",
-        json!({"agent": "b", "since": 0, "timeout_secs": 0}),
+        json!({"agent": "a", "since": 0, "timeout_secs": 0}),
     );
     assert_eq!(bad_wait["status"], "error");
 }
