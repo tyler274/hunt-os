@@ -6,9 +6,8 @@ use std::sync::OnceLock;
 use hunt_mcp::McpServer;
 use serde_json::{json, Value};
 
-/// The `agent-board` binary lives in `agent-board-cli`, so an integration test
-/// in this crate never sees `CARGO_BIN_EXE_agent-board`. Build it once, into a
-/// target dir of its own so the build cannot deadlock on this test's file lock.
+/// Build the standalone binary from the same locked Git package as `hunt board`.
+/// Cargo only sets `CARGO_BIN_EXE_*` for binaries in this test's own package.
 fn agent_board_bin() -> &'static str {
     static BIN: OnceLock<String> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -17,6 +16,7 @@ fn agent_board_bin() -> &'static str {
         let out = Command::new("cargo")
             .args([
                 "build",
+                "--locked",
                 "--manifest-path",
                 manifest.to_str().expect("utf-8 path"),
                 "-p",
@@ -870,15 +870,31 @@ process.stdout.write(JSON.stringify({
 /// The protocol crate builds for wasm32 with the store compiled out.
 #[test]
 fn protocol_crate_builds_for_wasm32_without_default_features() {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    // Cargo only accepts feature flags in the package's own workspace.
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .output()
+        .expect("cargo on PATH");
+    assert!(
+        metadata.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+    let graph: Value = serde_json::from_slice(&metadata.stdout).expect("Cargo metadata JSON");
+    let manifest = graph["packages"]
+        .as_array()
+        .expect("resolved packages")
+        .iter()
+        .find(|package| package["name"] == "agent-board")
+        .and_then(|package| package["manifest_path"].as_str())
+        .expect("locked agent-board manifest");
     let target = std::env::temp_dir().join(format!("board-interop-wasm-{}", std::process::id()));
     let out = Command::new("cargo")
         .args([
             "build",
             "--manifest-path",
-            manifest.to_str().expect("utf-8 path"),
-            "-p",
-            "agent-board",
+            manifest,
+            "--locked",
             "--no-default-features",
             "--target",
             "wasm32-unknown-unknown",

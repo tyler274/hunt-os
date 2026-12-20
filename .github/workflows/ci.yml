@@ -282,7 +282,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run core workspace crate tests
-        run: cargo test -p agent-board -p agent-board-cli -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-store -p hunt-credentials -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
+        run: cargo test --locked -p hunt-domain -p hunt-search -p hunt-ledger -p hunt-wasm -p hunt-store -p hunt-credentials -p hunt-ats -p hunt-comms -p hunt-mcp -p hunt-ui
 
   rust-test-cli-desktop:
     name: Rust tests (CLI E2E & desktop IPC)
@@ -314,6 +314,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.99.1"
+          targets: wasm32-unknown-unknown
 
       - name: Restore split Cargo cache (test-cli-desktop)
         if: env.ACT == ''
@@ -323,7 +324,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run CLI E2E and desktop IPC tests
-        run: cargo test -p hunt-cli -p hunt-desktop
+        run: cargo test --locked -p hunt-cli -p hunt-desktop
 
       - name: Run the headless board swarm scenario (hunt CLI + hunt-mcp stdio)
         run: scripts/board-swarm-scenario.sh

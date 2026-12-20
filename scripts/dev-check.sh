@@ -226,7 +226,7 @@ if grep -qE '^(apps/ui/static/|scripts/check-ui-static\.mjs$)' <<<"$changed_file
   run_stage "ui-static" run_ui_static
 fi
 
-if [ "$tier" = "touched" ] && grep -qE '^(crates/(agent-board|agent-board-cli|hunt-mcp|hunt-cli)/|scripts/board-swarm-scenario\.sh$)' <<<"$changed_files"; then
+if [ "$tier" = "touched" ] && grep -qE '^(Cargo\.(toml|lock)$|crates/(hunt-mcp|hunt-cli)/|scripts/board-swarm-scenario\.sh$)' <<<"$changed_files"; then
   run_stage "board-swarm" scripts/board-swarm-scenario.sh
 fi
 

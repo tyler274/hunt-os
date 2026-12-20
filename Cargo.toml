@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/agent-board",
-    "crates/agent-board-cli",
-    "crates/local-sqlite",
     "crates/hunt-domain",
     "crates/hunt-search",
     "crates/hunt-ledger",
@@ -26,6 +23,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+agent-board = { git = "https://github.com/tyler274/agent-board", rev = "f84f7c074da7e321ab387b28d0b16cbfd992e954" }
+agent-board-cli = { git = "https://github.com/tyler274/agent-board", rev = "f84f7c074da7e321ab387b28d0b16cbfd992e954" }
+local-sqlite = { package = "agent-board-sqlite", git = "https://github.com/tyler274/agent-board", rev = "f84f7c074da7e321ab387b28d0b16cbfd992e954" }
 aes-gcm = "0.10"
 base64 = "0.23"
 # Lookahead-capable regex. The `regex` crate cannot express the zero-PII
