@@ -279,7 +279,9 @@ fn run() -> Result<ExitCode> {
                 let path = resolve(db_path)?;
                 let store = BoardStore::open(&path)?;
                 let BoardReply::Export {
+                    agents,
                     stale_claims,
+                    messages,
                     tasks,
                     overview,
                     head,
@@ -292,14 +294,24 @@ fn run() -> Result<ExitCode> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_secs() as i64)
                     .unwrap_or(0);
-                let view = project_narrator_view(&overview, &tasks, &stale_claims, head, now);
+                let view = project_narrator_view(
+                    &overview,
+                    &tasks,
+                    &stale_claims,
+                    &agents,
+                    &messages,
+                    head,
+                    now,
+                );
                 println!("{}", serde_json::to_string(&view)?);
             }
             Action::NarratorHtml { db_path } => {
                 let path = resolve(db_path)?;
                 let store = BoardStore::open(&path)?;
                 let BoardReply::Export {
+                    agents,
                     stale_claims,
+                    messages,
                     tasks,
                     overview,
                     head,
@@ -312,7 +324,15 @@ fn run() -> Result<ExitCode> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_secs() as i64)
                     .unwrap_or(0);
-                let view = project_narrator_view(&overview, &tasks, &stale_claims, head, now);
+                let view = project_narrator_view(
+                    &overview,
+                    &tasks,
+                    &stale_claims,
+                    &agents,
+                    &messages,
+                    head,
+                    now,
+                );
                 print!("{}", render_narrator_html(&view));
             }
             Action::Swarm {
