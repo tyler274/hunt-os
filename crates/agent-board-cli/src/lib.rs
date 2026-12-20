@@ -10,9 +10,9 @@ pub mod runtime;
 pub mod wait;
 
 use agent_board::{
-    AgentId, AgentState, ArtifactKind, BoardCommand, ChannelOp, GroupId, GroupStatus,
-    MemberAuthority, MessageKind, ResourceKey, Seq, TaskId, TaskPriority, TaskStatus, Topic,
-    WorkspaceMode,
+    AgentId, AgentState, ArtifactKind, BoardCommand, ChannelOp, CoordinatorPlan, GroupId,
+    GroupStatus, MemberAuthority, MessageKind, ResourceKey, Seq, TaskId, TaskPriority, TaskStatus,
+    Topic, WorkspaceMode,
 };
 pub use runtime::{HarnessKind, SpawnRequest};
 pub use wait::{WaitFilter, WaitRequest};
@@ -560,6 +560,10 @@ fn parse_overview<'a>(
             agent: AgentId::parse(take(flags, "overview set-goal", "--agent")?)?,
             goal: Some(take(flags, "overview set-goal", "--goal")?.to_owned()),
         },
+        "set-plan" => BoardCommand::SetPlan {
+            agent: AgentId::parse(take(flags, "overview set-plan", "--agent")?)?,
+            plan: parse_plan_flags(flags)?,
+        },
         "upsert-group" => BoardCommand::UpsertGroup {
             agent: AgentId::parse(take(flags, "overview upsert-group", "--agent")?)?,
             id: GroupId::parse(take(flags, "overview upsert-group", "--id")?)?,
@@ -597,7 +601,7 @@ fn parse_overview<'a>(
         }
         other => {
             return Err(CliError::InvalidArgs(format!(
-                "unknown overview op {other}; expected set-goal, upsert-group, add-artifact, show, view, or html"
+                "unknown overview op {other}; expected set-goal, set-plan, upsert-group, add-artifact, show, view, or html"
             )));
         }
     };
@@ -606,6 +610,34 @@ fn parse_overview<'a>(
         db_path,
         command: Box::new(command),
     })
+}
+
+fn parse_plan_flags(flags: &mut BTreeMap<&str, &str>) -> Result<Option<CoordinatorPlan>, CliError> {
+    let clear = flags.remove("--clear");
+    let plan = flags.remove("--plan");
+    let plan_file = flags.remove("--plan-file");
+    match (clear, plan, plan_file) {
+        (Some(value), None, None) if value == "true" || value.is_empty() => Ok(None),
+        (Some(_), None, None) => Err(CliError::InvalidArgs(
+            "overview set-plan --clear expects true".into(),
+        )),
+        (None, Some(raw), None) => parse_plan_json(raw),
+        (None, None, Some(path)) => {
+            let raw = std::fs::read_to_string(path).map_err(|err| {
+                CliError::InvalidArgs(format!("overview set-plan --plan-file: {err}"))
+            })?;
+            parse_plan_json(&raw)
+        }
+        _ => Err(CliError::InvalidArgs(
+            "overview set-plan requires exactly one of --plan, --plan-file, or --clear true".into(),
+        )),
+    }
+}
+
+fn parse_plan_json(raw: &str) -> Result<Option<CoordinatorPlan>, CliError> {
+    serde_json::from_str(raw)
+        .map(Some)
+        .map_err(|err| CliError::InvalidArgs(format!("invalid --plan JSON: {err}")))
 }
 
 fn parse_spawn<'a>(flags: &mut BTreeMap<&'a str, &'a str>) -> Result<Action, CliError> {

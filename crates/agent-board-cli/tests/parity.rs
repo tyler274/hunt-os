@@ -959,6 +959,142 @@ fn overview_html_prints_narrator_page_and_does_not_write() {
     assert_ne!(before, after);
 }
 
+#[test]
+fn overview_set_plan_falls_back_until_cleared_and_does_not_write_on_view() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("board.db");
+    let db_arg = db.to_str().unwrap();
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db_arg,
+            "--agent",
+            "lead",
+            "--harness",
+            "shell",
+            "--role",
+            "peer",
+        ],
+        0,
+    );
+    let plan = r#"{"goal":{"title":"Fix split pane layouts","line":"Audit, fix, then verify."},"tasks":{"auditor":"Audit split panes"},"threads":[{"id":"t-split","title":"Split pane cards","goal":"Panes share one card.","tasks":["auditor"]}]}"#;
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-plan",
+            "--agent",
+            "lead",
+            "--plan",
+            plan,
+        ],
+        0,
+    );
+    let shown = expect(dir, &["overview", "--board-db", db_arg, "--op", "show"], 0);
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(
+        shown["overview"]["plan"]["goal"]["title"],
+        "Fix split pane layouts"
+    );
+    assert_eq!(
+        shown["overview"]["plan"]["threads"][0]["tasks"][0],
+        "auditor"
+    );
+    let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(view["headline"], "Audit, fix, then verify.");
+    let before = expect(dir, &["export", "--board-db", db_arg], 0);
+    let again = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let after = expect(dir, &["export", "--board-db", db_arg], 0);
+    assert_eq!(before, after);
+    assert!(again.contains("Audit, fix, then verify."));
+
+    let plan_path = db_dir.path().join("plan.json");
+    fs::write(&plan_path, plan).unwrap();
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-plan",
+            "--agent",
+            "lead",
+            "--plan-file",
+            plan_path.to_str().unwrap(),
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-goal",
+            "--agent",
+            "lead",
+            "--goal",
+            "ship the note",
+        ],
+        0,
+    );
+    let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
+    let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(view["headline"], "ship the note");
+
+    let (status, _, stderr) = run(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-plan",
+            "--agent",
+            "lead",
+            "--plan",
+            r#"{"goal":{"title":""}}"#,
+        ],
+    );
+    assert_ne!(status, 0, "{stderr}");
+    let shown = expect(dir, &["overview", "--board-db", db_arg, "--op", "show"], 0);
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(
+        shown["overview"]["plan"]["goal"]["title"],
+        "Fix split pane layouts"
+    );
+
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "set-plan",
+            "--agent",
+            "lead",
+            "--clear",
+            "true",
+        ],
+        0,
+    );
+    let shown = expect(dir, &["overview", "--board-db", db_arg, "--op", "show"], 0);
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert!(shown["overview"].get("plan").is_none());
+    assert_eq!(shown["overview"]["goal"], "ship the note");
+}
+
 fn swarm_board(dir: &Path) -> (tempfile::TempDir, String) {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("board.db");

@@ -3,17 +3,18 @@
 //! The HTML snapshot is a pure render of that subset and does not read the board.
 
 use crate::{
-    AgentId, BoardClaim, GroupStatus, NarratorAttention, NarratorAttentionKind, NarratorPhase,
-    NarratorRef, NarratorSeverity, NarratorView, NarratorWorkstream, NarratorWorkstreamState,
-    Overview, OverviewGroup, Seq, Task, TaskStatus,
+    AgentId, BoardClaim, CoordinatorPlan, GroupStatus, NarratorAttention, NarratorAttentionKind,
+    NarratorPhase, NarratorRef, NarratorSeverity, NarratorView, NarratorWorkstream,
+    NarratorWorkstreamState, Overview, OverviewGroup, Seq, Task, TaskStatus,
 };
 
 /// Groups by ascending position, then id. Artifacts stay in the order given,
-/// which the store fills oldest-first.
+/// which the store fills oldest-first. The coordinator plan is carried as stored.
 pub fn assemble(
     goal: Option<String>,
     mut groups: Vec<OverviewGroup>,
     artifacts: Vec<crate::Artifact>,
+    plan: Option<CoordinatorPlan>,
 ) -> Overview {
     groups.sort_by(|left, right| {
         left.position
@@ -24,6 +25,7 @@ pub fn assemble(
         goal,
         groups,
         artifacts,
+        plan,
     }
 }
 
@@ -40,7 +42,14 @@ pub fn project_narrator_view(
         .goal
         .as_deref()
         .map(str::trim)
-        .filter(|goal| !goal.is_empty());
+        .filter(|goal| !goal.is_empty())
+        .or_else(|| {
+            overview
+                .plan
+                .as_ref()
+                .map(|plan| plan.goal.line.trim())
+                .filter(|line| !line.is_empty())
+        });
     let Some(goal) = goal else {
         return NarratorView {
             version: 1,

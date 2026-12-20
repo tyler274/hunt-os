@@ -12,9 +12,9 @@ use crate::{
     default_channel_visible, post_channel, read_channel, report as stall_report,
     sees_every_channel, AgentId, AgentState, Artifact, ArtifactKind, BoardAgent, BoardClaim,
     BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, ChannelInfo, ChannelOp,
-    ChannelSight, GroupId, GroupStatus, MemberAuthority, MessageKind, Overview, OverviewGroup,
-    ResourceKey, Seq, StallInput, Task, TaskEdge, TaskId, TaskPriority, TaskStatus, Topic,
-    UnackedMention, WorkspaceMode, ALL_CHANNELS, BRIEF_TOPIC, MAIN_CHANNEL,
+    ChannelSight, CoordinatorPlan, GroupId, GroupStatus, MemberAuthority, MessageKind, Overview,
+    OverviewGroup, ResourceKey, Seq, StallInput, Task, TaskEdge, TaskId, TaskPriority, TaskStatus,
+    Topic, UnackedMention, WorkspaceMode, ALL_CHANNELS, BRIEF_TOPIC, MAIN_CHANNEL,
 };
 use sea_orm::{
     sea_query::{Expr, OnConflict},
@@ -53,6 +53,7 @@ use entities::{
 
 const TITLE_KEY: &str = "title";
 const GOAL_KEY: &str = "goal";
+const PLAN_KEY: &str = "plan";
 
 /// Reads applied migration versions from `seaql_migrations` without creating the table.
 async fn applied_migrations<'c, C>(conn: &'c C) -> Result<Vec<String>, StoreError>
@@ -510,6 +511,7 @@ async fn dispatch(
         | BoardCommand::UpsertTask { agent, .. }
         | BoardCommand::SetTaskStatus { agent, .. }
         | BoardCommand::SetGoal { agent, .. }
+        | BoardCommand::SetPlan { agent, .. }
         | BoardCommand::UpsertGroup { agent, .. }
         | BoardCommand::AddArtifact { agent, .. }
         | BoardCommand::Channel { agent, .. } => agent,
@@ -725,6 +727,30 @@ async fn dispatch(
                 }
                 None => {
                     meta::Entity::delete_by_id(GOAL_KEY).exec(tx).await?;
+                }
+            }
+            BoardReply::Overview {
+                overview: load_overview(tx).await?,
+            }
+        }
+        BoardCommand::SetPlan { plan, .. } => {
+            match plan {
+                Some(plan) => {
+                    let value = serde_json::to_string(&plan)?;
+                    meta::Entity::insert(meta::ActiveModel {
+                        key: Set(PLAN_KEY.to_owned()),
+                        value: Set(value),
+                    })
+                    .on_conflict(
+                        OnConflict::column(meta::Column::Key)
+                            .update_column(meta::Column::Value)
+                            .to_owned(),
+                    )
+                    .exec(tx)
+                    .await?;
+                }
+                None => {
+                    meta::Entity::delete_by_id(PLAN_KEY).exec(tx).await?;
                 }
             }
             BoardReply::Overview {
@@ -1816,7 +1842,12 @@ async fn load_overview(tx: &DatabaseTransaction) -> Result<Overview, StoreError>
             })
         })
         .collect::<Result<Vec<_>, BoardError>>()?;
-    Ok(assemble_overview(goal, groups, artifacts))
+    let plan = meta::Entity::find_by_id(PLAN_KEY)
+        .one(tx)
+        .await?
+        .map(|row| serde_json::from_str::<CoordinatorPlan>(&row.value))
+        .transpose()?;
+    Ok(assemble_overview(goal, groups, artifacts, plan))
 }
 
 async fn check_stall(

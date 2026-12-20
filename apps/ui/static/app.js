@@ -7336,14 +7336,42 @@
     }
     el.replaceChildren();
     const overview = doc.overview || {};
+    const plan = overview.plan && typeof overview.plan === 'object' ? overview.plan : null;
+    const planGoal = plan && plan.goal && typeof plan.goal === 'object' ? plan.goal : null;
     const goal = createEl('article', 'vault-item');
     goal.appendChild(createEl('strong', '', 'Goal'));
-    goal.appendChild(createEl('p', '', overview.goal || 'No goal set.'));
+    if (overview.goal) {
+      goal.appendChild(createEl('p', '', overview.goal));
+    } else if (planGoal && planGoal.title) {
+      const line = planGoal.line ? ` — ${planGoal.line}` : '';
+      goal.appendChild(createEl('p', '', `${planGoal.title}${line}`));
+    } else {
+      goal.appendChild(createEl('p', '', 'No goal set.'));
+    }
     el.appendChild(goal);
 
     const groups = Array.isArray(overview.groups) ? overview.groups : [];
-    if (!groups.length) {
+    const planThreads = !groups.length && plan && Array.isArray(plan.threads) ? plan.threads : [];
+    const planTasks = plan && plan.tasks && typeof plan.tasks === 'object' ? plan.tasks : {};
+    if (!groups.length && !planThreads.length) {
       el.appendChild(createEl('div', 'vault-item', 'No work groups yet.'));
+    }
+    for (const thread of planThreads) {
+      if (!thread || !thread.title || !Array.isArray(thread.tasks)) continue;
+      const card = createEl('article', 'vault-item');
+      const head = createEl('div', 'vault-item-head');
+      head.appendChild(createEl('span', '', thread.title));
+      head.appendChild(createEl('span', 'chip', 'plan'));
+      card.appendChild(head);
+      if (thread.goal) card.appendChild(createEl('p', 'card-desc', thread.goal));
+      const meta = createEl('div', 'role-meta');
+      for (const name of thread.tasks) {
+        if (typeof name !== 'string' || !name) continue;
+        const summary = typeof planTasks[name] === 'string' ? planTasks[name] : '';
+        meta.appendChild(createEl('span', 'chip', summary ? `${name}: ${summary}` : name));
+      }
+      card.appendChild(meta);
+      el.appendChild(card);
     }
     for (const group of groups) {
       const card = createEl('article', 'vault-item');

@@ -361,6 +361,33 @@ fn stdio_roundtrip_covers_all_nineteen_tools_and_rejects_bad_schemas() {
     assert_eq!(goal["overview"]["goal"], "Ship the MCP server");
     let shown = server.call("board_overview", json!({"op": "show"}));
     assert_eq!(shown["overview"]["goal"], "Ship the MCP server");
+    let plan = server.call(
+        "board_overview",
+        json!({
+            "op": "set_plan",
+            "agent": "a",
+            "plan": {
+                "goal": {"title": "Fix split pane layouts", "line": "Audit, fix, then verify."},
+                "tasks": {"auditor": "Audit split panes"},
+                "threads": [{"id": "t-split", "title": "Split pane cards", "tasks": ["auditor"]}]
+            }
+        }),
+    );
+    assert_eq!(
+        plan["overview"]["plan"]["goal"]["line"],
+        "Audit, fix, then verify."
+    );
+    let shown = server.call("board_overview", json!({"op": "show"}));
+    assert_eq!(shown["overview"]["goal"], "Ship the MCP server");
+    assert_eq!(
+        shown["overview"]["plan"]["threads"][0]["title"],
+        "Split pane cards"
+    );
+    let cleared = server.call(
+        "board_overview",
+        json!({"op": "set_plan", "agent": "a", "plan": null}),
+    );
+    assert!(cleared["overview"].get("plan").is_none());
 
     let monitor = server.call(
         "board_monitor",
