@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 
 use crate::store::BoardStore;
 use crate::{
-    AgentId, AgentState, ArtifactKind, BoardCommand, BoardError, BoardReply, ChannelOp, GroupId,
-    GroupStatus, MemberAuthority, MessageKind, ResourceKey, Seq, StoreError, TaskId, TaskPriority,
-    TaskStatus, Topic, WorkspaceMode,
+    AgentId, AgentState, ArtifactKind, BoardCommand, BoardError, BoardReply, ChannelOp,
+    CoordinatorPlan, GroupId, GroupStatus, MemberAuthority, MessageKind, ResourceKey, Seq,
+    StoreError, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 
 const POLL_FLOOR: Duration = Duration::from_millis(50);
@@ -30,6 +30,8 @@ pub struct BoardTool {
 pub enum ToolError {
     #[error("invalid board arguments; check the tool input schema")]
     InvalidArguments,
+    #[error("invalid coordinator plan")]
+    InvalidPlan(#[source] serde_json::Error),
     #[error("{0}")]
     Board(#[from] BoardError),
     #[error("board database operation failed")]
@@ -211,15 +213,16 @@ pub fn tools() -> [BoardTool; 19] {
         ),
         tool(
             "board_overview",
-            "Set the swarm goal, upsert a group, add an artifact, or show the overview.",
+            "Set the swarm goal, store the coordinator plan, upsert a group, add an artifact, or show the overview.",
             &["op"],
             json!({
                 "op": {
                     "type": "string",
-                    "enum": ["set_goal", "upsert_group", "add_artifact", "show"]
+                    "enum": ["set_goal", "set_plan", "upsert_group", "add_artifact", "show"]
                 },
                 "agent": agent.clone(),
                 "goal": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 1024}, {"type": "null"}]},
+                "plan": {"anyOf": [{"type": "object"}, {"type": "null"}]},
                 "id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "title": {"type": "string", "minLength": 1, "maxLength": 256},
                 "position": {"type": "integer", "minimum": 0, "maximum": 10000},
@@ -599,6 +602,16 @@ fn overview(fields: &serde_json::Map<String, Value>) -> Result<BoardCommand, Too
         "set_goal" => Ok(BoardCommand::SetGoal {
             agent: required(fields, "agent", agent_id)?,
             goal: optional_text(fields, "goal", 1024)?,
+        }),
+        "set_plan" => Ok(BoardCommand::SetPlan {
+            agent: required(fields, "agent", agent_id)?,
+            plan: match fields.get("plan") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    serde_json::from_value::<CoordinatorPlan>(value.clone())
+                        .map_err(ToolError::InvalidPlan)?,
+                ),
+            },
         }),
         "upsert_group" => Ok(BoardCommand::UpsertGroup {
             agent: required(fields, "agent", agent_id)?,

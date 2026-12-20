@@ -616,13 +616,46 @@ pub struct Artifact {
     pub created_at: i64,
 }
 
-/// Swarm overview: the goal, ordered groups, and the artifact timeline.
+/// Goal written by the coordinator in `plan.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinatorPlanGoal {
+    pub title: String,
+    #[serde(default)]
+    pub line: String,
+}
+
+/// One parallel thread from the coordinator `plan.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinatorPlanThread {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+}
+
+/// Coordinator `plan.json`. Overview uses it only when a narrator view is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinatorPlan {
+    pub goal: CoordinatorPlanGoal,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tasks: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<CoordinatorPlanThread>,
+}
+
+/// Swarm overview: the goal, ordered groups, the artifact timeline, and the coordinator plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     pub groups: Vec<OverviewGroup>,
     pub artifacts: Vec<Artifact>,
+    /// Coordinator plan. Absent when none has been stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<CoordinatorPlan>,
 }
 
 /// Narrator `view.json` subset projected from the overview export.
@@ -926,6 +959,11 @@ pub enum BoardCommand {
         agent: AgentId,
         goal: Option<String>,
     },
+    /// Store or clear the coordinator `plan.json`. Overview falls back to it when the narrator view is absent.
+    SetPlan {
+        agent: AgentId,
+        plan: Option<CoordinatorPlan>,
+    },
     /// Insert or replace one overview group. `position` orders the pane.
     UpsertGroup {
         agent: AgentId,
@@ -995,14 +1033,50 @@ pub struct BoardEdge {
     pub last_seq: Seq,
 }
 
+fn validate_plan(plan: &CoordinatorPlan) -> Result<(), BoardError> {
+    text("title", &plan.goal.title, 256)?;
+    if plan.goal.line.len() > 512 {
+        return Err(BoardError::Invalid("line"));
+    }
+    if plan.tasks.len() > 64 {
+        return Err(BoardError::Invalid("tasks"));
+    }
+    for (name, description) in &plan.tasks {
+        text("task", name, 64)?;
+        if description.len() > 512 {
+            return Err(BoardError::Invalid("task"));
+        }
+    }
+    if plan.threads.len() > 16 {
+        return Err(BoardError::Invalid("threads"));
+    }
+    for thread in &plan.threads {
+        if thread.id.len() > 64 {
+            return Err(BoardError::Invalid("id"));
+        }
+        text("title", &thread.title, 128)?;
+        if thread.goal.len() > 256 {
+            return Err(BoardError::Invalid("goal"));
+        }
+        if thread.tasks.is_empty() || thread.tasks.len() > 16 {
+            return Err(BoardError::Invalid("tasks"));
+        }
+        for name in &thread.tasks {
+            text("task", name, 64)?;
+        }
+    }
+    Ok(())
+}
+
+fn text(field: &'static str, value: &str, max: usize) -> Result<(), BoardError> {
+    if value.trim().is_empty() || value.len() > max {
+        return Err(BoardError::Invalid(field));
+    }
+    Ok(())
+}
+
 impl BoardCommand {
     pub fn validate(&self) -> Result<(), BoardError> {
-        fn text(field: &'static str, value: &str, max: usize) -> Result<(), BoardError> {
-            if value.trim().is_empty() || value.len() > max {
-                return Err(BoardError::Invalid(field));
-            }
-            Ok(())
-        }
         match self {
             Self::Join {
                 agent,
@@ -1137,6 +1211,11 @@ impl BoardCommand {
             Self::SetGoal { goal, .. } => {
                 if let Some(goal) = goal {
                     text("goal", goal, 1024)?;
+                }
+            }
+            Self::SetPlan { plan, .. } => {
+                if let Some(plan) = plan {
+                    validate_plan(plan)?;
                 }
             }
             Self::UpsertGroup {

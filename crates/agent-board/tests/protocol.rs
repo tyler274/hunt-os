@@ -3,9 +3,10 @@
 use agent_board::{
     channel_mention_calls, channel_mentions, channel_name_grammar, default_channel_visible,
     format_iso8601_utc, project_narrator_view, render_narrator_html, sees_every_channel, AgentId,
-    BoardClaim, BoardCommand, BoardError, ChannelName, ChannelSight, GroupId, GroupStatus,
-    NarratorAttentionKind, NarratorWorkstreamState, Overview, OverviewGroup, ResourceKey, Seq,
-    Task, TaskId, TaskPriority, TaskStatus, Topic,
+    BoardClaim, BoardCommand, BoardError, ChannelName, ChannelSight, CoordinatorPlan,
+    CoordinatorPlanGoal, CoordinatorPlanThread, GroupId, GroupStatus, NarratorAttentionKind,
+    NarratorWorkstreamState, Overview, OverviewGroup, ResourceKey, Seq, Task, TaskId, TaskPriority,
+    TaskStatus, Topic,
 };
 use serde_json::{json, Value};
 
@@ -300,6 +301,7 @@ fn narrator_view_covers_goal_phase_owned_work_and_ranked_attention() {
             group("ship", "Ship", 3, GroupStatus::Done, Some("beta"), "landed"),
         ],
         artifacts: Vec::new(),
+        plan: None,
     };
     let tasks = vec![
         owned_task("broken", "Broken parse", Some("alpha"), TaskStatus::Failed),
@@ -390,6 +392,7 @@ fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
             "parsing",
         )],
         artifacts: Vec::new(),
+        plan: None,
     };
     let tasks = vec![owned_task(
         "broken",
@@ -416,6 +419,7 @@ fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
             group("two", "Two", 2, GroupStatus::Blocked, Some("beta"), ""),
         ],
         artifacts: Vec::new(),
+        plan: None,
     };
     let view = project_narrator_view(&blocked, &[], &[], None, 0);
     let phase = view.phase.expect("phase");
@@ -430,6 +434,7 @@ fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
             group("two", "Two", 2, GroupStatus::Done, Some("beta"), ""),
         ],
         artifacts: Vec::new(),
+        plan: None,
     };
     let view = project_narrator_view(&done, &[], &[], None, 0);
     let phase = view.phase.expect("phase");
@@ -464,6 +469,7 @@ fn narrator_html_is_a_data_driven_single_column_snapshot() {
             "parsing",
         )],
         artifacts: Vec::new(),
+        plan: None,
     };
     let tasks = vec![owned_task(
         "broken",
@@ -522,6 +528,7 @@ fn narrator_html_escapes_embedded_json_and_stays_under_the_size_cap() {
             "parsing",
         )],
         artifacts: Vec::new(),
+        plan: None,
     };
     let view = project_narrator_view(&overview, &[], &[], None, 0);
     let html = render_narrator_html(&view);
@@ -537,6 +544,7 @@ fn narrator_html_without_a_goal_is_valid_and_under_the_size_cap() {
         goal: None,
         groups: Vec::new(),
         artifacts: Vec::new(),
+        plan: None,
     };
     let view = project_narrator_view(&overview, &[], &[], None, 0);
     let html = render_narrator_html(&view);
@@ -544,4 +552,102 @@ fn narrator_html_without_a_goal_is_valid_and_under_the_size_cap() {
     assert!(html.contains("No goal set."));
     assert!(!static_markup(&html).contains("No goal set."));
     assert!(html.contains("narrator.onData"));
+}
+
+fn sample_plan() -> CoordinatorPlan {
+    let mut tasks = std::collections::BTreeMap::new();
+    tasks.insert("auditor".into(), "Audit split panes".into());
+    CoordinatorPlan {
+        goal: CoordinatorPlanGoal {
+            title: "Fix split pane layouts".into(),
+            line: "Audit, fix, then verify.".into(),
+        },
+        tasks,
+        threads: vec![CoordinatorPlanThread {
+            id: "t-split".into(),
+            title: "Split pane cards".into(),
+            goal: "Panes share one card.".into(),
+            tasks: vec!["auditor".into()],
+        }],
+    }
+}
+
+#[test]
+fn narrator_headline_falls_back_to_the_plan_goal_line() {
+    let overview = Overview {
+        goal: None,
+        groups: Vec::new(),
+        artifacts: Vec::new(),
+        plan: Some(sample_plan()),
+    };
+    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    assert_eq!(view.headline, "Audit, fix, then verify.");
+    let json = serde_json::to_value(&overview).unwrap();
+    assert_eq!(json["plan"]["goal"]["title"], "Fix split pane layouts");
+    assert_eq!(json["plan"]["threads"][0]["tasks"][0], "auditor");
+
+    let with_goal = Overview {
+        goal: Some("ship the parser".into()),
+        groups: Vec::new(),
+        artifacts: Vec::new(),
+        plan: Some(sample_plan()),
+    };
+    let view = project_narrator_view(&with_goal, &[], &[], None, 0);
+    assert_eq!(view.headline, "ship the parser");
+}
+
+#[test]
+fn coordinator_plan_rejects_empty_title_oversized_fields_and_missing_thread_tasks() {
+    validate(json!({
+        "action": "set_plan",
+        "agent": "lead",
+        "plan": {
+            "goal": {"title": "Fix split pane layouts", "line": "Audit, fix, then verify."},
+            "tasks": {"auditor": "Audit split panes"},
+            "threads": [{"id": "t-split", "title": "Split pane cards", "tasks": ["auditor"]}]
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        validate(json!({
+            "action": "set_plan",
+            "agent": "lead",
+            "plan": {"goal": {"title": "   "}, "threads": []}
+        })),
+        Err(BoardError::Invalid("title"))
+    );
+    assert_eq!(
+        validate(json!({
+            "action": "set_plan",
+            "agent": "lead",
+            "plan": {
+                "goal": {"title": "Fix split pane layouts", "line": "x".repeat(513)},
+                "threads": []
+            }
+        })),
+        Err(BoardError::Invalid("line"))
+    );
+    assert_eq!(
+        validate(json!({
+            "action": "set_plan",
+            "agent": "lead",
+            "plan": {
+                "goal": {"title": "Fix split pane layouts"},
+                "threads": [{"title": "Split pane cards"}]
+            }
+        })),
+        Err(BoardError::Invalid("tasks"))
+    );
+    assert_eq!(
+        validate(json!({
+            "action": "set_plan",
+            "agent": "lead",
+            "plan": {
+                "goal": {"title": "Fix split pane layouts"},
+                "threads": [{"title": "", "tasks": ["auditor"]}]
+            }
+        })),
+        Err(BoardError::Invalid("title"))
+    );
 }

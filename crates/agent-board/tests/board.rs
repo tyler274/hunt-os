@@ -4,9 +4,10 @@ use std::path::PathBuf;
 
 use agent_board::{
     project_narrator_view, render_narrator_html, AgentId, AgentState, ArtifactKind, BoardAgent,
-    BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, ChannelOp, GroupId,
-    GroupStatus, MessageKind, NarratorAttentionKind, NarratorWorkstreamState, ResourceKey, Seq,
-    StallKind, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
+    BoardClaim, BoardCommand, BoardEdge, BoardError, BoardMessage, BoardReply, ChannelOp,
+    CoordinatorPlan, CoordinatorPlanGoal, CoordinatorPlanThread, GroupId, GroupStatus, MessageKind,
+    NarratorAttentionKind, NarratorWorkstreamState, ResourceKey, Seq, StallKind, TaskId,
+    TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 use agent_board::{BoardStore, StoreError};
 
@@ -1211,6 +1212,132 @@ fn overview_keeps_goal_ordered_groups_and_artifact_timeline() {
     assert_eq!(overview.artifacts.len(), 1);
     assert_eq!(overview.artifacts[0].kind, ArtifactKind::Screenshot);
     assert_eq!(overview.artifacts[0].created_at, 4);
+    assert!(overview.plan.is_none());
+}
+
+fn sample_plan() -> CoordinatorPlan {
+    let mut tasks = std::collections::BTreeMap::new();
+    tasks.insert("auditor".into(), "Audit split panes".into());
+    CoordinatorPlan {
+        goal: CoordinatorPlanGoal {
+            title: "Fix split pane layouts".into(),
+            line: "Audit, fix, then verify.".into(),
+        },
+        tasks,
+        threads: vec![CoordinatorPlanThread {
+            id: "t-split".into(),
+            title: "Split pane cards".into(),
+            goal: "Panes share one card.".into(),
+            tasks: vec!["auditor".into()],
+        }],
+    }
+}
+
+#[test]
+fn overview_falls_back_to_the_coordinator_plan_until_board_facts_win() {
+    let dir = BoardDir::new();
+    let store = dir.open();
+    join(&store, "alpha");
+    let plan = sample_plan();
+    let BoardReply::Overview { overview } = store
+        .apply(
+            BoardCommand::SetPlan {
+                agent: id("alpha"),
+                plan: Some(plan.clone()),
+            },
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("expected overview")
+    };
+    assert!(overview.goal.is_none());
+    assert_eq!(overview.plan.as_ref(), Some(&plan));
+    let view = project_narrator_view(&overview, &[], &[], None, 1);
+    assert_eq!(view.headline, "Audit, fix, then verify.");
+
+    store
+        .apply(
+            BoardCommand::SetGoal {
+                agent: id("alpha"),
+                goal: Some("ship the parser".into()),
+            },
+            2,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::UpsertGroup {
+                agent: id("alpha"),
+                id: group("parse"),
+                title: "Parse".into(),
+                position: 1,
+                status: GroupStatus::Active,
+                owner: Some(id("alpha")),
+                summary: "parsing".into(),
+            },
+            3,
+        )
+        .unwrap();
+    let BoardReply::Overview { overview } = store.apply(BoardCommand::Overview, 4).unwrap() else {
+        panic!("expected overview")
+    };
+    assert_eq!(overview.goal.as_deref(), Some("ship the parser"));
+    assert_eq!(overview.groups[0].id.as_str(), "parse");
+    assert_eq!(overview.plan.as_ref(), Some(&plan));
+    let view = project_narrator_view(&overview, &[], &[], None, 4);
+    assert_eq!(view.headline, "ship the parser; phase: Parse");
+
+    let err = store
+        .apply(
+            BoardCommand::SetPlan {
+                agent: id("alpha"),
+                plan: Some(CoordinatorPlan {
+                    goal: CoordinatorPlanGoal {
+                        title: String::new(),
+                        line: String::new(),
+                    },
+                    tasks: Default::default(),
+                    threads: Vec::new(),
+                }),
+            },
+            5,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Board(BoardError::Invalid("title"))
+    ));
+    let BoardReply::Overview { overview } = store.apply(BoardCommand::Overview, 6).unwrap() else {
+        panic!("expected overview")
+    };
+    assert_eq!(overview.plan.as_ref(), Some(&plan));
+
+    store
+        .apply(
+            BoardCommand::SetPlan {
+                agent: id("alpha"),
+                plan: None,
+            },
+            7,
+        )
+        .unwrap();
+    store
+        .apply(
+            BoardCommand::SetGoal {
+                agent: id("alpha"),
+                goal: None,
+            },
+            8,
+        )
+        .unwrap();
+    let BoardReply::Overview { overview } = store.apply(BoardCommand::Overview, 9).unwrap() else {
+        panic!("expected overview")
+    };
+    assert!(overview.plan.is_none());
+    assert!(overview.goal.is_none());
+    let view = project_narrator_view(&overview, &[], &[], None, 9);
+    assert_eq!(view.headline, "No goal set.");
 }
 
 #[test]
