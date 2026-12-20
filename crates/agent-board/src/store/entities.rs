@@ -42,6 +42,7 @@ pub(super) mod message {
         #[sea_orm(primary_key)]
         pub seq: i64,
         pub sender: String,
+        pub sender_role: Option<String>,
         pub topic: String,
         pub recipient: Option<String>,
         pub kind_json: String,

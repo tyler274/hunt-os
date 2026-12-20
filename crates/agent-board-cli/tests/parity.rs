@@ -989,6 +989,42 @@ fn narrator_snapshot(dir: &Path, db: &str) -> serde_json::Value {
 }
 
 #[test]
+fn narrator_feedback_tracks_the_role_when_posted() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let path = dir.join("board.db");
+    let db = path.to_str().unwrap();
+    let join = |role| join_member(dir, db, "audit", role, "active");
+    let post = |body| {
+        expect(
+            dir,
+            &[
+                "post",
+                "--board-db",
+                db,
+                "--from",
+                "audit",
+                "--topic",
+                "work",
+                "--body",
+                body,
+            ],
+            0,
+        );
+    };
+    join("worker");
+    post("@narrator user feedback: worker copy");
+    join("coordinator");
+    assert!(narrator_snapshot(dir, db).get("feedback_ack").is_none());
+    post("@narrator user feedback: accepted");
+    join("worker");
+    post("@narrator user feedback: ignored");
+    let view = narrator_snapshot(dir, db);
+    assert_eq!(view["feedback_ack"]["text"], "accepted");
+    assert_eq!(view["feedback_ack"]["through_seq"], 2);
+}
+
+#[test]
 fn overview_set_plan_falls_back_until_cleared_and_does_not_write_on_view() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();

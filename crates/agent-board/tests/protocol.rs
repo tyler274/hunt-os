@@ -387,17 +387,35 @@ fn narrator_view_covers_goal_phase_owned_work_and_ranked_attention() {
 }
 
 #[test]
-fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
+fn narrator_cites_punctuation_only_ids_without_collisions() {
+    let mut overview = Overview {
+        goal: Some("ship".into()),
+        groups: vec![
+            group("___", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("...", "Two", 2, GroupStatus::Done, Some("beta"), ""),
+        ],
+        artifacts: Vec::new(),
+        plan: None,
+    };
+    let project = |overview: &Overview| {
+        project_narrator_view(overview, &[], &[], &[], &[], None, 0).milestones
+    };
+    let items = project(&overview);
+    assert_eq!(items.len(), 2);
+    assert_ne!(items[0].id, items[1].id);
+    assert_eq!(items[0].refs[0].member.as_ref().unwrap().as_str(), "alpha");
+    overview.groups.reverse();
+    assert_eq!(items[0].id, project(&overview)[1].id);
+}
+
+#[test]
+fn narrator_without_a_goal_still_cites_completed_and_at_risk_work() {
     let overview = Overview {
         goal: None,
-        groups: vec![group(
-            "parse",
-            "Parse",
-            1,
-            GroupStatus::Active,
-            Some("alpha"),
-            "parsing",
-        )],
+        groups: vec![
+            group("one", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("two", "Two", 2, GroupStatus::Blocked, Some("beta"), ""),
+        ],
         artifacts: Vec::new(),
         plan: None,
     };
@@ -412,8 +430,13 @@ fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
     assert!(view.phase.is_none());
     assert!(view.attention.is_empty());
     assert!(view.workstreams.is_empty());
-    assert!(view.milestones.is_empty());
-    assert!(view.risks.is_empty());
+    assert_eq!(view.milestones[0].id, "m-group-one");
+    assert_eq!(view.risks[0].id, "r-task-broken");
+    assert_eq!(view.risks[1].id, "r-group-two");
+    assert_eq!(
+        view.risks[1].refs[0].member.as_ref().unwrap().as_str(),
+        "beta"
+    );
     assert!(view.threads.is_empty());
     assert!(view.now.is_empty());
     assert!(view.feedback_ack.is_none());
@@ -695,6 +718,7 @@ fn board_post(seq: i64, from: &str, body: &str) -> BoardMessage {
     BoardMessage {
         seq: Seq::try_from(seq).unwrap(),
         from: AgentId::parse(from).unwrap(),
+        sender_role: Some("worker".into()),
         topic: Topic::parse("work").unwrap(),
         to: None,
         kind: MessageKind::Note,
@@ -773,12 +797,23 @@ fn narrator_view_exports_milestones_risks_threads_short_now_and_feedback() {
     ];
     let messages = vec![
         board_post(1, "alpha", "@narrator user feedback: worker copy"),
-        board_post(
-            2,
-            "coordinator",
-            "@narrator user feedback: Switched to a kanban",
-        ),
-        board_post(3, "alpha", "@narrator user feedback: later worker copy"),
+        BoardMessage {
+            sender_role: Some("coordinator".into()),
+            ..board_post(
+                2,
+                "coordinator",
+                "@narrator user feedback: Switched to a kanban",
+            )
+        },
+        BoardMessage {
+            sender_role: None,
+            ..board_post(
+                3,
+                "coordinator",
+                "@narrator user feedback: unknown provenance",
+            )
+        },
+        board_post(4, "alpha", "@narrator user feedback: later worker copy"),
     ];
     let view = project_narrator_view(
         &overview,

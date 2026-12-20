@@ -44,7 +44,9 @@ pub fn project_narrator_view(
     updated_at_secs: i64,
 ) -> NarratorView {
     let now = roster_now(agents, tasks);
-    let feedback_ack = feedback_ack(agents, messages);
+    let feedback_ack = feedback_ack(messages);
+    let milestones = milestones(tasks, &overview.groups);
+    let risks = risks(tasks, &overview.groups, stale_claims);
     let goal = overview
         .goal
         .as_deref()
@@ -69,8 +71,8 @@ pub fn project_narrator_view(
             phase: None,
             attention: Vec::new(),
             workstreams: Vec::new(),
-            milestones: Vec::new(),
-            risks: Vec::new(),
+            milestones,
+            risks,
             threads: Vec::new(),
             now,
             feedback_ack,
@@ -93,8 +95,8 @@ pub fn project_narrator_view(
         phase,
         attention,
         workstreams,
-        milestones: milestones(tasks, &overview.groups),
-        risks: risks(tasks, &overview.groups, stale_claims),
+        milestones,
+        risks,
         threads,
         now,
         feedback_ack,
@@ -1014,9 +1016,9 @@ fn member_now(agent: &BoardAgent, tasks: &[Task]) -> String {
     }
 }
 
-fn feedback_ack(agents: &[BoardAgent], messages: &[BoardMessage]) -> Option<NarratorFeedbackAck> {
+fn feedback_ack(messages: &[BoardMessage]) -> Option<NarratorFeedbackAck> {
     messages.iter().rev().find_map(|message| {
-        if !is_coordinator_post(agents, &message.from) {
+        if message.sender_role.as_deref() != Some("coordinator") {
             return None;
         }
         let body = &message.body;
@@ -1034,13 +1036,6 @@ fn feedback_ack(agents: &[BoardAgent], messages: &[BoardMessage]) -> Option<Narr
             text: ack,
         })
     })
-}
-
-fn is_coordinator_post(agents: &[BoardAgent], from: &AgentId) -> bool {
-    from.is_coordinator()
-        || agents
-            .iter()
-            .any(|agent| agent.agent == *from && agent.role == "coordinator")
 }
 
 fn short_copy(title: &str, line: &str) -> NarratorShort {
@@ -1109,8 +1104,12 @@ fn stable_id(prefix: &str, raw: &str, used: &mut Vec<String>) -> Option<String> 
     while slug.ends_with('-') {
         slug.pop();
     }
-    if slug.is_empty() {
-        return None;
+    if slug.is_empty() && !raw.is_empty() {
+        // FNV-1a keeps punctuation-only IDs stable when group order changes.
+        let hash = raw.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        slug = format!("id-{hash:016x}");
     }
     let budget = 40usize.saturating_sub(prefix.len());
     if slug.len() > budget {

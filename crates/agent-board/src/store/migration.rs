@@ -21,6 +21,7 @@ impl MigratorTrait for Migrator {
             Box::new(BoardAgentLastReadSeq),
             Box::new(TaskDag),
             Box::new(BoardChannels),
+            Box::new(MessageSenderRole),
         ]
     }
 }
@@ -507,6 +508,43 @@ impl MigrationTrait for BoardChannels {
     }
 }
 
+#[derive(Debug)]
+struct MessageSenderRole;
+
+impl MigrationName for MessageSenderRole {
+    fn name(&self) -> &str {
+        "m20261220_000008_board_message_sender_role"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for MessageSenderRole {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if !manager.has_column("board_message", "sender_role").await? {
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(message::Entity)
+                        .add_column(ColumnDef::new(message::Column::SenderRole).string().null())
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(message::Entity)
+                    .drop_column(message::Column::SenderRole)
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,9 +558,7 @@ mod tests {
         rt.run(async {
             let db = Database::connect("sqlite::memory:").await.unwrap();
             Migrator::up(&db, None).await.unwrap();
-            // Roll back the task DAG, last-read column, and swarm-parity columns
-            // so the next step is the one that adds agent state.
-            Migrator::down(&db, Some(5)).await.unwrap();
+            Migrator::down(&db, Some(6)).await.unwrap();
             let manager = SchemaManager::new(&db);
             assert!(!manager.has_column("board_agent", "state").await.unwrap());
             // An unset column is omitted from the INSERT, matching the old schema.
@@ -606,6 +642,7 @@ mod tests {
         rt.run(async {
             let db = Database::connect("sqlite::memory:").await.unwrap();
             Migrator::up(&db, None).await.unwrap();
+            Migrator::down(&db, Some(1)).await.unwrap();
             db.execute_unprepared("DROP INDEX IF EXISTS idx_board_message_channel_seq")
                 .await
                 .unwrap();
@@ -634,6 +671,7 @@ mod tests {
             assert!(manager.has_column("board_message", "channel").await.unwrap());
             let row = message::Entity::find().one(&db).await.unwrap().unwrap();
             assert_eq!(row.channel, "main");
+            assert_eq!(row.sender_role, None);
             assert_eq!(row.body, "old post");
         });
     }

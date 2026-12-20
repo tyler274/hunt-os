@@ -1430,6 +1430,9 @@ pub struct BoardClaim {
 pub struct BoardMessage {
     pub seq: Seq,
     pub from: AgentId,
+    /// Registered role when posted. Absent on messages predating role capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_role: Option<String>,
     pub topic: Topic,
     pub to: Option<AgentId>,
     pub kind: MessageKind,
