@@ -658,6 +658,45 @@ pub struct Overview {
     pub plan: Option<CoordinatorPlan>,
 }
 
+/// Short card copy the Overview reads first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorShort {
+    pub title: String,
+    pub line: String,
+}
+
+/// One cited milestone or risk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorTextItem {
+    pub id: String,
+    pub text: String,
+    pub refs: Vec<NarratorRef>,
+}
+
+/// One Overview thread grouping workstream and attention ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorThread {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub now: String,
+    #[serde(default)]
+    pub state: String,
+    pub workstreams: Vec<String>,
+    #[serde(default)]
+    pub attention: Vec<String>,
+}
+
+/// Acknowledgement of the latest coordinator feedback post.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarratorFeedbackAck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_seq: Option<Seq>,
+    pub text: String,
+}
+
 /// Narrator `view.json` subset projected from the overview export.
 /// Optional narrator fields outside this subset are not part of the document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,6 +710,12 @@ pub struct NarratorView {
     pub phase: Option<NarratorPhase>,
     pub attention: Vec<NarratorAttention>,
     pub workstreams: Vec<NarratorWorkstream>,
+    pub milestones: Vec<NarratorTextItem>,
+    pub risks: Vec<NarratorTextItem>,
+    pub threads: Vec<NarratorThread>,
+    pub now: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_ack: Option<NarratorFeedbackAck>,
 }
 
 /// Current overview group, with a 1-based index among the ordered groups.
@@ -721,6 +766,8 @@ pub struct NarratorAttention {
     pub title: String,
     pub why: String,
     pub refs: Vec<NarratorRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<NarratorShort>,
 }
 
 /// Closed narrator workstream states.
@@ -744,6 +791,8 @@ pub struct NarratorWorkstream {
     pub state: NarratorWorkstreamState,
     pub note: String,
     pub refs: Vec<NarratorRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<NarratorShort>,
 }
 
 /// Why the watchdog thinks progress has stopped.
@@ -1381,6 +1430,9 @@ pub struct BoardClaim {
 pub struct BoardMessage {
     pub seq: Seq,
     pub from: AgentId,
+    /// Registered role when posted. Absent on messages predating role capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_role: Option<String>,
     pub topic: Topic,
     pub to: Option<AgentId>,
     pub kind: MessageKind,

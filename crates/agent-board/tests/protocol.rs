@@ -3,10 +3,10 @@
 use agent_board::{
     channel_mention_calls, channel_mentions, channel_name_grammar, default_channel_visible,
     format_iso8601_utc, project_narrator_view, render_narrator_html, sees_every_channel, AgentId,
-    BoardClaim, BoardCommand, BoardError, ChannelName, ChannelSight, CoordinatorPlan,
-    CoordinatorPlanGoal, CoordinatorPlanThread, GroupId, GroupStatus, NarratorAttentionKind,
-    NarratorWorkstreamState, Overview, OverviewGroup, ResourceKey, Seq, Task, TaskId, TaskPriority,
-    TaskStatus, Topic,
+    AgentState, BoardAgent, BoardClaim, BoardCommand, BoardError, BoardMessage, ChannelName,
+    ChannelSight, CoordinatorPlan, CoordinatorPlanGoal, CoordinatorPlanThread, GroupId,
+    GroupStatus, MessageKind, NarratorAttentionKind, NarratorWorkstreamState, Overview,
+    OverviewGroup, ResourceKey, Seq, Task, TaskId, TaskPriority, TaskStatus, Topic, WorkspaceMode,
 };
 use serde_json::{json, Value};
 
@@ -318,6 +318,8 @@ fn narrator_view_covers_goal_phase_owned_work_and_ranked_attention() {
         &overview,
         &tasks,
         &stale,
+        &[],
+        &[],
         Some(Seq::try_from(4).unwrap()),
         0,
     );
@@ -376,21 +378,44 @@ fn narrator_view_covers_goal_phase_owned_work_and_ranked_attention() {
     assert!(json.get("phase").is_some());
     assert!(json.get("attention").is_some());
     assert!(json.get("workstreams").is_some());
+    assert!(json.get("milestones").is_some());
+    assert!(json.get("risks").is_some());
+    assert!(json.get("threads").is_some());
+    assert!(json.get("now").is_some());
     assert!(json.get("view.html").is_none());
+    assert!(json.get("feedback_ack").is_none());
 }
 
 #[test]
-fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
+fn narrator_cites_punctuation_only_ids_without_collisions() {
+    let mut overview = Overview {
+        goal: Some("ship".into()),
+        groups: vec![
+            group("___", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("...", "Two", 2, GroupStatus::Done, Some("beta"), ""),
+        ],
+        artifacts: Vec::new(),
+        plan: None,
+    };
+    let project = |overview: &Overview| {
+        project_narrator_view(overview, &[], &[], &[], &[], None, 0).milestones
+    };
+    let items = project(&overview);
+    assert_eq!(items.len(), 2);
+    assert_ne!(items[0].id, items[1].id);
+    assert_eq!(items[0].refs[0].member.as_ref().unwrap().as_str(), "alpha");
+    overview.groups.reverse();
+    assert_eq!(items[0].id, project(&overview)[1].id);
+}
+
+#[test]
+fn narrator_without_a_goal_still_cites_completed_and_at_risk_work() {
     let overview = Overview {
         goal: None,
-        groups: vec![group(
-            "parse",
-            "Parse",
-            1,
-            GroupStatus::Active,
-            Some("alpha"),
-            "parsing",
-        )],
+        groups: vec![
+            group("one", "One", 1, GroupStatus::Done, Some("alpha"), ""),
+            group("two", "Two", 2, GroupStatus::Blocked, Some("beta"), ""),
+        ],
         artifacts: Vec::new(),
         plan: None,
     };
@@ -400,11 +425,21 @@ fn narrator_view_without_a_goal_is_empty_and_does_not_need_the_store() {
         Some("alpha"),
         TaskStatus::Failed,
     )];
-    let view = project_narrator_view(&overview, &tasks, &[], None, 1_700_000_000);
+    let view = project_narrator_view(&overview, &tasks, &[], &[], &[], None, 1_700_000_000);
     assert_eq!(view.headline, "No goal set.");
     assert!(view.phase.is_none());
     assert!(view.attention.is_empty());
     assert!(view.workstreams.is_empty());
+    assert_eq!(view.milestones[0].id, "m-group-one");
+    assert_eq!(view.risks[0].id, "r-task-broken");
+    assert_eq!(view.risks[1].id, "r-group-two");
+    assert_eq!(
+        view.risks[1].refs[0].member.as_ref().unwrap().as_str(),
+        "beta"
+    );
+    assert!(view.threads.is_empty());
+    assert!(view.now.is_empty());
+    assert!(view.feedback_ack.is_none());
     assert!(view.as_of_seq.is_none());
     assert_eq!(view.updated_at, format_iso8601_utc(1_700_000_000));
     assert_eq!(format_iso8601_utc(0), "1970-01-01T00:00:00Z");
@@ -421,7 +456,7 @@ fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
         artifacts: Vec::new(),
         plan: None,
     };
-    let view = project_narrator_view(&blocked, &[], &[], None, 0);
+    let view = project_narrator_view(&blocked, &[], &[], &[], &[], None, 0);
     let phase = view.phase.expect("phase");
     assert_eq!(phase.label, "Two");
     assert_eq!(phase.index, 2);
@@ -436,7 +471,7 @@ fn narrator_phase_falls_back_to_blocked_then_the_last_done_group() {
         artifacts: Vec::new(),
         plan: None,
     };
-    let view = project_narrator_view(&done, &[], &[], None, 0);
+    let view = project_narrator_view(&done, &[], &[], &[], &[], None, 0);
     let phase = view.phase.expect("phase");
     assert_eq!(phase.label, "Two");
     assert_eq!(phase.index, 2);
@@ -477,7 +512,15 @@ fn narrator_html_is_a_data_driven_single_column_snapshot() {
         Some("alpha"),
         TaskStatus::Failed,
     )];
-    let view = project_narrator_view(&overview, &tasks, &[], Some(Seq::try_from(4).unwrap()), 0);
+    let view = project_narrator_view(
+        &overview,
+        &tasks,
+        &[],
+        &[],
+        &[],
+        Some(Seq::try_from(4).unwrap()),
+        0,
+    );
     let html = render_narrator_html(&view);
     assert!(html.len() < 48 * 1024, "{}", html.len());
     assert!(html.contains("max-width: 360px"));
@@ -530,7 +573,7 @@ fn narrator_html_escapes_embedded_json_and_stays_under_the_size_cap() {
         artifacts: Vec::new(),
         plan: None,
     };
-    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    let view = project_narrator_view(&overview, &[], &[], &[], &[], None, 0);
     let html = render_narrator_html(&view);
     assert!(html.len() < 48 * 1024);
     assert!(!html.contains("</script><img"));
@@ -546,7 +589,7 @@ fn narrator_html_without_a_goal_is_valid_and_under_the_size_cap() {
         artifacts: Vec::new(),
         plan: None,
     };
-    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    let view = project_narrator_view(&overview, &[], &[], &[], &[], None, 0);
     let html = render_narrator_html(&view);
     assert!(html.len() < 48 * 1024);
     assert!(html.contains("No goal set."));
@@ -580,7 +623,7 @@ fn narrator_headline_falls_back_to_the_plan_goal_line() {
         artifacts: Vec::new(),
         plan: Some(sample_plan()),
     };
-    let view = project_narrator_view(&overview, &[], &[], None, 0);
+    let view = project_narrator_view(&overview, &[], &[], &[], &[], None, 0);
     assert_eq!(view.headline, "Audit, fix, then verify.");
     let json = serde_json::to_value(&overview).unwrap();
     assert_eq!(json["plan"]["goal"]["title"], "Fix split pane layouts");
@@ -592,7 +635,7 @@ fn narrator_headline_falls_back_to_the_plan_goal_line() {
         artifacts: Vec::new(),
         plan: Some(sample_plan()),
     };
-    let view = project_narrator_view(&with_goal, &[], &[], None, 0);
+    let view = project_narrator_view(&with_goal, &[], &[], &[], &[], None, 0);
     assert_eq!(view.headline, "ship the parser");
 }
 
@@ -650,4 +693,299 @@ fn coordinator_plan_rejects_empty_title_oversized_fields_and_missing_thread_task
         })),
         Err(BoardError::Invalid("title"))
     );
+}
+
+fn roster_agent(name: &str, role: &str, state: AgentState) -> BoardAgent {
+    BoardAgent {
+        agent: AgentId::parse(name).unwrap(),
+        harness: "shell".into(),
+        role: role.into(),
+        state,
+        last_seen: 1,
+        model: None,
+        workspace_mode: WorkspaceMode::Inherit,
+        workspace_path: None,
+        spawned_by: None,
+        fork_from: None,
+        parked_on: None,
+        last_read_seq: None,
+        last_post_seq: None,
+        last_post_time: None,
+    }
+}
+
+fn board_post(seq: i64, from: &str, body: &str) -> BoardMessage {
+    BoardMessage {
+        seq: Seq::try_from(seq).unwrap(),
+        from: AgentId::parse(from).unwrap(),
+        sender_role: Some("worker".into()),
+        topic: Topic::parse("work").unwrap(),
+        to: None,
+        kind: MessageKind::Note,
+        body: body.into(),
+        created_at: 1,
+        channel: "main".into(),
+    }
+}
+
+fn thread_ids(threads: &[agent_board::NarratorThread]) -> Vec<String> {
+    threads
+        .iter()
+        .flat_map(|thread| thread.workstreams.iter().cloned())
+        .collect()
+}
+
+fn thread_attention(threads: &[agent_board::NarratorThread]) -> Vec<String> {
+    threads
+        .iter()
+        .flat_map(|thread| thread.attention.iter().cloned())
+        .collect()
+}
+
+#[test]
+fn narrator_view_exports_milestones_risks_threads_short_now_and_feedback() {
+    let overview = Overview {
+        goal: Some("ship the parser".into()),
+        groups: vec![
+            group(
+                "parse",
+                "Parse",
+                1,
+                GroupStatus::Active,
+                Some("alpha"),
+                "parsing",
+            ),
+            group("later", "Later", 2, GroupStatus::Pending, None, ""),
+            group("ship", "Ship", 3, GroupStatus::Done, Some("beta"), "landed"),
+            group(
+                "orphan",
+                "Orphan done",
+                4,
+                GroupStatus::Done,
+                None,
+                "unowned",
+            ),
+            group(
+                "hold",
+                "Hold",
+                5,
+                GroupStatus::Blocked,
+                Some("beta"),
+                "waiting",
+            ),
+        ],
+        artifacts: Vec::new(),
+        plan: None,
+    };
+    let tasks = vec![
+        owned_task("done", "Landed parse", Some("alpha"), TaskStatus::Done),
+        owned_task("unowned", "Unowned done", None, TaskStatus::Done),
+        owned_task("broken", "Broken parse", Some("alpha"), TaskStatus::Failed),
+        owned_task("wait", "Wait on schema", Some("beta"), TaskStatus::Blocked),
+        owned_task("orphan", "Unowned fail", None, TaskStatus::Failed),
+    ];
+    let stale = vec![BoardClaim {
+        resource: ResourceKey::parse("path:src/lib.rs").unwrap(),
+        agent: AgentId::parse("alpha").unwrap(),
+        expires_at: 1,
+        note: String::new(),
+    }];
+    let agents = vec![
+        roster_agent("coordinator", "coordinator", AgentState::Waiting),
+        roster_agent("alpha", "worker", AgentState::Active),
+        roster_agent("beta", "worker", AgentState::Killed),
+    ];
+    let messages = vec![
+        board_post(1, "alpha", "@narrator user feedback: worker copy"),
+        BoardMessage {
+            sender_role: Some("coordinator".into()),
+            ..board_post(
+                2,
+                "coordinator",
+                "@narrator user feedback: Switched to a kanban",
+            )
+        },
+        BoardMessage {
+            sender_role: None,
+            ..board_post(
+                3,
+                "coordinator",
+                "@narrator user feedback: unknown provenance",
+            )
+        },
+        board_post(4, "alpha", "@narrator user feedback: later worker copy"),
+    ];
+    let view = project_narrator_view(
+        &overview,
+        &tasks,
+        &stale,
+        &agents,
+        &messages,
+        Some(Seq::try_from(3).unwrap()),
+        0,
+    );
+
+    assert_eq!(view.milestones.len(), 2);
+    assert!(view
+        .milestones
+        .iter()
+        .any(|item| item.text.contains("Landed parse")
+            && item.refs[0].member.as_ref().unwrap().as_str() == "alpha"));
+    assert!(view.milestones.iter().any(|item| item.text.contains("Ship")
+        && item.refs[0].member.as_ref().unwrap().as_str() == "beta"));
+    assert!(view
+        .milestones
+        .iter()
+        .all(|item| !item.text.contains("Unowned") && !item.text.contains("Orphan")));
+
+    assert!(view
+        .risks
+        .iter()
+        .any(|item| item.text.contains("Broken parse") && item.text.contains("failed")));
+    assert!(view
+        .risks
+        .iter()
+        .any(|item| item.text.contains("Wait on schema") && item.text.contains("blocked")));
+    assert!(view
+        .risks
+        .iter()
+        .any(|item| item.text.contains("Hold") && item.text.contains("blocked")));
+    assert!(view
+        .risks
+        .iter()
+        .any(|item| item.text.contains("stale claim") && item.text.contains("path:src/lib.rs")));
+    assert!(view
+        .risks
+        .iter()
+        .all(|item| !item.text.contains("Unowned") && !item.refs.is_empty()));
+
+    let workstream_ids: Vec<_> = view
+        .workstreams
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    let grouped = thread_ids(&view.threads);
+    assert_eq!(grouped.len(), workstream_ids.len());
+    for id in &workstream_ids {
+        assert_eq!(grouped.iter().filter(|item| *item == id).count(), 1);
+    }
+    let required_attention: Vec<_> = view
+        .attention
+        .iter()
+        .filter(|item| item.kind != NarratorAttentionKind::Fyi)
+        .map(|item| item.id.clone())
+        .collect();
+    let grouped_attention = thread_attention(&view.threads);
+    assert_eq!(grouped_attention.len(), required_attention.len());
+    for id in &required_attention {
+        assert_eq!(
+            grouped_attention.iter().filter(|item| *item == id).count(),
+            1
+        );
+    }
+
+    for item in &view.attention {
+        let short = item.short.as_ref().expect("attention short");
+        assert!(!short.title.is_empty() && short.title.chars().count() <= 60);
+        assert!(!short.line.is_empty() && short.line.chars().count() <= 90);
+        assert!(!short.title.ends_with('.'));
+    }
+    for item in &view.workstreams {
+        let short = item.short.as_ref().expect("workstream short");
+        assert!(!short.title.is_empty() && short.title.chars().count() <= 60);
+        assert!(!short.line.is_empty() && short.line.chars().count() <= 90);
+    }
+    assert_eq!(
+        view.now.get("coordinator").map(String::as_str),
+        Some("Waiting")
+    );
+    assert_eq!(view.now.get("alpha").map(String::as_str), Some("Working"));
+    assert_eq!(view.now.get("beta").map(String::as_str), Some("Retired"));
+    for status in view.now.values() {
+        assert!(status.chars().count() <= 48);
+    }
+
+    let ack = view.feedback_ack.as_ref().expect("feedback ack");
+    assert_eq!(ack.through_seq.unwrap().get(), 2);
+    assert_eq!(ack.text, "Switched to a kanban");
+
+    let html = render_narrator_html(&view);
+    assert!(html.contains("\"milestones\""));
+    assert!(html.contains("\"risks\""));
+    assert!(html.contains("\"threads\""));
+    assert!(html.contains("\"now\""));
+    assert!(html.contains("\"feedback_ack\""));
+    assert!(html.contains("Switched to a kanban"));
+    assert!(html.len() < 48 * 1024);
+}
+
+#[test]
+fn narrator_threads_use_the_plan_when_it_names_the_workstreams() {
+    let mut tasks = std::collections::BTreeMap::new();
+    tasks.insert("alpha".into(), "Parse the input".into());
+    let overview = Overview {
+        goal: Some("ship the parser".into()),
+        groups: vec![
+            group(
+                "parse",
+                "Parse",
+                1,
+                GroupStatus::Active,
+                Some("alpha"),
+                "parsing",
+            ),
+            group(
+                "ship",
+                "Ship",
+                2,
+                GroupStatus::Pending,
+                Some("beta"),
+                "waiting",
+            ),
+        ],
+        artifacts: Vec::new(),
+        plan: Some(CoordinatorPlan {
+            goal: CoordinatorPlanGoal {
+                title: "Ship the parser".into(),
+                line: "Parse, then ship.".into(),
+            },
+            tasks,
+            threads: vec![CoordinatorPlanThread {
+                id: "t-parse".into(),
+                title: "Parse cards".into(),
+                goal: "Finish the parse.".into(),
+                tasks: vec!["alpha".into()],
+            }],
+        }),
+    };
+    let view = project_narrator_view(&overview, &[], &[], &[], &[], None, 0);
+    assert!(view
+        .threads
+        .iter()
+        .any(|thread| thread.id == "t-parse" && thread.workstreams == vec!["ws-parse".to_owned()]));
+    assert!(view
+        .threads
+        .iter()
+        .any(|thread| thread.workstreams == vec!["ws-ship".to_owned()]));
+    let grouped = thread_ids(&view.threads);
+    assert_eq!(grouped.len(), view.workstreams.len());
+}
+
+#[test]
+fn worker_feedback_does_not_set_feedback_ack() {
+    let overview = Overview {
+        goal: Some("ship".into()),
+        groups: Vec::new(),
+        artifacts: Vec::new(),
+        plan: None,
+    };
+    let agents = vec![roster_agent("alpha", "worker", AgentState::Active)];
+    let messages = vec![board_post(
+        1,
+        "alpha",
+        "@narrator user feedback: worker copy",
+    )];
+    let view = project_narrator_view(&overview, &[], &[], &agents, &messages, None, 0);
+    assert!(view.feedback_ack.is_none());
+    assert_eq!(view.now.get("alpha").map(String::as_str), Some("Working"));
 }

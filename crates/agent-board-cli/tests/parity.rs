@@ -887,6 +887,12 @@ fn overview_html_prints_narrator_page_and_does_not_write() {
     assert!(empty.len() < 48 * 1024);
     assert!(empty.contains("narrator.onData"));
     assert!(empty.contains("No goal set."));
+    let snapshot = narrator_snapshot(dir, db_arg);
+    for field in ["attention", "workstreams", "milestones", "risks", "threads"] {
+        assert!(snapshot[field].as_array().unwrap().is_empty());
+    }
+    assert!(snapshot["now"].as_object().unwrap().is_empty());
+    assert!(snapshot.get("feedback_ack").is_none());
     let before = expect(dir, &["export", "--board-db", db_arg], 0);
 
     expect(
@@ -959,6 +965,65 @@ fn overview_html_prints_narrator_page_and_does_not_write() {
     assert_ne!(before, after);
 }
 
+fn narrator_snapshot(dir: &Path, db: &str) -> serde_json::Value {
+    let export = || expect(dir, &["export", "--board-db", db], 0);
+    let before = export();
+    let render = |op| expect(dir, &["overview", "--board-db", db, "--op", op], 0);
+    let view: serde_json::Value = serde_json::from_str(&render("view")).unwrap();
+    assert_eq!(before, export());
+    let html = render("html");
+    assert_eq!(before, export());
+    let json = html
+        .split_once("id=\"narrator-data\">")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let mut embedded: serde_json::Value = serde_json::from_str(json).unwrap();
+    // Separate CLI invocations can straddle a second boundary.
+    assert!(embedded["updated_at"].is_string());
+    embedded["updated_at"] = view["updated_at"].clone();
+    assert_eq!(view, embedded);
+    view
+}
+
+#[test]
+fn narrator_feedback_tracks_the_role_when_posted() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let path = dir.join("board.db");
+    let db = path.to_str().unwrap();
+    let join = |role| join_member(dir, db, "audit", role, "active");
+    let post = |body| {
+        expect(
+            dir,
+            &[
+                "post",
+                "--board-db",
+                db,
+                "--from",
+                "audit",
+                "--topic",
+                "work",
+                "--body",
+                body,
+            ],
+            0,
+        );
+    };
+    join("worker");
+    post("@narrator user feedback: worker copy");
+    join("coordinator");
+    assert!(narrator_snapshot(dir, db).get("feedback_ack").is_none());
+    post("@narrator user feedback: accepted");
+    join("worker");
+    post("@narrator user feedback: ignored");
+    let view = narrator_snapshot(dir, db);
+    assert_eq!(view["feedback_ack"]["text"], "accepted");
+    assert_eq!(view["feedback_ack"]["through_seq"], 2);
+}
+
 #[test]
 fn overview_set_plan_falls_back_until_cleared_and_does_not_write_on_view() {
     let root = tempfile::tempdir().unwrap();
@@ -1007,14 +1072,17 @@ fn overview_set_plan_falls_back_until_cleared_and_does_not_write_on_view() {
         shown["overview"]["plan"]["threads"][0]["tasks"][0],
         "auditor"
     );
-    let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
-    let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+    let view = narrator_snapshot(dir, db_arg);
     assert_eq!(view["headline"], "Audit, fix, then verify.");
-    let before = expect(dir, &["export", "--board-db", db_arg], 0);
-    let again = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
-    let after = expect(dir, &["export", "--board-db", db_arg], 0);
-    assert_eq!(before, after);
-    assert!(again.contains("Audit, fix, then verify."));
+    assert!(view.get("phase").is_none());
+    let planned = &view["workstreams"][0];
+    assert_eq!(planned["title"], "Audit split panes");
+    assert_eq!(planned["owners"][0], "auditor");
+    assert_eq!(planned["state"], "queued");
+    assert_eq!(planned["note"], "Planned");
+    assert_eq!(view["threads"][0]["id"], "t-split");
+    assert_eq!(view["threads"][0]["workstreams"][0], planned["id"]);
+    assert!(view["now"].get("auditor").is_none());
 
     let plan_path = db_dir.path().join("plan.json");
     fs::write(&plan_path, plan).unwrap();
@@ -1051,6 +1119,51 @@ fn overview_set_plan_falls_back_until_cleared_and_does_not_write_on_view() {
     let view = expect(dir, &["overview", "--board-db", db_arg, "--op", "view"], 0);
     let view: serde_json::Value = serde_json::from_str(&view).unwrap();
     assert_eq!(view["headline"], "ship the note");
+    expect(
+        dir,
+        &[
+            "join",
+            "--board-db",
+            db_arg,
+            "--agent",
+            "auditor",
+            "--harness",
+            "shell",
+            "--role",
+            "worker",
+        ],
+        0,
+    );
+    expect(
+        dir,
+        &[
+            "overview",
+            "--board-db",
+            db_arg,
+            "--op",
+            "upsert-group",
+            "--agent",
+            "lead",
+            "--id",
+            "live",
+            "--owner",
+            "auditor",
+            "--title",
+            "Test layouts",
+            "--status",
+            "active",
+            "--summary",
+            "Testing",
+        ],
+        0,
+    );
+    let mixed = narrator_snapshot(dir, db_arg);
+    assert_eq!(mixed["headline"], "ship the note; phase: Test layouts");
+    assert_eq!(mixed["workstreams"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["workstreams"][0]["title"], "Test layouts");
+    assert_eq!(mixed["workstreams"][0]["owners"][0], "auditor");
+    assert_eq!(mixed["workstreams"][0]["state"], "active");
+    assert_eq!(mixed["threads"][0]["workstreams"][0], "ws-live");
 
     let (status, _, stderr) = run(
         dir,

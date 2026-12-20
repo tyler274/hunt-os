@@ -537,6 +537,7 @@ async fn dispatch(
             require_post_channel(tx, &channel).await?;
             let candidate = message::ActiveModel {
                 seq: NotSet,
+                sender_role: Set(Some(row.role.clone())),
                 sender: Set(from.to_string()),
                 topic: Set(topic.to_string()),
                 recipient: Set(to.map(|id| id.to_string())),
@@ -557,6 +558,7 @@ async fn dispatch(
             registered(tx, &worker).await?;
             let candidate = message::ActiveModel {
                 seq: NotSet,
+                sender_role: Set(Some(row.role.clone())),
                 sender: Set(agent.to_string()),
                 topic: Set(BRIEF_TOPIC.to_owned()),
                 recipient: Set(None),
@@ -1969,6 +1971,7 @@ fn decode_message(row: message::Model) -> Result<BoardMessage, StoreError> {
     Ok(BoardMessage {
         seq: Seq::try_from(row.seq)?,
         from: AgentId::parse(row.sender)?,
+        sender_role: row.sender_role,
         topic: Topic::parse(row.topic)?,
         to: row.recipient.map(AgentId::parse).transpose()?,
         kind: serde_json::from_str(&row.kind_json)
